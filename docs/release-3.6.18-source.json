@@ -1,0 +1,29 @@
+{
+  "version": "3.6.18",
+  "sourceCommit": "97e038cd64d63ad73d30ef524fbc5522ad476a8d",
+  "frozenSourceFiles": 2012,
+  "archiveEntries": 2014,
+  "sourceArchive": {
+    "bytes": 31818858,
+    "sha256": "83bfdb5d3c10b30c7d92b472e9a11deb49cbbf2a61ba864284f8c31593c14d7f",
+    "file": "RLPlayer-3.6.18-source.zip"
+  },
+  "acceptedPackage": {
+    "bytes": 528610802,
+    "sha256": "8a0ca168fed599f30b471a46d1483badff5e824f0dc7152c3bb6c03c9247e92e",
+    "file": "RLPlayer-3.6.18-win64.zip"
+  },
+  "updateSigningKey": {
+    "kid": "rlplayer-win-e0262fa08ad9e8be",
+    "algorithm": "PS256",
+    "rsaBits": 3072
+  },
+  "sourcePolicy": "The source snapshot commit reproduces all 2,014 accepted source ZIP entries byte for byte. This documentation commit updates README.md and adds docs/release-3.6.18-source.json while preserving existing homepage images and prior release receipts.",
+  "readmeOverride": {
+    "path": "README.md",
+    "frozenSHA256": "fcae4f868a7846da6748c28dec7a1d6f1f2084f63b1b78189571fe14dfe5765a",
+    "publishedSHA256": "d7f806ae8b63ee5e7b7fcef28947369a04e54296f904417fc7ca4306c25301ba"
+  },
+  "homepage": "https://rlplayer.rainlain.com/",
+  "sourceArchiveSHA256": "83bfdb5d3c10b30c7d92b472e9a11deb49cbbf2a61ba864284f8c31593c14d7f"
+}
