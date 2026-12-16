@@ -93,9 +93,20 @@ with tempfile.TemporaryDirectory(prefix="rlplayer-manifest-controls-") as tmp:
                     raise AssertionError("Unexpected gate: " + repr(command))
                 launches.append(command)
                 self.stdout = iter(["Mock strict gate: test target executions=0\n"])
+                self.returncode = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exception):
+                self.wait()
 
             def wait(self):
-                return 0
+                self.returncode = 0
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
 
         argv = [str(runner), "--build", str(build), "--source", str(source),
                 "--run-root", str(run_root), "--manifest", str(manifest_path)]
@@ -132,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix="rlplayer-manifest-controls-") as tmp:
           not Path(discovery[1]["command"][0]).is_file() and
           not (source / "sample.bin").exists() and not (source / "dsp" / "filter.h").exists())
     keys, audit, saved = invoke()
-    check("cache schema rejects version 1", saved["schema"] == 2)
+    check("cache uses the current schema", saved["schema"] == cache_runner.GATE_CACHE_SCHEMA > 1)
     verify_decision("first run", audit, all_names)
     unchanged, audit, _ = invoke()
     check("unchanged inputs stable", unchanged == keys)
@@ -183,12 +194,12 @@ with tempfile.TemporaryDirectory(prefix="rlplayer-manifest-controls-") as tmp:
     stable, audit, saved = invoke()
     check("changed inputs settle to stable keys", stable == changed)
     verify_decision("changed inputs unchanged", audit, [])
-    # Keep the *current* keys but label the record schema 1. This isolates the
+    # Keep the *current* keys but label the record with the preceding schema. This isolates the
     # migration guard from the separate content-key fix: it must still rerun.
-    saved["schema"] = 1
+    saved["schema"] = cache_runner.GATE_CACHE_SCHEMA - 1
     cache_path.write_text(json.dumps(saved), encoding="utf-8")
     migrated, audit, saved = invoke()
-    check("old-schema current keys are not trusted", migrated == stable and saved["schema"] == 2)
+    check("old-schema current keys are not trusted", migrated == stable and saved["schema"] == cache_runner.GATE_CACHE_SCHEMA)
     verify_decision("old-schema cache", audit, all_names)
     print("manifest controls", passed, "/", total, "actual test executions=0", "cache-path runs=" + str(sequence))
     sys.exit(0 if passed == total else 1)

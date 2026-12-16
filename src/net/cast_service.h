@@ -38,12 +38,7 @@ inline std::string cast_lower_str(std::string s) {
     return s;
 }
 
-// ---------------- 供源格式表（2026-10-29）----------------
-// 先说清一件容易误判的事：投放链路**永远**把曲目解码成 WAV 再供源，所以
-//   · HTTP 的 Content-Type = audio/wav
-//   · DIDL 的 res@protocolInfo = http-get:*:audio/wav:*
-// 是"与线上字节一致"的，不是把 FLAC/APE 谎称成 WAV。表里这些 MIME 只用来说明"源是什么"，
-// 以及将来要做"原样直通（不转码）"时该声明什么 —— 现在不参与线上声明。
+// 源文件类型，用于界面和诊断。供源 MIME 由实际投放格式和渲染器声明决定。
 inline std::string cast_source_mime(const std::string& ext) {
     if (ext == ".flac") return "audio/flac";
     if (ext == ".wav" || ext == ".wave") return "audio/wav";
@@ -161,6 +156,8 @@ struct CastStartParams {
     int         bits = 0;
     double      seconds = 0.0;
     bool        dop = false;
+    bool        allowNativeDsd = false;
+    bool        dsdToPcm = false;
     bool        upsample = false;
     bool        forceRate = false;
     uint32_t    rateCeiling = 192000;
@@ -187,6 +184,16 @@ public:
     bool open(const std::string& path, std::atomic<bool>& cancel, const CastStartParams* params=nullptr) {
         cancel_=&cancel;
         if(cancel.load())throw std::runtime_error("投放准备已取消");
+        if (params && params->dsdToPcm) {
+            dsd_ = std::make_unique<rta::audio::DsdPcmStream>();
+            std::string error;
+            if (!dsd_->open(path, {}, &error)) throw std::runtime_error(error);
+            rate = dsd_->rate();
+            bits = 32;
+            channels = dsd_->channels();
+            frames = dsd_->totalFrames();
+            return true;
+        }
         std::string input=path, inputOptions, filter;
         rta::audio::FfmpegPcmChoice pcm;
         bool dvdMlp=false;
@@ -257,6 +264,13 @@ public:
     }
     size_t read(rta::audio::AudioBuffer& out, size_t count=4096) {
         if(cancel_&&cancel_->load())throw std::runtime_error("投放准备已取消");
+        if (dsd_) {
+            const size_t n = dsd_->read(pos_, count, out);
+            std::string error;
+            if (dsd_->error(&error)) throw std::runtime_error(error);
+            pos_ += n;
+            return n;
+        }
         if(dvd_) {
             const size_t n=dvd_->read(pos_,count,out);pos_+=n;
             // Native DVD unpacking uses a left-aligned int32 buffer. Restore
@@ -289,22 +303,79 @@ private:
         return done;
     }
     void close() {if(rd_){CloseHandle(rd_);rd_=nullptr;}if(process_){WaitForSingleObject(process_,10000);CloseHandle(process_);process_=nullptr;}if(!aobPath_.empty()){std::error_code ec;fs::remove(fs::u8path(aobPath_),ec);}}
+    std::unique_ptr<rta::audio::DsdPcmStream> dsd_;
     rta::analysis::detail::WavPcmStream wav_;std::unique_ptr<rta::audio::DvdLpcmReader>dvd_;std::string aobPath_;uint64_t expectedFrames_=0;bool native_=false;size_t pos_=0;HANDLE rd_=nullptr,process_=nullptr;std::atomic<bool>* cancel_=nullptr;
 };
 
-// Match an entire renderer tuple. Never combine the rate of one entry with
-// the bit depth/channels of another entry (the old independent-max trap).
-inline UpnpSinkCaps cast_parse_sink_caps(const std::string& sink) {
-    auto caps=parse_sink_caps(sink);size_t pos=0,index=0;
-    while(pos<sink.size() && index<caps.entries.size()) {
-        auto end=sink.find(',',pos);auto token=cast_lower_str(upnp_trim(sink.substr(pos,end==std::string::npos?end:end-pos)));
-        if(!token.empty()) {
-            auto& entry=caps.entries[index++];
-            for(const auto* key:{";bits=",";bitspersample="}) {auto at=token.find(key);if(at!=std::string::npos){int b=atoi(token.c_str()+at+strlen(key));if(b==16||b==24||b==32)entry.bits=b;}}
-        }
-        if(end==std::string::npos)break;pos=end+1;
+inline bool cast_accepts_http(const UpnpSinkEntry& entry) {
+    return entry.protocol.empty() || entry.protocol == "http-get" || entry.protocol == "*";
+}
+
+inline std::string cast_native_dsd_mime(const UpnpSinkCaps& caps, const std::string& ext,
+                                       uint32_t rate, int channels) {
+    for (const auto& e : caps.entries) {
+        if (!cast_accepts_http(e) || (e.rate && e.rate != rate) ||
+            (e.channels && e.channels != channels) || (e.bits && e.bits != 1)) continue;
+        if (ext == ".dsf" && (e.mime == "audio/dsf" || e.mime == "audio/x-dsf")) return e.mime;
+        if (ext == ".dff" && (e.mime == "audio/dff" || e.mime == "audio/x-dff" ||
+                              e.mime == "audio/x-dsdiff")) return e.mime;
     }
-    return caps;
+    return {};
+}
+
+inline std::string cast_wav_mime(const UpnpSinkCaps& caps, uint32_t rate, int bits, int channels,
+                                 std::string* matchNote = nullptr) {
+    bool unspecified = !caps.ok;
+    for (const auto& e : caps.entries) {
+        if (!cast_accepts_http(e) || (e.rate && e.rate != rate) || (e.bits && e.bits != bits) ||
+            (e.channels && e.channels != channels)) continue;
+        if (e.is_wav()) {
+            if (matchNote) {
+                *matchNote = "匹配 Sink 声明 " + e.mime + "/" +
+                    (e.rate ? std::to_string(e.rate) + " Hz" : "未声明速率") + "/" +
+                    (e.bits ? std::to_string(e.bits) + " bit" : "未声明位深") + "/" +
+                    (e.channels ? std::to_string(e.channels) + " ch" : "未声明声道") +
+                    "。这项 WAV 声明无法确认设备识别 DoP";
+            }
+            return e.mime;
+        }
+        if (e.mime == "*" || e.mime == "audio/*") unspecified = true;
+    }
+    if (!unspecified) return {};
+    if (matchNote) *matchNote = caps.ok ? "Sink 提供通配格式，无法确认设备识别 DoP" :
+                                        "设备没有提供可用的 Sink 声明，无法确认设备识别 DoP";
+    return "audio/wav";
+}
+
+struct CastDsdPcmFormat {
+    uint32_t rate = 0;
+    int bits = 0;
+    std::string mime;
+};
+
+inline CastDsdPcmFormat cast_dsd_pcm_format(const CastStartParams& p, const UpnpSinkCaps& caps,
+                                           uint32_t sourceRate, int channels) {
+    uint32_t requested = p.rate;
+    if (!requested && p.upsample) rta::audio::cast_plan_detail::parse_rate(p.requestedRate, requested);
+    const uint32_t ceiling = std::min(p.rateCeiling, sourceRate);
+    const uint32_t conservative = std::min(44100u, ceiling);
+    CastDsdPcmFormat result;
+    const auto try_format = [&](uint32_t rate, int bits, const std::string& mime) {
+        if (mime.empty() || (bits != 16 && bits != 24 && bits != 32) ||
+            rate < 8000 || rate > ceiling || (requested && rate > requested) ||
+            (p.bits && bits != p.bits)) return;
+        if (rate > result.rate || (rate == result.rate && bits > result.bits)) result = {rate, bits, mime};
+    };
+    // Generic declarations say nothing about high-rate PCM. Start from 44.1k/16,
+    // and only select higher automatic rates or precision on explicit WAV entries.
+    const auto baseline = requested ? std::min(requested, ceiling) : conservative;
+    const int baselineBits = p.bits ? p.bits : 16;
+    try_format(baseline, baselineBits, cast_wav_mime(caps, baseline, baselineBits, channels));
+    for (const auto& e : caps.entries) {
+        if (!cast_accepts_http(e) || !e.is_wav() || (e.channels && e.channels != channels)) continue;
+        try_format(e.rate ? e.rate : baseline, e.bits ? e.bits : baselineBits, e.mime);
+    }
+    return result;
 }
 inline bool cast_tuple_compatible(const UpnpSinkCaps& caps,int bits,int channels) {
     for(const auto& e:caps.entries)if(e.is_wav() && (!e.bits||e.bits==bits) && (!e.channels||e.channels==channels))return true;
@@ -324,7 +395,79 @@ struct CastPreparedPcm {
     double cleanupEstimatedNoiseFloorDbfs=-144,cleanupAppliedNoiseFloorDbfs=-144,cleanupAutoEvidenceCoverage=0;
     size_t cleanupAutoLearningFrames=0,cleanupAutoRejectedMusicFrames=0;
     std::string note;
+    std::string mime = "audio/wav";
 };
+
+inline CastPreparedPcm cast_prepare_dsf_dop(const CastStartParams& p, const rta::audio::DsdFileLayout& layout,
+        const std::string& output, std::atomic<bool>& cancel,
+        const std::function<void(double,const std::string&)>& progress) {
+    CastPreparedPcm result;
+    result.rate = layout.rate / 16;
+    result.bits = 24;
+    result.channels = layout.channels;
+    result.frames = layout.bitsPerChannel / 16 + (layout.bitsPerChannel % 16 != 0);
+    result.note = "DSF DoP v1.1 分块打包：保留原始 DSD 位，末帧不足的位置填入 DSD 静音";
+    const unsigned stride = unsigned(result.channels) * 3;
+    if (result.frames > std::min<uint64_t>(p.maxOutputBytes, 0xFFFFFFFFull - 37) / stride)
+        throw std::runtime_error("投放 WAV 超过 RIFF 4GiB 或输出预算上限");
+    const uint64_t dataBytes = result.frames * stride;
+    std::error_code ec;
+    const auto disk = fs::space(fs::u8path(output).parent_path(), ec);
+    if (!ec && (disk.available < dataBytes + 45 || disk.available - dataBytes - 45 < p.diskReserveBytes))
+        throw std::runtime_error("投放准备磁盘空间不足");
+
+    std::unique_ptr<FILE, decltype(&fclose)> in(upnp_detail::open_file_utf8(p.file, L"rb", "rb"), fclose);
+    std::unique_ptr<FILE, decltype(&fclose)> out(upnp_detail::open_file_utf8(output, L"wb", "wb"), fclose);
+    if (!in || !out) throw std::runtime_error("无法打开 DSF 源文件或创建临时 DoP WAV");
+    std::vector<uint8_t> header{'R','I','F','F'};
+    using rta::audio::detail::wr16;
+    using rta::audio::detail::wr32;
+    wr32(header, uint32_t(dataBytes + 36 + dataBytes % 2));
+    header.insert(header.end(), {'W','A','V','E','f','m','t',' '});
+    wr32(header, 16); wr16(header, 1); wr16(header, uint16_t(result.channels));
+    wr32(header, result.rate); wr32(header, result.rate * stride); wr16(header, uint16_t(stride)); wr16(header, 24);
+    header.insert(header.end(), {'d','a','t','a'});
+    wr32(header, uint32_t(dataBytes));
+    if (fwrite(header.data(), 1, header.size(), out.get()) != header.size()) throw std::runtime_error("DoP WAV 头写入失败");
+    std::vector<uint8_t> input(size_t(layout.blockSize) * result.channels);
+    std::vector<uint8_t> block;
+    block.reserve((size_t(layout.blockSize) + 2) / 2 * stride);
+    std::array<uint8_t, 8> first{};
+    uint64_t samples = 0;
+    for (uint64_t offset = 0; offset < layout.bytesPerChannel; offset += layout.blockSize) {
+        if (cancel.load()) throw std::runtime_error("投放准备已取消");
+        const size_t count = size_t(std::min<uint64_t>(layout.blockSize, layout.bytesPerChannel - offset));
+        const size_t storageStride = layout.paddedLastBlock ? layout.blockSize : count;
+        if (_fseeki64(in.get(), static_cast<int64_t>(layout.dataOffset + offset * result.channels), SEEK_SET) ||
+            fread(input.data(), 1, storageStride * result.channels, in.get()) != storageStride * result.channels)
+            throw std::runtime_error("DSF 数据区读取失败或文件提前结束");
+        block.clear();
+        for (size_t i = 0; i < count; ++i) {
+            const auto byteIndex = offset + i;
+            const bool second = (byteIndex & 1) != 0;
+            const bool last = byteIndex + 1 == layout.bytesPerChannel;
+            for (int c = 0; c < result.channels; ++c) {
+                uint8_t value = rta::audio::dsd_detail::reverse_bits8(input[c * storageStride + i]);
+                if (last && layout.bitsPerChannel % 8) {
+                    const uint8_t unused = uint8_t(0xFF >> (layout.bitsPerChannel % 8));
+                    value = uint8_t((value & ~unused) | (0x69 & unused));
+                }
+                if (!second) first[c] = value;
+                if (second || last) {
+                    block.push_back(second ? value : 0x69);
+                    block.push_back(first[c]);
+                    block.push_back((samples & 1) ? rta::dsp::DOP_MARKER_B : rta::dsp::DOP_MARKER_A);
+                }
+            }
+            if (second || last) ++samples;
+        }
+        if (fwrite(block.data(), 1, block.size(), out.get()) != block.size()) throw std::runtime_error("DoP WAV 写入失败");
+        if (progress) progress(double(samples) / result.frames, result.note);
+    }
+    if (cancel.load()) throw std::runtime_error("投放准备已取消");
+    if ((dataBytes % 2 && fputc(0, out.get()) == EOF) || fflush(out.get())) throw std::runtime_error("DoP WAV 完成写入失败");
+    return result;
+}
 
 // Resolve with the same strict navigation/key parser used by local playback.
 // A foreign or missing selection must fail before any renderer is contacted.
@@ -386,15 +529,25 @@ inline CastPreparedPcm cast_prepare_pcm(const CastStartParams& p,const std::stri
     // An explicit incompatible WAV tuple must not become 'undeclared'.
     if(caps.ok && !cast_tuple_compatible(caps,result.bits,result.channels) && !p.forceRate && decision.upsample) {decision.targetRate=reader.rate;decision.upsample=false;decision.noteZh="渲染器未声明匹配位深/声道的 WAV 升频格式，按源直供";}
     result.rate=decision.targetRate?decision.targetRate:reader.rate;result.note=decision.noteZh;
+    if (p.dsdToPcm) {
+        const auto target = cast_dsd_pcm_format(p, caps, reader.rate, reader.channels);
+        if (!target.rate) throw std::runtime_error("兼容 PCM 找不到匹配的 WAV 采样率、位深和声道（Sink: " + caps.summary() + "）");
+        result.rate = target.rate;
+        result.bits = target.bits;
+        result.mime = target.mime;
+        result.note = "按用户选择将 DSD 转为兼容 PCM：" + std::to_string(target.rate) +
+                      " Hz / " + std::to_string(target.bits) + " bit";
+    }
+    const bool resample = result.rate != reader.rate;
     rta::engine::PipelineConfig cfg;cfg.outRate=result.rate;cfg.outBits=result.bits;cfg.gpuResample=false;cfg.autoTaps=true;
     cfg.recordingCleanup.enabled=p.cleanup;cfg.recordingCleanup.strength=p.cleanupStrength;cfg.recordingCleanup.noiseFloorDbfs=p.cleanupNoiseDb;
     cfg.recordingCleanup.noiseMode=p.cleanupAuto?rta::dsp::RecordingCleanupNoiseMode::Auto:rta::dsp::RecordingCleanupNoiseMode::Manual;
-    if(decision.upsample) {const std::string name=reader.rate>48000&&!p.filterNx.empty()?p.filterNx:p.filter;const auto* fp=rta::dsp::find_preset(name=="auto"?"poly-sinc-tight-lp":name,false);if(!fp)throw std::runtime_error("未知投放滤波器: "+p.filter);rta::engine::apply_filter_preset(cfg,*fp);}
+    if(resample) {const std::string name=reader.rate>48000&&!p.filterNx.empty()?p.filterNx:p.filter;const auto* fp=rta::dsp::find_preset(name=="auto"?"poly-sinc-tight-lp":name,false);if(!fp)throw std::runtime_error("未知投放滤波器: "+p.filter);rta::engine::apply_filter_preset(cfg,*fp);}
     rta::engine::apply_resample_purpose(cfg,rta::dsp::ResamplePurpose::Pcm);
     if(p.twoStage>=0){cfg.twoStage=p.twoStage!=0;cfg.allowAutomaticCascade=false;}
-    result.floating=reader.floating && !decision.upsample && !(p.cleanup&&p.cleanupStrength>0) && (!p.bits||p.bits==reader.bits);
-    result.changed=decision.upsample || result.bits!=reader.bits || (reader.floating&&!result.floating) || (p.cleanup&&p.cleanupStrength>0);
-    if(result.bits<reader.bits || decision.upsample)cfg.shaper=rta::dsp::Shaper::TPDF;
+    result.floating=reader.floating && !resample && !(p.cleanup&&p.cleanupStrength>0) && (!p.bits||p.bits==reader.bits);
+    result.changed=p.dsdToPcm || resample || result.bits!=reader.bits || (reader.floating&&!result.floating) || (p.cleanup&&p.cleanupStrength>0);
+    if(result.bits<reader.bits || resample)cfg.shaper=rta::dsp::Shaper::TPDF;
     rta::engine::Pipeline pipeline(cfg);
     FILE* f=upnp_detail::open_file_utf8(output,L"wb","wb");if(!f)throw std::runtime_error("投放临时 WAV 无法创建（空间/权限）");
     struct Guard{FILE* f;std::string path;bool ok=false;~Guard(){if(f)std::fclose(f);if(!ok){std::error_code ec;fs::remove(fs::u8path(path),ec);}}} guard{f,output};
@@ -498,8 +651,8 @@ public:
             if(ext==".iso")sacdImage=cast_is_sacd_image(p.file);
         }catch(const std::exception&e){return {false,std::string("音频镜像曲目无效: ")+e.what()};}
         bool isDsd = (ext == ".dsf" || ext == ".dff" || sacdImage);
-        if(isDsd&&p.cleanup)return {false,"DSD DoP 逐位供源不经过 PCM 清理，请关闭录音清理或切到本地 PCM 输出"};
-        if (isDsd && !p.dop) {
+        if(isDsd && p.cleanup && !p.dsdToPcm) return {false,"DSD 逐位供源不经过 PCM 清理，请关闭录音清理或选择兼容 PCM"};
+        if (isDsd && !p.dop && !p.allowNativeDsd && !p.dsdToPcm) {
             return {false, "源文件为 DSD 格式 (" + p.file + ")。未开启 DoP 模式，为保证音质拒绝转码为 PCM 降质输出（请勾选 DoP）"};
         }
 
@@ -586,6 +739,8 @@ private:
         bool softwareBitExact = true;
         std::string softwareWhy = "逐位直通（解码后按源采样率/位深/声道写 WAV，未做重采样/音量/EQ/抖动）";
         std::string serveFormat;
+        std::string streamMime = "audio/wav";
+        std::string streamSuffix = ".wav";
         std::string preWarn;        // 供源前的已知风险（会写进 state_.warning，让用户先看到）
 
         auto fail = [this, &tempWavPath, &needCleanupTemp](const std::string& err) {
@@ -691,7 +846,7 @@ private:
         //     放在 SetAVTransportURI 之前：① 能在投之前就告诉用户"它不支持这个格式"；
         //     ② bit-perfect 判定只认这份 Sink，不再拿我们自己发过去的 DIDL 回显当证据。
         UpnpProtocolInfo proto = client.get_protocol_info();
-        UpnpSinkCaps caps = cast_parse_sink_caps(proto.ok ? proto.sink : std::string());
+        UpnpSinkCaps caps = parse_sink_caps(proto.ok ? proto.sink : std::string());
         {
             std::lock_guard<std::mutex> lk(mtx_);
             state_.sinkSummary = caps.ok ? caps.summary() : std::string("(GetProtocolInfo 无响应)");
@@ -705,8 +860,44 @@ private:
         bool sacdImage=false;
         try {if(ext==".iso")sacdImage=cast_is_sacd_image(p.file);}
         catch(const std::exception&e){fail(e.what());return;}
-        bool isDsd = (ext == ".dsf" || ext == ".dff" || sacdImage);
-        if(sacdImage) {
+        const bool isDsd = ext == ".dsf" || ext == ".dff" || sacdImage;
+        const bool dsdToPcm = isDsd && p.dsdToPcm;
+        rta::audio::DsdFileLayout sourceDsd;
+        std::string nativeMime;
+        if (isDsd && !dsdToPcm) {
+            try { sourceDsd = rta::audio::probe_dsd_layout(p.file); }
+            catch (const std::exception& e) { fail(std::string("DSD 文件读取失败: ") + e.what()); return; }
+            if (p.allowNativeDsd && !sacdImage)
+                nativeMime = cast_native_dsd_mime(caps, ext, sourceDsd.rate, sourceDsd.channels);
+            if (nativeMime.empty()) {
+                if (!p.dop) {
+                    fail("渲染器未声明匹配的原生 DSD 格式，请开启 DoP 或选择兼容 PCM");
+                    return;
+                }
+                const uint32_t carrierRate = sourceDsd.rate / 16;
+                streamMime = cast_wav_mime(caps, carrierRate, 24, sourceDsd.channels, &preWarn);
+                if (streamMime.empty()) {
+                    fail("渲染器 Sink 与所需 DoP WAV（" + std::to_string(carrierRate) + " Hz / 24 bit / " +
+                         std::to_string(sourceDsd.channels) + " ch）不匹配。请选择「兼容 PCM」或使用支持源 DSD 的输入。Sink: " +
+                         caps.summary());
+                    return;
+                }
+            }
+        }
+
+        if (!nativeMime.empty()) {
+            streamMime = nativeMime;
+            streamSuffix = ext;
+            srcFormat.sampleRate = sourceDsd.rate;
+            srcFormat.bits = 1;
+            srcFormat.channels = sourceDsd.channels;
+            srcFormat.isDsd = true;
+            srcFormat.encoding = "Native DSD";
+            durationSec = double(sourceDsd.bitsPerChannel) / sourceDsd.rate;
+            serveFormat = "原生 " + ext.substr(1) + " " + std::to_string(sourceDsd.rate) + "Hz/1bit/" +
+                          std::to_string(sourceDsd.channels) + "ch（" + streamMime + "）";
+            softwareWhy = "渲染器声明支持原生 DSD，源文件按字节原样供源";
+        } else if (sacdImage && !dsdToPcm) {
             try {
                 {std::lock_guard<std::mutex>lk(mtx_);state_.phase="preparing";}
                 tempWavPath=make_cast_temp_wav_path("sacd-dop");needCleanupTemp=true;
@@ -715,7 +906,40 @@ private:
                 durationSec=double(prepared.frames)/prepared.rate;softwareWhy=prepared.note;
                 serveFormat="WAV 24bit/"+std::to_string(prepared.rate)+"Hz/"+std::to_string(prepared.channels)+"ch（源 SACD DSD 以 DoP v1.1 打包）";
             }catch(const std::exception&e){if(stopReq_.load()){std::lock_guard<std::mutex>lk(mtx_);state_.running=false;state_.phase="stopped";return;}fail(std::string("SACD DoP 准备失败: ")+e.what());return;}
-        }else if (isDsd) {
+        } else if (ext == ".dsf" && !dsdToPcm) {
+            try {
+                { std::lock_guard<std::mutex> lk(mtx_); state_.phase = "preparing"; }
+                tempWavPath = make_cast_temp_wav_path("dsf-dop");
+                needCleanupTemp = true;
+                auto prepared = cast_prepare_dsf_dop(p, sourceDsd, tempWavPath, stopReq_,
+                    [this](double v, const std::string& note) {
+                        std::lock_guard<std::mutex> lk(mtx_);
+                        state_.prepareProgress = v;
+                        state_.prepareNote = note;
+                    });
+                wavToServe = tempWavPath;
+                srcFormat.sampleRate = prepared.rate;
+                srcFormat.bits = prepared.bits;
+                srcFormat.channels = prepared.channels;
+                srcFormat.isDsd = true;
+                srcFormat.encoding = "DSD over PCM (DoP v1.1)";
+                durationSec = double(sourceDsd.bitsPerChannel) / sourceDsd.rate;
+                serveFormat = "WAV 24bit/" + std::to_string(prepared.rate) + "Hz/" +
+                              std::to_string(prepared.channels) + "ch（DSF DoP v1.1）";
+                softwareWhy = prepared.note;
+            } catch (const std::exception& e) {
+                if (stopReq_.load()) {
+                    std::error_code ec;
+                    if (needCleanupTemp) fs::remove(fs::u8path(tempWavPath), ec);
+                    std::lock_guard<std::mutex> lk(mtx_);
+                    state_.running = false;
+                    state_.phase = "stopped";
+                    return;
+                }
+                fail(std::string("DSF DoP 准备失败: ") + e.what());
+                return;
+            }
+        } else if (isDsd && !dsdToPcm) {
             try {
                 rta::audio::DsdStream dsd = rta::audio::read_dsd(p.file);
                 if (dsd.rate == 0 || dsd.channels == 0 || dsd.data.empty()) {
@@ -776,7 +1000,9 @@ private:
                 try {
                     {std::lock_guard<std::mutex> lk(mtx_);state_.phase="preparing";}
                     tempWavPath=make_cast_temp_wav_path("pcm");needCleanupTemp=true;
-                    const auto prepared=cast_prepare_pcm(p,tempWavPath,stopReq_,caps,[this](double v,const std::string& note){std::lock_guard<std::mutex> lk(mtx_);state_.prepareProgress=v;state_.prepareNote=note;});
+                    CastStartParams pcm = p;
+                    pcm.dsdToPcm = dsdToPcm;
+                    const auto prepared=cast_prepare_pcm(pcm,tempWavPath,stopReq_,caps,[this](double v,const std::string& note){std::lock_guard<std::mutex> lk(mtx_);state_.prepareProgress=v;state_.prepareNote=note;});
                     wavToServe=tempWavPath;srcFormat.sampleRate=prepared.rate;srcFormat.bits=prepared.bits;
                     srcFormat.channels=prepared.channels;srcFormat.encoding=prepared.floating?"IEEE Float PCM":"Linear PCM";
                     durationSec=prepared.rate?(double)prepared.frames/prepared.rate:0;
@@ -786,6 +1012,12 @@ private:
                         state_.cleanupEstimatedNoiseFloorDbfs=prepared.cleanupEstimatedNoiseFloorDbfs;state_.cleanupAppliedNoiseFloorDbfs=prepared.cleanupAppliedNoiseFloorDbfs;
                         state_.cleanupAutoEvidenceCoverage=prepared.cleanupAutoEvidenceCoverage;state_.cleanupAutoLearningFrames=prepared.cleanupAutoLearningFrames;
                         state_.cleanupAutoRejectedMusicFrames=prepared.cleanupAutoRejectedMusicFrames;state_.cleanupAutoFrozenForDrain=prepared.cleanupAutoFrozenForDrain;
+                    }
+                    streamMime = prepared.mime;
+                    if (dsdToPcm) {
+                        serveFormat = "兼容 PCM WAV " + std::to_string(prepared.rate) + "Hz/" +
+                                      std::to_string(prepared.bits) + "bit/" + std::to_string(prepared.channels) +
+                                      "ch（" + streamMime + "）";
                     }
                     softwareBitExact=!prepared.changed;softwareWhy=prepared.note;
                     if(!softwareBitExact)softwareWhy+="；生产 Pipeline 已处理，不是逐位直通";
@@ -825,8 +1057,9 @@ private:
                 state_.bitPerfectWhy = "软件侧：" + softwareWhy + "；渲染器侧：等待 GetProtocolInfo 与取流证据";
             }
         }
-        log("PREP " + serveFormat + " | bytes=" + std::to_string(serveBytes) +
+        log("PREP " + serveFormat + " | MIME=" + streamMime + " | bytes=" + std::to_string(serveBytes) +
             " | " + softwareWhy);
+        if (!preWarn.empty()) log("SINK_MATCH " + preWarn);
 
         if (stopReq_.load()) {
             std::lock_guard<std::mutex> lk(mtx_);
@@ -880,7 +1113,7 @@ private:
         std::string localIp = upnp_local_ip_for(targetDev.host, (uint16_t)targetDev.port);
         std::string streamPath;
         try {
-            streamPath = server.register_file(wavToServe, "audio/wav");
+            streamPath = server.register_file(wavToServe, streamMime, streamSuffix);
         } catch (const std::exception& e) {
             server.stop();
             fail(std::string("Secure stream token generation failed: ") + e.what());
@@ -895,7 +1128,7 @@ private:
 
         // 4) UPnP 控制动作 SetAVTransportURI & Play
 
-        if (caps.ok) {
+        if (caps.ok && !isDsd) {
             const auto ans = caps.match_stream(srcFormat.sampleRate, srcFormat.bits, srcFormat.channels);
             if (ans == UpnpSinkCaps::Answer::No) {
                 const std::string w = "渲染器 Sink 未声明支持 " + serveFormat + "（Sink: " + caps.summary() +
@@ -914,8 +1147,7 @@ private:
         if (lastSlash != std::string::npos) didl.title = didl.title.substr(lastSlash + 1);
         didl.creator = "RLPlayer Cast";
         didl.uri = streamUrl;
-        // 线上字节 = WAV ⟹ protocolInfo 必须与之一致（不是把 FLAC 谎称成 WAV，而是我们**已经**解码成 WAV）。
-        didl.protocolInfo = "http-get:*:audio/wav:*";
+        didl.protocolInfo = "http-get:*:" + streamMime + ":*";
         didl.sampleRate = srcFormat.sampleRate;
         didl.bits = srcFormat.bits;
         didl.channels = srcFormat.channels;
@@ -924,12 +1156,16 @@ private:
         std::string didlXml = build_didl_lite(didl);
         log("DIDL " + didlXml.substr(0, 400));
 
+        const std::string castFailureContext = "；供源格式: " + serveFormat + "，MIME: " + streamMime +
+            (preWarn.empty() ? "" : "；" + preWarn) +
+            (isDsd && !dsdToPcm ? "；可选择「兼容 PCM」后重新投放" : "");
+
         UpnpActionResult setRes = client.set_av_transport_uri(streamUrl, didlXml);
         if (!setRes.ok) {
             server.stop();
             // ★ 绝不吞 SOAP Fault：UPnPError 的 code 与 description 原样进 state_.error（前端可读）
             fail("SetAVTransportURI 失败: " + setRes.error.str() +
-                 "（HTTP " + std::to_string(setRes.httpStatus) + "；URI=" + streamUrl + "）");
+                 "（HTTP " + std::to_string(setRes.httpStatus) + "；URI=" + streamUrl + "）" + castFailureContext);
             return;
         }
 
@@ -937,7 +1173,7 @@ private:
         if (!playRes.ok) {
             client.stop();
             server.stop();
-            fail("Play 失败: " + playRes.error.str() + "（HTTP " + std::to_string(playRes.httpStatus) + "）");
+            fail("Play 失败: " + playRes.error.str() + "（HTTP " + std::to_string(playRes.httpStatus) + "）" + castFailureContext);
             return;
         }
         log("PLAY ok");
@@ -998,7 +1234,7 @@ private:
             if (!pos.ok && pos.error.has_error()) lastUpnpErr = pos.error.str();
             transportFailStreak = transport.ok ? 0 : (transportFailStreak + 1);
             if(transport.ok && !transport.status.empty() && transport.status!="OK") {
-                stopReason="渲染器报告播放错误: "+transport.status;
+                stopReason = "渲染器报告播放错误: " + transport.status + castFailureContext;
                 log("TRANSPORT_ERROR "+stopReason);break;
             }
 
@@ -1012,10 +1248,15 @@ private:
             bpIn.caps = caps;
             bpIn.softwareBitExact = softwareBitExact;
             bpIn.softwareWhy = softwareWhy;
-            bpIn.dop = (srcFormat.isDsd && isDsd);
+            bpIn.dop = srcFormat.isDsd && nativeMime.empty();
             bpIn.fetched = fetched;
             bpIn.playing = playingNow;
-            const BitPerfectVerdict bp = judge_upnp_bit_perfect(bpIn);
+            BitPerfectVerdict bp;
+            if (!nativeMime.empty()) {
+                bp.why = softwareWhy + "；渲染器内部是否转换无法从 UPnP 验证";
+            } else {
+                bp = judge_upnp_bit_perfect(bpIn);
+            }
 
             const int64_t served = server.total_bytes_served();
             const int reqs = (int)server.total_requests_served();
@@ -1080,9 +1321,10 @@ private:
                         } else if (server.not_found_count() > 0) {
                             why += "（取流被 404 拒绝：" + server.last_error() + "）";
                         } else {
-                            why += "（流发到一半被设备中断：常见原因是格式/采样率/声道数不被支持、"
+                            why += "（设备在取完整首之前结束了取流。常见原因是格式/采样率/声道数不被支持、"
                                    "DoP 不被识别、或设备侧解码出错）";
                         }
+                        why += castFailureContext + "；Sink: " + caps.summary();
                         if (!lastUpnpErr.empty()) why += "；最近 UPnP 错误: " + lastUpnpErr;
                         stopReason = why;
                         log("STOPPED_EARLY " + why);

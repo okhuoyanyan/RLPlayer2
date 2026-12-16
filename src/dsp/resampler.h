@@ -10,7 +10,8 @@
 #include "resampler_simd.h"
 #include "parallel.h"
 #include <array>
-#include "gpu_pref.h"
+#include "gpu_backend.h"
+#include <optional>
 #include "filter_design.h"
 #include "coefficient_precision.h"
 #include "filter_families.h"
@@ -18,7 +19,6 @@
 #include "linear_quality.h"
 #include "fixed_resampler_simd.h"
 #include "fixed_conv.h"   // D-11：定点卷积（精确累加）
-#include "platform/dynlib.h"   // GPU 升频按需加载 rtagpu.dll —— 本目录不再直接碰平台 API
 #include <vector>
 #include <cmath>
 #include <cstdint>
@@ -527,11 +527,11 @@ public:
     }
 
     // 是否用 GPU 做多相相乘加（需要 rtagpu.dll；不可用则自动回退 CPU）
-    void set_use_gpu(bool on) {
+    void set_use_gpu(bool on, GpuVendor vendor = gpu_vendor_choice()) {
         useGpu_ = on;
-        if (stage1_) stage1_->set_use_gpu(on);
-        if (stage2_) stage2_->set_use_gpu(on);
-        if (on) load_gpu();
+        if (stage1_) stage1_->set_use_gpu(on, vendor);
+        if (stage2_) stage2_->set_use_gpu(on, vendor);
+        if (on && !cfg_.useFixed && !stage1_ && !stage2_) load_gpu(vendor);
     }
     bool gpu_active() const {
         if (stage1_ || stage2_)
@@ -994,31 +994,21 @@ private:
     unsigned        gpuCompactStageMaskLastBlock_ = 0;
     GpuResampleFn   gpu_resample_ = nullptr;
     GpuVoidFn       gpu_invalidate_ = nullptr;
-    bool            gpuTried_ = false;
+    std::optional<GpuVendor> gpuVendor_;
     std::vector<double> phases_flat_, flat_, inter_;
     std::vector<int>    bases_, phs_;
 
-    void load_gpu() {
-        if (gpuTried_) return;
-        gpuTried_ = true;
-        // 按 GPU 后端偏好找 DLL：AMD=rtagpu.dll，NVIDIA=rtagpu_cuda.dll，自动两个都试
-        // 逐个候选尝试：HIP → D3D12 → CUDA。某个 DLL 存在但 kernel 不可执行时
-        // 必须继续试下一个（NVIDIA 机器上可能残留 HIP 版 rtagpu.dll）。
-        for (const char* nm : gpu_dll_candidates()) {
-            rta::platform::SharedLib lib;
-            if (!lib.open(nm)) continue;
-            auto avail = (int (*)())lib.symbol("rta_gpu_available");
-            if (avail && avail() != 1) { lib.close(); continue; }
-            auto res = (GpuResampleFn)lib.symbol("rta_gpu_resample");
-            auto inv = (GpuVoidFn)lib.symbol("rta_gpu_resample_invalidate");
-            if (!res) { lib.close(); continue; }
-            gpu_resample_ = res; gpu_invalidate_ = inv;
-            gpu_compact_ = (GpuCompactFn)lib.symbol("rta_gpu_resample_compact_planar");
-            // 与迁移前一致：模块永久保持加载。多个重采样器实例各自持有取到的函数指针，
-            // 一旦卸载（FreeLibrary）就会变成野指针 —— 所以这里放弃所有权而不是留着析构。
-            lib.detach();
-            return;
-        }
+    void load_gpu(GpuVendor vendor) {
+        if (gpuVendor_ == vendor) return;
+        gpuVendor_ = vendor;
+        gpu_resample_ = nullptr;
+        gpu_invalidate_ = nullptr;
+        gpu_compact_ = nullptr;
+        const auto* backend = gpu_detail::find_gpu_backend("rta_gpu_resample", vendor);
+        if (!backend) return;
+        gpu_resample_ = reinterpret_cast<GpuResampleFn>(backend->symbol("rta_gpu_resample"));
+        gpu_invalidate_ = reinterpret_cast<GpuVoidFn>(backend->symbol("rta_gpu_resample_invalidate"));
+        gpu_compact_ = reinterpret_cast<GpuCompactFn>(backend->symbol("rta_gpu_resample_compact_planar"));
     }
     // 两段式下的两级（本级不再自己滤波）
     std::unique_ptr<PolyphaseResampler> stage1_, stage2_;

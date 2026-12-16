@@ -181,7 +181,7 @@ struct RenderHost {
     std::atomic<double>*    volDb    = nullptr;
     std::atomic<double>*    startDb  = nullptr;
     std::atomic<long long>* dbgPad   = nullptr;
-    bool*                   gpuOut   = nullptr;   // ps.gpu（普通 bool：只在渲染线程写）
+    bool*                   gpuOut   = nullptr;   // Existing sink ABI. Access via atomic_ref.
 
     // ---- 队列 ----
     RenderQ* rq = nullptr;
@@ -205,6 +205,7 @@ struct RenderHost {
     // ---- 日志钩子 ----
     std::function<void(const std::string&)> log;    // play_log
     std::function<void(const std::string&)> dlogFn; // 运行日志（跳转等）
+    bool logTerminalFailure = true; // Offline callers can log here. The player writes failMsg after closing the sink.
 
     // ---- RENDERFAIL 归因材料（由调用方填）----
     std::string deviceLabel;        // 设备友好名
@@ -231,7 +232,7 @@ struct RenderHost {
     std::function<double()> nowSec;      // nullptr = steady_clock
     double starveWindowSec = 1.0;        // 统计窗口长度（秒）
     double starveRatio     = 0.90;       // 窗口内 写入帧/应写帧 低于此值 ⟹ 本窗口「不足」
-    double starveSecs      = 3.0;        // 连续不足累计达此秒数 ⟹ STARVING 归因
+    double starveSecs      = 3.0;        // 连续不足窗口的标称时长累计达此秒数 ⟹ STARVING
     bool   starveEnabled   = true;       // 供测试/特殊后端关闭
 
     // ---- 开播自检：设备实时能力（2026-10-24 用户真机 EDIFIER N300 96k/24 独占）----
@@ -377,11 +378,12 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
     double    lastAliveProbeT = loopStartT - 1.0;  // 首次写失败立即问一次端点存活
     bool      l2Tried   = false;  // L2 看门狗只尝试一次（避免无限重开）
     double    lastLogT  = loopStartT;
+    long long lastStatLogMs = 0;        // 上一次同步 STAT 日志回调的墙钟耗时
     double winStart   = nowSec();       // 当前统计窗口起点
     double lastTick   = winStart;       // 上一次累计的时刻（应写帧数按时段累加，不重复计）
     size_t winWritten = 0;              // 窗口内成功写入帧数
     double winShould  = 0.0;           // 窗口内「按 deviceRate 应写」帧数（累计，避免取整误差）
-    double starveAcc  = 0.0;            // 连续「吞吐不足」累计秒数
+    double starveAcc  = 0.0;            // 连续不足窗口按标称长度累计的秒数
     bool   winFirst   = true;           // 第一个窗口是起播斜坡，只作基线不判罚
     bool pausedNow = false;
     bool eos = false;
@@ -509,11 +511,36 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                 // 会把「暂停那段时间」算成设备跑不动（假的 RATE_TOO_SLOW）。
                 rateArmed = false; rateDone = false; rateSupplyLimited = false; hangN = 0;
                 lastIterT=nowSec();flushDry(lastIterT);lastLogT=lastIterT;
-                if(segmentEnded&&h.segment){const auto s=h.segment();if(s.enabled&&h.totalOut)h.seekReq->store(s.start*h.deviceRate/(double)h.totalOut);segmentEnded=false;}
             }
             if(h.log)h.log(std::string(pausedNow?"PAUSE":"RESUME")+
                 " strategy="+(sink.keep_clock_on_pause()?"clock-silence":"backend")+
                 " content_frame="+std::to_string(played));
+        }
+        // A seek moves the content cursor while paused, before the silence-only branch.
+        double sk = h.seekReq->exchange(-1.0);
+        if (!pausedNow && segmentEnded) {
+            if (sk < 0.0 && h.segment) {
+                const auto segment = h.segment();
+                if (segment.enabled && h.totalOut)
+                    sk = segment.start * h.deviceRate / static_cast<double>(h.totalOut);
+            }
+            segmentEnded = false;
+        }
+        if (sk >= 0.0) {
+            segmentEnded = false;
+            if (h.dlogFn) h.dlogFn("seek " + std::to_string((int)(sk * 100)) + "%");
+            // Clearing device buffers with IAudioClient::Reset() can stall exclusive WASAPI.
+            // Previously submitted data drains naturally. Discard all older software blocks.
+            myEpoch = RQ.publish_seek((long long)(sk * (double)h.inFrames));
+            pend.clear(); pendFrames = 0; eos = false; padded = false;
+            played = (size_t)(sk * (double)h.totalOut);
+            h.played->store(played);
+            timeouts = 0;
+            // 跳转会清空待写缓冲，窗口必须重开（否则 0 写入被算成设备饥饿）
+            winStart = nowSec(); lastTick = winStart;
+            winWritten = 0; winShould = 0.0; starveAcc = 0.0; winFirst = true;
+            rateArmed = false; rateDone = false; rateSupplyLimited = false; hangN = 0;
+            if (!pausedNow) continue;
         }
         if (pausedNow) {
             if(!sink.keep_clock_on_pause()){Sleep(30);continue;}
@@ -529,7 +556,7 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                 if(t-pauseWriteFailedAt>2.0){
                     h.renderFail=true;
                     h.failMsg="PAUSE_WRITE_FAILED 暂停期间输出流持续2秒不接受数字静音；已停止，设备可能已断开";
-                    if(h.log)h.log(h.failMsg);
+                    if(h.logTerminalFailure && h.log)h.log(h.failMsg);
                     break;
                 }
                 const auto per=sink.device_period_frames();
@@ -539,26 +566,8 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
             continue;
         }
 
-        // 响应跳转：Reset 清空设备缓冲，让生产者从新位置重建管线
-        const double sk = h.seekReq->exchange(-1.0);
-        if (sk >= 0.0) {
-            if (h.dlogFn) h.dlogFn("seek " + std::to_string((int)(sk * 100)) + "%");
-            // 不要调用 IAudioClient::Reset()：实测 Reset+Start 之后 GetCurrentPadding
-            // 会一直停在满值，GetBuffer 永远拿不到空间，表现为"跳转后进度卡住"。
-            // 代价是设备缓冲里最多 1 个周期（≈100 ms）的旧音频会先播完，可接受。
-            myEpoch = RQ.publish_seek((long long)(sk * (double)h.inFrames));
-            pend.clear(); pendFrames = 0; eos = false; padded = false;
-            played = (size_t)(sk * (double)h.totalOut);
-            h.played->store(played);
-            timeouts = 0;
-            // 跳转会清空待写缓冲，窗口必须重开（否则 0 写入被算成设备饥饿）
-            winStart = nowSec(); lastTick = winStart;
-            winWritten = 0; winShould = 0.0; starveAcc = 0.0; winFirst = true;
-            // 跳转后从新位置重新开测（实测速率窗口与超时串都重来）
-            rateArmed = false; rateDone = false; rateSupplyLimited = false; hangN = 0;
-            continue;
-        }
-        if (RQ.gpu.load() && !*h.gpuOut) *h.gpuOut = true;
+        if (RQ.gpu.load() && h.gpuOut)
+            std::atomic_ref<bool>(*h.gpuOut).store(true, std::memory_order_relaxed);
         const auto segment=h.segment?h.segment():rta::audio::PlaybackSegment{};
         const size_t segmentEnd=segment.enabled?std::min(h.totalOut,segment.end_frame(h.deviceRate)):h.totalOut;
         if(segment.enabled&&played>=segmentEnd){
@@ -671,13 +680,16 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                    << " ev=" << evN
                    << " evint=" << evIntMedian()
                    << " prod=" << prodMaxMs
-                   << " gap=" << (long long)gapMaxMs;
+                   << " gap=" << (long long)gapMaxMs
+                   << " stat_log_ms=" << lastStatLogMs;
+                const double logStart = nowSec();
                 h.log(ls.str());
+                lastStatLogMs = (long long)((nowSec() - logStart) * 1000.0 + 0.5);
                 publish(nowT);
             }
         }
-        // Logging may block on file I/O. EOF can become true while STAT is
-        // waiting, so never diagnose the previous snapshot as starvation.
+        // The producer can publish EOF while diagnostics are being assembled.
+        // Never diagnose the previous snapshot as starvation.
         if(pendFrames==0&&!eos){
             std::lock_guard<std::mutex> lock(RQ.mtx);
             if(RQ.done&&RQ.q.empty()&&RQ.epoch.load()==myEpoch)eos=true;
@@ -840,7 +852,7 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                     h.failMsg = fs.str();
                     h.deviceLost = true;
                     h.renderFail = true;
-                    if (h.log) h.log(h.failMsg);
+                    if (h.logTerminalFailure && h.log) h.log(h.failMsg);
                     flushDry(tAfter);
                     publish(tAfter);
                     break;
@@ -879,7 +891,7 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                     fs << "。建议在设置中切换「WASAPI 共享」(兼容虚拟机/独占不可用,非 bit-perfect)或改用 ASIO。";
                 h.failMsg = fs.str();
                 h.renderFail = true;
-                if (h.log) h.log(h.failMsg);
+                if (h.logTerminalFailure && h.log) h.log(h.failMsg);
                 break;
             }
 
@@ -935,7 +947,7 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                     h.failMsg = fs.str();
                     h.deviceHang = true;
                     h.renderFail = true;
-                    if (h.log) h.log(h.failMsg);
+                    if (h.logTerminalFailure && h.log) h.log(h.failMsg);
                     flushDry(tAfter);
                     publish(tAfter);
                     break;
@@ -1030,7 +1042,7 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                         h.failMsg = fs.str();
                         h.rateTooSlow = true;
                         h.renderFail = true;
-                        if (h.log) h.log(h.failMsg);
+                        if (h.logTerminalFailure && h.log) h.log(h.failMsg);
                         flushDry(tAfter);
                         publish(tAfter);
                         break;
@@ -1091,17 +1103,20 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                     winFirst = false;
                     starveAcc = 0.0;
                 } else if (got < h.starveRatio) {
-                    starveAcc += span;
+                    // 一次测量不等于多个连续窗口。调度暂停或同步日志阻塞
+                    // 可能让本窗口跨过数秒，但期间没有独立的吞吐观测。
+                    starveAcc += h.starveWindowSec;
                     if (starveAcc >= h.starveSecs) {
                         std::ostringstream ss;
                         ss.setf(std::ios::fixed); ss.precision(3);
-                        ss << "STARVING 设备吞吐持续不足 " << starveAcc << " 秒"
+                        ss << "STARVING 设备吞吐持续不足 " << starveAcc << " 秒（连续采样窗口的标称时长）"
                            << "（实测 " << got << " × 设备率，判据 < " << h.starveRatio
                            << " 达 " << h.starveSecs << " 秒）"
                            << " —— 设备在放但每个周期都断，听感为周期性「啵」声/破音"
                            << " w0=" << h.dbgW0->load() << " wr=" << h.dbgWr->load()
                            << " zp=" << sink.zero_pad_full() << " zs=" << sink.zero_starved()
                            << " last_pad=" << sink.last_pad()
+                           << " stat_log_ms=" << lastStatLogMs
                            << " 缓冲=" << period << "帧"
                            << " GetBuffer HRESULT=" << sink.last_gb_hr()
                            << " device=\"" << h.deviceLabel << "\""
@@ -1123,7 +1138,7 @@ inline void render_loop(OutSink& sink, RenderHost& h) {
                         h.failMsg = ss.str();
                         h.failThroughput = got;
                         h.renderFail = true;
-                        if (h.log) h.log(h.failMsg);
+                        if (h.logTerminalFailure && h.log) h.log(h.failMsg);
                         break;
                     }
                 } else {

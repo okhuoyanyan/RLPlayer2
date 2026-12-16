@@ -257,12 +257,12 @@ def main():
         p = profiles()
         check(p["active"] == "A" and [s["id"] for s in p["slots"]] == list("ABCD"), "four complete server-owned groups initialize")
         # 2026-11-15：backend/device/buffer/upnpdev 现在是**每组**的输出路由（用户要求 A–D 可接不同设备），
-        # 不再属于"全局传输字段"。仍然排除的是实时音量、曲目身份与 GPU 能力（全局）。
-        forbidden = {"volume", "file", "gpuvendor"}
+        # 2026-12-15：volume 现在也进入每组（A–D 独立记忆各自音量）。仍然排除的是曲目身份与 GPU 能力（全局）。
+        forbidden = {"file", "gpuvendor"}
         check(all(len(s["settings"]) >= 35 and not forbidden.intersection(s["settings"])
-                  and s["settings"].get("backend") and "device" in s["settings"]
+                  and "volume" in s["settings"] and s["settings"].get("backend") and "device" in s["settings"]
                   and len(s["peq"]["bands"]) == 20 for s in p["slots"]),
-              "every group has full DSP/PEQ state plus its own output route, excluding live volume and track identity")
+              "every group has full DSP/PEQ state plus its own output route and volume, excluding track identity")
         check(request("/api/workbench/profile")[0] == 405, "profile mutations reject GET")
         migrated = post("/api/workbench/profile", action="migrate", id="B", name="旧槽 B", rate="88200")
         post("/api/workbench/profile", action="migrate", id="B", name="overwrite", rate="96000")
@@ -301,9 +301,14 @@ def main():
         post("/api/workbench/profile", action="update", id="A", phase="")
         check(request("/api/workbench/profile", {"action": "update", "id": "B", "rate": "96000"})[0] == 409,
               "a delayed edit cannot write another active group")
-        for key in ("volume", "gpuvendor"):
-            check(request("/api/workbench/profile", {"action": "update", "id": "A", key: "0"})[0] == 400,
-                  "group rejects " + key + " override")
+        check(request("/api/workbench/profile", {"action": "update", "id": "A", "gpuvendor": "0"})[0] == 400,
+              "group rejects gpuvendor override")
+        post("/api/workbench/profile", action="update", id="A", volume="-18.5")
+        post("/api/workbench/profile", action="save", id="B", volume="-27.5")
+        check(float(group("A")["settings"]["volume"]) == -18.5 and float(group("B")["settings"]["volume"]) == -27.5 and abs(get()["volume"] + 18.5) < 1e-6,
+              "groups store independent volumes and inactive save keeps active group volume")
+        post("/api/workbench/profile", action="save", id="B", volume="-67.25")
+        post("/api/workbench/profile", action="update", id="A", volume="-67.25")
         post("/api/workbench/profile", action="update", id="A", backend="null", device="Null-A")
         check(group("A")["settings"]["backend"] == "null" and group("A")["settings"]["device"] == "Null-A",
               "group accepts its own backend/device override")

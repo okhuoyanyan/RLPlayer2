@@ -13,7 +13,6 @@ import socket
 import subprocess
 import sys
 import threading
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -21,10 +20,18 @@ import urllib.request
 import wave
 from test_track_cover_resolution import png, fnv
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from project_test_temp import require_safe_output, short_test_directory
+
 sys.stdout.reconfigure(encoding='utf-8')
 
 
-def startup_migration_cases(args,base,check):
+def startup_migration_cases(args,output,check):
+    with short_test_directory("pm-") as runtime:
+        run_startup_migration_cases(args, Path(runtime), output, check)
+
+
+def run_startup_migration_cases(args,short,output,check):
     """Same queue-only upgrade trigger, through an actual private application.
 
     Target index deliberately retains inferred metadata. Only the startup Meta
@@ -32,9 +39,9 @@ def startup_migration_cases(args,base,check):
     """
     # Keep the version+SHA filenames below Win32 MAX_PATH even when the safe
     # runner's evidence directory itself has a long descriptive name.
-    short=Path(tempfile.mkdtemp(prefix='pm-',dir=Path(tempfile.gettempdir()).anchor))
-    base.parent.mkdir(parents=True,exist_ok=True)
-    (base.parent/'startup-roots.json').write_text(json.dumps(dict(root=str(short))),encoding='utf-8')
+    (output/"startup-roots.json").write_text(json.dumps(dict(root=str(short))),encoding="utf-8")
+    if args.startup_only:
+        (output/"runtime.json").write_text(json.dumps(dict(root=str(short))),encoding="utf-8")
     for existing in [False,True]:
         versions=short/('c' if existing else 'm')
         current=versions/'RLPlayer-3.3.1-win64'
@@ -80,7 +87,7 @@ def startup_migration_cases(args,base,check):
                 try:
                     with urllib.request.urlopen(urllib.request.Request(url+route,data=body),timeout=20) as r:return r.status,r.read()
                 except urllib.error.HTTPError as e:return e.code,e.read()
-            logfile=(current/f'app-{restart}.log').open('wb')
+            logfile=(output/f'startup-existing-{existing}-{restart}.log').open('wb')
             child=subprocess.Popen([str(current/'rtaweb.exe'),'--port',str(port)],cwd=current,env=env,stdout=logfile,stderr=logfile,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             try:
                 deadline=time.monotonic()+30
@@ -112,15 +119,23 @@ def main():
         parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--compiler',type=Path,default=Path('C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe'))
     parser.add_argument('--startup-only',action='store_true')
-    args=parser.parse_args();output=args.evidence_dir.resolve();output.mkdir(parents=True,exist_ok=False)
-    home=Path(tempfile.mkdtemp(prefix='rlpcl-',dir=Path(tempfile.gettempdir()).anchor))
-    (output/'runtime.json').write_text(json.dumps(dict(root=str(home))),encoding='utf-8')
+    args=parser.parse_args()
+    output=require_safe_output(args.evidence_dir, "--evidence-dir")
+    output.mkdir(parents=True,exist_ok=False)
+    if args.startup_only:
+        return run_cover_resolution(args, output, None)
+    with short_test_directory("rlpcl-") as runtime:
+        return run_cover_resolution(args, output, Path(runtime))
+
+
+def run_cover_resolution(args, output, home):
     if args.startup_only:
         checks=[]
         def check(ok,label,**details):checks.append(dict(passed=bool(ok),label=label,**details));print(('PASS ' if ok else 'FAIL ')+label,flush=True)
-        startup_migration_cases(args,home/'profile-startup',check)
+        startup_migration_cases(args,output,check)
         (output/'results.json').write_text(json.dumps(dict(checks=checks,passed=sum(c['passed'] for c in checks),failed=sum(not c['passed'] for c in checks)),ensure_ascii=False,indent=2),encoding='utf-8')
         return 1 if any(not c['passed'] for c in checks) else 0
+    (output/'runtime.json').write_text(json.dumps(dict(root=str(home))),encoding='utf-8')
     media=home/'media';media.mkdir();temporary=home/'temp';temporary.mkdir()
     for key,dest in [('exe','rtaweb.exe'),('decoder','ffmpeg-real.exe'),('probe','ffprobe.exe')]:shutil.copy2(getattr(args,key).resolve(),home/dest)
     # Delay only the isolated external image-extraction tool. Six cold image
@@ -179,7 +194,7 @@ int main(){wchar_t path[MAX_PATH];GetModuleFileNameW(nullptr,path,MAX_PATH);std:
     def start(round):
         nonlocal base,process,log
         with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-        base=f'http://127.0.0.1:{port}';log=(home/f'app-{round}.log').open('wb');process=subprocess.Popen([str(home/'rtaweb.exe'),'--port',str(port)],cwd=home,env=env,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        base=f'http://127.0.0.1:{port}';log=(output/f'app-{round}.log').open('wb');process=subprocess.Popen([str(home/'rtaweb.exe'),'--port',str(port)],cwd=home,env=env,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         def ready():
             if process.poll() is not None:raise RuntimeError('private application exited')
             try:return api('/api/ping')
@@ -237,8 +252,8 @@ int main(){wchar_t path[MAX_PATH];GetModuleFileNameW(nullptr,path,MAX_PATH);std:
         for i in range(6):
             label='embed'+str(i);expected=images['manual'] if i==0 else images['embed'];status,_,b=request('/api/lib/cover?k='+keys[label]);row=next(a for a in api('/api/lib/albums')['albums'] if a['k']==keys[label])
             check(status==200 and b==expected and row['cv'] and row['cvSrc']==('manual' if i==0 else 'embed'),'cold-warm-source-and-exact-image-'+label)
-        (home/'cold-status.json').write_text(json.dumps(cold),encoding='utf-8')
-        stop();startup_migration_cases(args,home/'profile-startup',check)
+        (output/'cold-status.json').write_text(json.dumps(cold),encoding='utf-8')
+        stop();startup_migration_cases(args,output,check)
     finally:
         stop();(output/'results.json').write_text(json.dumps(dict(checks=checks,passed=sum(c['passed'] for c in checks),failed=sum(not c['passed'] for c in checks),child_exit=process.returncode if process else None),ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps(dict(checks=len(checks),failures=sum(not c['passed'] for c in checks),evidence=str(output/'results.json'))),flush=True)

@@ -338,8 +338,8 @@ class WasapiSharedOutput {
 public:
     WasapiSharedOutput() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        comInit_ = SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE;
-        if (!comInit_) throw std::runtime_error("CoInitializeEx 失败");
+        comInit_ = SUCCEEDED(hr);
+        if (!comInit_ && hr != RPC_E_CHANGED_MODE) throw std::runtime_error("CoInitializeEx 失败");
     }
     ~WasapiSharedOutput() { close(); if (comInit_) CoUninitialize(); }
     WasapiSharedOutput(const WasapiSharedOutput&) = delete;
@@ -360,9 +360,10 @@ public:
     //   或构造对象后读 mix_format()；类上的 is_float() 仍是诚实的「混音格式 == float32」。
     static bool query_mix_format(const std::string& deviceId, uint32_t& rate, int& channels,
                                  bool& isFloat, std::string& err,
-                                 SharedSampleFmt* outFmt = nullptr) {
+                                 SharedSampleFmt* outFmt = nullptr, uint32_t* channelMask = nullptr) {
         rate = 0; channels = 0; isFloat = false;
         if (outFmt) *outFmt = SharedSampleFmt::Unsupported;
+        if (channelMask) *channelMask = 0;
         const HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         const bool own = SUCCEEDED(ci);   // RPC_E_CHANGED_MODE = 线程已是另一种套间，照样能用
         if (FAILED(ci) && ci != RPC_E_CHANGED_MODE) {
@@ -421,6 +422,8 @@ public:
         channels = (int)wfx->nChannels;
         isFloat = (f != SharedSampleFmt::Unsupported);   // 见上方注释：语义 = 受支持/可写
         if (outFmt) *outFmt = f;
+        if (channelMask && wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= 22)
+            *channelMask = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wfx)->dwChannelMask;
         std::string desc = wfx_describe(wfx);
         CoTaskMemFree(wfx);
         ac->Release();
@@ -442,6 +445,8 @@ public:
         close();
         reqRate_ = rate; reqCh_ = channels; reqBits_ = bits;   // reqBits_ 是【管线位深】，非混音位深
         lastErr_.clear();
+        activeDeviceId_.clear();
+        activeDeviceName_.clear();
 
         IMMDeviceEnumerator* en = nullptr;
         const HRESULT hrCo = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -466,6 +471,26 @@ public:
             char hb[64]; std::snprintf(hb, sizeof(hb), "0x%08lX %s(GetDevice/GetDefaultAudioEndpoint)",
                                        (unsigned long)(unsigned)hr, hr_name(hr));
             lastErr_ = std::string("打开端点失败: ") + hb; return false;
+        }
+        LPWSTR activeId = nullptr;
+        if (SUCCEEDED(dev->GetId(&activeId)) && activeId) {
+            char utf8[512]{};
+            if (WideCharToMultiByte(CP_UTF8, 0, activeId, -1, utf8, sizeof(utf8), nullptr, nullptr))
+                activeDeviceId_ = utf8;
+            CoTaskMemFree(activeId);
+        }
+        IPropertyStore* properties = nullptr;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &properties)) && properties) {
+            PROPVARIANT name;
+            PropVariantInit(&name);
+            if (SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR
+                && name.pwszVal) {
+                char utf8[512]{};
+                if (WideCharToMultiByte(CP_UTF8, 0, name.pwszVal, -1, utf8, sizeof(utf8), nullptr, nullptr))
+                    activeDeviceName_ = utf8;
+            }
+            PropVariantClear(&name);
+            properties->Release();
         }
         hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&ac_);
         dev->Release();
@@ -497,6 +522,8 @@ public:
         mixValid_ = shared_fmt_valid_bits(fmt);
         mixRate_  = mix->nSamplesPerSec;
         mixCh_    = (int)mix->nChannels;
+        mixChannelMask_ = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22
+            ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mix)->dwChannelMask : 0;
         mixFloat_ = (fmt == SharedSampleFmt::Float32);
         deviceId_ = deviceId;
 
@@ -512,7 +539,12 @@ public:
             close(); return false;
         }
         CoTaskMemFree(mix);
-        ac_->GetBufferSize(&bufferFrames_);
+        hr = ac_->GetBufferSize(&bufferFrames_);
+        if (FAILED(hr) || !bufferFrames_) {
+            lastErr_ = std::string("无法读取 Windows 共享音频缓冲大小：") + hr_name(hr);
+            close();
+            return false;
+        }
         if (FAILED(ac_->GetService(__uuidof(IAudioRenderClient), (void**)&rc_)) || !rc_) {
             lastErr_ = "GetService(IAudioRenderClient) 失败";
             close(); return false;
@@ -548,7 +580,8 @@ public:
         lastGbHr_ = (long long)gb;
         if (FAILED(gb) || !data) return 0;
         pack_f32(data, src, toWrite);
-        if (FAILED(rc_->ReleaseBuffer((UINT32)toWrite, 0))) return 0;
+        lastReleaseHr_ = rc_->ReleaseBuffer((UINT32)toWrite, 0);
+        if (FAILED((HRESULT)lastReleaseHr_)) return 0;
         written_ += toWrite;
         return toWrite;
     }
@@ -566,7 +599,8 @@ public:
         lastGbHr_ = (long long)gb;
         if (FAILED(gb) || !data) return 0;
         pack(data, src, toWrite);
-        if (FAILED(rc_->ReleaseBuffer((UINT32)toWrite, 0))) return 0;
+        lastReleaseHr_ = rc_->ReleaseBuffer((UINT32)toWrite, 0);
+        if (FAILED((HRESULT)lastReleaseHr_)) return 0;
         written_ += toWrite;
         return toWrite;
     }
@@ -587,8 +621,12 @@ public:
         return false;
     }
 
+    bool current_padding(UINT32& frames) const {
+        return ac_ && SUCCEEDED(ac_->GetCurrentPadding(&frames));
+    }
     long long last_pad() const { return lastPad_; }
     long long last_gb_hr() const { return lastGbHr_; }
+    long long last_release_hr() const { return lastReleaseHr_; }
     std::string last_gb_name() const {
         char b[64];
         std::snprintf(b, sizeof(b), "%08lX %s", (unsigned long)(unsigned)lastGbHr_, hr_name((HRESULT)lastGbHr_));
@@ -605,6 +643,7 @@ public:
     }
     uint32_t mix_rate() const { return mixRate_; }
     int      mix_channels() const { return mixCh_; }
+    uint32_t mix_channel_mask() const { return mixChannelMask_; }
     // 诚实语义：混音格式**真的是** IEEE float32 才为 true（直通监听的判据用它）。
     // 「共享后端能不能开」请看 query_mix_format 的 isFloat 出参 / mix_supported()。
     bool     is_float() const { return mixFloat_; }
@@ -619,6 +658,8 @@ public:
     uint32_t req_rate() const { return reqRate_; }
     int      req_channels() const { return reqCh_; }
     const std::string& device_id() const { return deviceId_; }
+    const std::string& active_device_id() const { return activeDeviceId_; }
+    const std::string& active_device_name() const { return activeDeviceName_; }
     const std::string& last_error() const { return lastErr_; }
 
     void close() {
@@ -631,6 +672,7 @@ public:
     }
 
 private:
+    uint32_t mixChannelMask_ = 0;
     // float32 混音格式的直通写出（含实时增益；gain=1 时直接 memcpy）
     // 非 float32 混音格式：逐样本换算（生产只在这条路上用 put_shared_sample）
     void pack_f32(BYTE* dst, const float* src, size_t frames) {
@@ -692,11 +734,11 @@ private:
     SharedSampleFmt mixFmt_ = SharedSampleFmt::Unsupported;
     int mixBytes_ = 0;    // 每样本容器字节数（2/3/4）
     int mixValid_ = 0;    // 每样本有效位深（16/24/32）
-    std::string deviceId_;
+    std::string deviceId_, activeDeviceId_, activeDeviceName_;
     size_t written_ = 0;
     double gain_ = 1.0;
     double outPeak_ = 0.0;      // 实际写进混音引擎的最大幅度（归一化域），见 out_peak()
-    long long lastPad_ = -1, lastGbHr_ = -999;
+    long long lastPad_ = -1, lastGbHr_ = -999, lastReleaseHr_ = -999;
     long long qpcFreq_ = 1, qpcStart_ = 0;
     std::string lastErr_;
 };

@@ -58,7 +58,7 @@ if($Recursive) {
     # explicit and path-limited; it never exempts an unknown application binary.
     $files=@($files | Where-Object {$_ -ne 'rtaplay.exe'}) + @('tools\rtaplay.exe','ffmpeg.exe','ffprobe.exe','amdhip64_7.dll')
     $base=[IO.Path]::GetFullPath($Dir).TrimEnd('\')+'\'
-    $discovered=@(Get-ChildItem -LiteralPath $Dir -Recurse -File | Where-Object {$_.Extension -in @('.exe','.dll')} | ForEach-Object {$_.FullName.Substring($base.Length)})
+    $discovered=@(Get-ChildItem -LiteralPath $Dir -Recurse -File | Where-Object {$_.Extension -in @('.exe','.dll') -or ($_.Extension -eq '.pyd' -and $_.FullName.StartsWith($base+'CastReceiver\_internal\',[StringComparison]::OrdinalIgnoreCase))} | ForEach-Object {$_.FullName.Substring($base.Length)})
     $files=@($files+$discovered | Sort-Object -Unique)
 }
 $badRuntime = 'VCRUNTIME|MSVCP|api-ms-win-crt|ucrtbase'
@@ -73,6 +73,14 @@ foreach ($name in $files) {
     }
     if ((Get-Item -LiteralPath $f).Length -eq 0) {
         $rows += [pscustomobject]@{File=$name;Result='FAIL';Detail='empty required PE'}
+        continue
+    }
+    # The original OpenList is a self-contained modern Windows vendor executable.
+    # Exact path and digest keep this policy separate from application-built tools.
+    $stockOpenList = $Recursive -and $name -eq 'tools\openlist\openlist.exe'
+    if ($stockOpenList -and (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne
+        '23578AABC8E04770FC75B705E7AD50F7391B03F6EC7F68957FA89B7B03B3761D') {
+        $rows += [pscustomobject]@{File=$name;Result='FAIL';Detail='OpenList upstream executable SHA256 mismatch'}
         continue
     }
     $ErrorActionPreference='Continue'
@@ -91,10 +99,18 @@ foreach ($name in $files) {
         $subOk = ([double]$sub -le 6.1)
     }
 
-    $vendor=($name -in @('amdhip64_7.dll','ffmpeg.exe','ffprobe.exe','WebView2Loader.dll')) -or ($Recursive -and $name -like 'WebView2Runtime\*')
+    # The opt-in Windows 11 x64 receiver carries an independently hashed
+    # CPython runtime. Its bootloader and _internal files do not claim
+    # Win7 compatibility; all other application binaries use the normal gate.
+    $portableReceiver=$Recursive -and (Test-Path -LiteralPath (Join-Path $Dir 'CastReceiver/release-inventory.json')) -and
+        ($name -eq 'CastReceiver\RLPlayerCastReceiver.exe' -or $name -like 'CastReceiver\_internal\*')
+    $vendor=($name -in @('amdhip64_7.dll','ffmpeg.exe','ffprobe.exe','WebView2Loader.dll')) -or ($Recursive -and $name -like 'WebView2Runtime\*') -or $portableReceiver -or $stockOpenList
     if($vendor) {
         $ErrorActionPreference='Stop'
         $parsed=($impExit -eq 0 -and $hdrExit -eq 0 -and $imp -match 'Format: COFF' -and $hdr -match 'Format: COFF')
+        if ($stockOpenList) {
+            $parsed=$parsed -and $hdr -match 'IMAGE_FILE_MACHINE_AMD64' -and $sub -eq '10.0'
+        }
         $vendorVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($f).FileVersion
         $knownModern=($imp -match 'EventSetInformation|GetSystemTimePreciseAsFileTime|SetThreadDescription|api-ms-win-core-winrt')
         $rows += [pscustomobject]@{File=$name;Result=$(if($parsed){'PARSED_VENDOR_UNVERIFIED_OS_CPU'}else{'FAIL'});Detail="vendor parse=$parsed; file-version=$vendorVersion; subsystem=$sub; known-modern-import=$knownModern; imports=$($dlls -join ','); modern runtime has independent OS/CPU requirements; no legacy compatibility claim"}

@@ -320,8 +320,8 @@ def main():
         initial = until(lambda: get())
         check(initial["settings"]["backend"] == "null" and initial["volume"] == -67.25,
               "read-only snapshot restores saved endpoint and fractional volume")
-        check("volume" not in initial["settings"] and initial["settings"]["ui_style"] == "balanced",
-              "configuration snapshots exclude volume and identify a genuine style")
+        check(initial["settings"].get("volume") == "-67.25" and initial["settings"]["ui_style"] == "balanced",
+              "configuration snapshots include saved volume and identify a genuine style")
         status, custom = apply({"rate": "src"}, initial)
         check(status == 200 and custom["profile"] == "custom" and custom["mode"] == "custom",
               "source-rate processing is identified as custom instead of claiming PCM upsampling")
@@ -329,7 +329,7 @@ def main():
         assert status == 200
         check(request("/api/workbench/apply")[0] == 405, "configuration writes reject GET")
         check(request("/api/workbench/apply", {"rate": "176400"})[0] == 400, "unguarded writes are rejected")
-        for patch, label in (({"volume": "0"}, "volume override"), ({"filter": "missing-filter"}, "unknown filter"),
+        for patch, label in (({"volume": "25"}, "out-of-range volume override"), ({"filter": "missing-filter"}, "unknown filter"),
                              ({"rate": "NaN"}, "NaN rate"), ({"rate": "Infinity"}, "infinite rate"),
                              ({"modorder": "3.5"}, "fractional order"), ({"isp": "yes"}, "invalid boolean"),
                              ({"modfamily": "asdm"}, "unsupported modulator family"),

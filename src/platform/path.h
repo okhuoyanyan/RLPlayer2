@@ -69,6 +69,8 @@ std::string system_dir_utf8();
 std::string config_dir_utf8();
 // 数据目录（缓存 / meta 库 / 日志）。Windows 现行规则 = exe 同目录
 std::string data_dir_utf8();
+// Query the local OS for the type of a mapped drive letter.
+bool is_remote_drive(char drive);
 
 } // namespace rta::platform
 

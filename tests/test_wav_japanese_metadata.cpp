@@ -108,6 +108,23 @@ int test_wav_japanese_metadata() {
     check(safe!="あ" && !safe.empty() && rta::meta::cue_utf8_valid(safe),"undecided display is valid UTF-8");
     testText("ambiguous no cset",undecided,safe);
     testText("verified ID3 with unmarked bytes",undecided,"あ",0,id3({{"TIT2",u"あ"}}));
+    // Consecutive undeclared legacy bytes are sanitized differently by
+    // ffprobe and Win32. The encoding flag and BOM in the ID3 frame are
+    // better evidence than the already-converted INFO value.
+    const string mixedBytes("\xB2\xA9\xFB\x90\xC9\xF1",6);
+    const auto conflicting = wav(dir / "undecodable-riff-info.wav",
+        id3({{"TIT2",u"本来の曲名"},{"TALB",u"原本のアルバム"}}) +
+        info({{"INAM",mixedBytes},{"IPRD",mixedBytes}}));
+    const auto mediaFields = rta::audio::probe_media(conflicting);
+    check(mediaFields.title=="本来の曲名" && mediaFields.album=="原本のアルバム",
+          "details prefer Unicode ID3 over lossy undeclared INFO");
+    rta::meta::TrackMeta stale;
+    stale.path = conflicting;
+    stale.fields["title"] = {"\xef\xbf\xbd\xef\xbf\xbd","tag",1,1.f};
+    stale.fields["album"] = {"Personal title","user",1,1.f};
+    rta::meta::refresh_embedded_wav_text(conflicting,stale);
+    check(stale.fields["title"].value=="本来の曲名" && stale.fields["album"].value=="Personal title",
+          "cached embedded values use the same source priority and keep user edits");
     check(!rta::meta::native::wav_info_matches_unicode("Which??","Other日本"),"different surviving ASCII cannot replace");
     check(!rta::meta::native::wav_info_matches_unicode("What??","What??"),"literal question marks are preserved");
     check(!rta::meta::native::wav_info_matches_unicode("?????",string("\xff\xff\xff\xff\xff",5)),"ill-formed alternate cannot replace");

@@ -63,6 +63,37 @@ for (const k of REPORTED) {
   check(miss.length === 0, 'reported string has an entry in all 6 packs: ' + JSON.stringify(k.slice(0, 28)) + (miss.length ? ' missing in ' + miss.join(',') : ''));
 }
 
+const CLOUD_FOLDER_STRINGS = [
+  '我的音乐',
+  '公共音乐',
+  '音乐来源',
+  '双击打开文件夹。按住 Shift 可连续选择曲目。',
+  '双击打开文件夹。按住 Shift 可连续选择。勾选文件夹会递归读取其中的音乐。',
+  '一次最多保存 4096 个选择。可勾选上层文件夹，一起读取里面的音乐。',
+  '第 {0}–{1} 项，已列出 {2} 项',
+  '第 {0}–{1} 项，共 {2} 项',
+  '继续读取下一批',
+  '重试读取下一批',
+  '已读入 {0} 首网盘音乐 · 更新列表',
+  '正在读取 · 已检查 {0} 个文件夹 · 找到 {1} 首音乐',
+  '正在读取 · 已收到 {0} 批 · 找到 {1} 首音乐',
+  '曲库已有 {0} 首可查看',
+  '曲库未能刷新，已保留上一次可用视图',
+  '读取完成 · 曲库有 {0} 首音乐',
+  '曲库仍有 {0} 首音乐',
+  '部分网盘目录连接超时或中断，已保留原有与已读到的曲目'
+];
+for (const key of CLOUD_FOLDER_STRINGS) {
+  const placeholders = [...key.matchAll(/\{\d+\}/g)].map(match => match[0]);
+  const bad = LANGS.filter(lang => !packs[lang][key] ||
+    placeholders.some(placeholder => !packs[lang][key].includes(placeholder)));
+  check(!bad.length, 'music folders and scan localization: ' + key + (bad.length ? ' missing in ' + bad.join(',') : ''));
+}
+for (const lang of LANGS) {
+  const template = packs[lang]['~^(\\d+) 个目录或选曲位置暂无法读取，已保留原有与已读到的曲目$'];
+  check(typeof template === 'string' && template.includes('$1'), lang + ' keeps the number of unreadable cloud locations');
+}
+
 // ④ A–D 旧默认名 + 更新失败原因
 for (const k of ['@group:流行', '@group:女声', '@group:男声', '@group:古典']) {
   const miss = LANGS.filter(l => !Object.prototype.hasOwnProperty.call(packs[l], k));

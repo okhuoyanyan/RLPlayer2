@@ -145,6 +145,21 @@ inline std::shared_ptr<DeadlineSession> deadline_session(const std::string& prox
     }
     return current;
 }
+struct SyncSession {
+    HINTERNET handle;
+    explicit SyncSession(const std::string& proxy) : handle(session_open(20000, proxy, false)) {}
+    ~SyncSession() { if (handle) ::WinHttpCloseHandle(handle); }
+};
+inline std::shared_ptr<SyncSession> sync_session(const std::string& proxy) {
+    static std::mutex mutex;
+    static std::string currentProxy;
+    static std::shared_ptr<SyncSession> current;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!current || !current->handle || currentProxy != proxy) {
+        current = std::make_shared<SyncSession>(proxy); currentProxy = proxy;
+    }
+    return current;
+}
 struct DeadlineRequest {
     std::mutex mutex;
     std::condition_variable changed;
@@ -281,21 +296,24 @@ inline HttpResult http_request(const HttpRequest& req) {
     if (req.deadline != std::chrono::steady_clock::time_point{}) return detail::deadline_request(req, u);
     const bool isPost = (req.method == "POST");
 
-    HINTERNET ses = detail::session_open(req.timeoutMs, req.proxy);
+    const auto syncSession = detail::sync_session(req.proxy);
+    HINTERNET ses = syncSession ? syncSession->handle : nullptr;
     if (!ses) { r.error = "WinHttpOpen 失败"; return r; }
 
     HINTERNET con = ::WinHttpConnect(ses, u.host.c_str(), (INTERNET_PORT)u.port, 0);
-    if (!con) { ::WinHttpCloseHandle(ses); r.error = "连接失败"; return r; }
+    if (!con) { r.error = "连接失败"; return r; }
 
     const std::wstring wpath = detail::widen(percent_encode_path(u.path));
     HINTERNET hreq = ::WinHttpOpenRequest(con, isPost ? L"POST" : L"GET", wpath.c_str(), nullptr,
                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                           u.https ? WINHTTP_FLAG_SECURE : 0);
     if (!hreq) {
-        ::WinHttpCloseHandle(con); ::WinHttpCloseHandle(ses);
+        ::WinHttpCloseHandle(con);
         r.error = "创建请求失败";
         return r;
     }
+    const int tmo = std::max(1, req.timeoutMs);
+    ::WinHttpSetTimeouts(hreq, tmo, tmo, tmo, tmo);
     detail::redirect_policy(hreq, req.allowRedirects);
 
     bool sent = false;
@@ -320,7 +338,7 @@ inline HttpResult http_request(const HttpRequest& req) {
     }
     if (!sent || !::WinHttpReceiveResponse(hreq, nullptr)) {
         r.error = "请求失败";
-        ::WinHttpCloseHandle(hreq); ::WinHttpCloseHandle(con); ::WinHttpCloseHandle(ses);
+        ::WinHttpCloseHandle(hreq); ::WinHttpCloseHandle(con);
         return r;
     }
 
@@ -354,7 +372,6 @@ inline HttpResult http_request(const HttpRequest& req) {
 
     ::WinHttpCloseHandle(hreq);
     ::WinHttpCloseHandle(con);
-    ::WinHttpCloseHandle(ses);
 
     r.ok = (r.status >= 200 && r.status < 300);
     if (!r.ok && r.error.empty()) r.error = "HTTP " + std::to_string(r.status);

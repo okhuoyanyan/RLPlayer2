@@ -6,13 +6,14 @@ inline const char* rta_ui_listening_home_css() {
     return R"LISTENHOME(
 #rlListeningControls {margin:0 0 clamp(18px,2.4cqi,30px);color:var(--rl-title)}
 html[data-rl-mode=pro] #rlListeningControls {display:none}
-.rlListeningChoices {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.rlListeningChoices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
 .rlListeningChoice {min-width:0;position:relative;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:9px;padding:15px 17px;background:var(--rl-panel);color:var(--rl-title);border:1px solid var(--rl-line);border-radius:9px;text-align:start;font:inherit}
 button.rlListeningChoice {cursor:pointer;padding-inline-end:34px}
 button.rlListeningChoice::after {content:'›';position:absolute;inset-inline-end:14px;top:50%;transform:translateY(-50%);font-size:23px;font-weight:400;color:var(--rl-muted)}
 button.rlListeningChoice:hover {background:var(--rl-tint);border-color:var(--rl-muted)}
 .rlListeningChoice>span,.rlListeningDeviceTitle>label {font-size:12px;color:var(--rl-muted)}
 .rlListeningChoice>strong {display:block;max-width:100%;font-size:15px;font-weight:600;line-height:1.3;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#rlListeningOutputName {white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;line-height:1.3}
 .rlListeningDeviceTitle {display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%}
 .rlListeningRefresh {border:0;background:transparent;color:var(--rl-muted);font:inherit;font-size:16px;line-height:1;cursor:pointer;padding:2px 3px;margin:-3px -3px -3px 0}
 #rlListeningDevice {display:block;border:0;border-radius:0;background:transparent;color:var(--rl-title);font-family:inherit;font-size:15px;font-weight:600;line-height:1.3;width:100%;max-width:100%;min-width:0;margin:0;padding:0 18px 0 0;cursor:pointer;text-overflow:ellipsis}
@@ -75,7 +76,7 @@ button.rlListeningChoice:hover {background:var(--rl-tint);border-color:var(--rl-
 inline const char* rta_ui_listening_home_js() {
     return R"LISTENHOME(
 var rlListening = {
-  devices:[], remoteDevices:[], devicesLoaded:false, devicesLoading:false,
+  devices:[], remoteDevices:[], devicesLoaded:false, devicesLoading:false, devicesPromise:null, missingDeviceKey:'',
   deviceGeneration:0, remoteGeneration:0, capsGeneration:0, capsKey:'', caps:null,
   capsLoading:false, subscribed:false, localBackend:'wasapi', localDevice:'',
   task:'', draft:null, opener:null, working:false, dialogGeneration:0
@@ -127,9 +128,6 @@ function rlInstallListeningControls() {
   if(!D('rlListeningControls')) {
     var rail=document.createElement('section');rail.id='rlListeningControls';rail.setAttribute('aria-label',t('聆听设置'));
     rail.innerHTML='<div class=rlListeningChoices>'
-      +'<div class=rlListeningChoice><div class=rlListeningDeviceTitle><label for=rlListeningDevice>当前设备</label>'
-      +'<button type=button class=rlListeningRefresh id=rlListeningDeviceRefresh title=刷新设备 aria-label=刷新设备>↻</button></div>'
-      +'<select id=rlListeningDevice aria-label=当前设备 disabled><option>正在读取设备</option></select></div>'
       +'<button type=button class=rlListeningChoice data-rl-listen-task=output aria-haspopup=dialog><span>输出</span><strong id=rlListeningOutputName></strong></button>'
       +'<button type=button class=rlListeningChoice data-rl-listen-task=profile aria-haspopup=dialog><span>播放方式</span><strong id=rlListeningProfileName></strong></button>'
       +'<button type=button class=rlListeningChoice data-rl-listen-task=style aria-haspopup=dialog><span>听音风格</span><strong id=rlListeningStyleName></strong></button>'
@@ -137,8 +135,6 @@ function rlInstallListeningControls() {
       +'<p class=rlListeningLibraryHint id=rlListeningLibraryHint hidden>添加你的音乐文件夹，歌曲会出现在这里。</p>';
     var grid=home.querySelector('.rlListenGrid');home.insertBefore(rail,grid||home.firstChild);
     rail.addEventListener('click',function(e){var card=e.target.closest('[data-rl-listen-task]');if(card)rlOpenListeningCard(card.dataset.rlListenTask,card);});
-    D('rlListeningDevice').onchange=rlListeningChooseDevice;
-    D('rlListeningDeviceRefresh').onclick=function(){rlListeningLoadDevices(true);};
     applyI18n(rail);
   }
   if(!D('rlListeningDialog'))rlListeningInstallDialog();
@@ -179,14 +175,36 @@ function rlListeningDeviceRows(kv) {
 }
 function rlListeningSelected(kv,rows) {
   var backend=kv.backend||'wasapi',id=backend==='upnp'?(kv.upnpdev||''):(kv.device||'');
-  return rows.findIndex(function(d){return d.device===id&&(d.backend===backend || d.backend==='wasapi'&&backend==='wasapi-shared');});
+  return rows.findIndex(function(d){
+    // ASIO 的 conf 可能存驱动名，也可能存 CLSID；两种都要能对上，否则输出卡只剩“ASIO”。
+    var same=d.device===id || (d.backend==='asio' && d.name===id);
+    return same && (d.backend===backend || d.backend==='wasapi'&&backend==='wasapi-shared' || d.backend==='asio'&&backend==='asio');
+  });
+}
+function rlListeningBackendLabel(backend) {
+  if(backend==='asio')return 'ASIO';
+  if(backend==='wasapi-shared')return t('WASAPI 共享');
+  if(backend==='wasapi')return t('WASAPI 独占');
+  if(backend==='upnp')return 'UPnP';
+  if(backend==='null')return t('离线处理');
+  return backend||'';
+}
+function rlListeningOutputLabel(kv) {
+  var backend=kv.backend||'wasapi';
+  if(backend==='null')return t('离线处理（Null）');
+  var rows=rlListeningDeviceRows(kv),idx=rlListeningSelected(kv,rows);
+  var name=idx>=0?rows[idx].name:(rlListening.caps&&rlListening.caps.device&&rlListening.caps.device.name||'');
+  return rlListeningBackendLabel(backend)+(name?' · '+name:'');
 }
 function rlListeningFillDevices(select,kv) {
   if(!select)return;
   var rows=rlListeningDeviceRows(kv),selected=rlListeningSelected(kv,rows);
   var key=JSON.stringify([rows,selected,kv.backend,kv.device,kv.upnpdev,I18N.lang]);
   if(select.rlKey===key)return;select.rlKey=key;select.rlRows=rows;select.replaceChildren();
-  rows.forEach(function(d,i){select.add(new Option(d.name,String(i)));});
+  rows.forEach(function(d,i){
+    var tag=d.backend==='null'?'':d.backend==='upnp'?'UPnP':d.backend==='asio'?'ASIO':'WASAPI';
+    select.add(new Option((tag?tag+' · ':'')+d.name,String(i)));
+  });
   if(selected<0) {
     var label=kv.backend==='upnp'?t('选择网络播放器'):kv.device?t('上次选择的设备'):t('默认设备');
     select.add(new Option(label,'current'));selected=select.options.length-1;
@@ -199,23 +217,27 @@ function rlPaintListeningControls() {
   var kv=rlListeningSettings(),ready=typeof PLAYBACK_SETTINGS!=='undefined'&&PLAYBACK_SETTINGS.ready&&Object.keys(kv).length>0,profile=rlListeningProfile(kv),backend=kv.backend||'wasapi';
   var disabled=rlListeningBusy()||!ready;
   rail.querySelectorAll('button').forEach(function(b){b.disabled=disabled;});
-  rlListeningFillDevices(D('rlListeningDevice'),kv);
-  D('rlListeningDevice').disabled=disabled||rlListening.devicesLoading||backend==='upnp'&&!rlListening.remoteDevices.length;
-  D('rlListeningDeviceRefresh').disabled=disabled||rlListening.devicesLoading;
-  rlSetText('rlListeningOutputName',t(backend==='null'?'离线处理':backend==='upnp'?'网络播放器':backend==='wasapi-shared'?'本机 · 共享播放':'本机 · 独占播放'));
+  var outputLabel=rlListeningOutputLabel(kv);
+  rlSetText('rlListeningOutputName',outputLabel);
+  if(D('rlListeningOutputName'))D('rlListeningOutputName').title=outputLabel;
   rlSetText('rlListeningProfileName',ready?rlListeningProfileName(profile):t('正在读取'));
   rlSetText('rlListeningStyleName',profile==='bitperfect'?t('保持原音'):rlListeningStyleName(rlListeningStyle(kv)));
   var style=rail.querySelector('[data-rl-listen-task=style]');
   style.disabled=disabled||profile==='bitperfect';style.title=profile==='bitperfect'?t('原音直通时保持源样本，听音风格不参与。'):'';
   if(backend!=='upnp'&&backend!=='null'){rlListening.localBackend=backend;rlListening.localDevice=kv.device||'';}
   var key=backend+'|'+(kv.device||'');
+  if(ready&&backend!=='upnp'&&backend!=='null'&&kv.device&&rlListening.devicesLoaded&&!rlListening.devicesLoading&&rlListeningSelected(kv,rlListeningDeviceRows(kv))<0&&rlListening.missingDeviceKey!==key){
+    rlListening.missingDeviceKey=key;
+    rlListeningLoadDevices(false,true);
+  }
   if(ready&&key!==rlListening.capsKey)rlListeningLoadCaps(key);
   if(D('rlListeningDialog')&&D('rlListeningDialog').open)rlListeningUpdateDialog();
 }
-function rlListeningLoadDevices(scan) {
-  if(rlListening.devicesLoading)return;
+function rlListeningLoadDevices(scan,force) {
+  if(rlListening.devicesLoading&&!scan&&!force)return rlListening.devicesPromise||Promise.resolve();
+  if(rlListening.devicesLoaded&&!scan&&!force)return Promise.resolve();
   var generation=++rlListening.deviceGeneration;rlListening.devicesLoading=true;rlPaintListeningControls();
-  return apiGetRaw('/api/devices').then(function(j){
+  var req=apiGetRaw('/api/devices').then(function(j){
     if(generation!==rlListening.deviceGeneration)return;
     if(!j||!j.ok)throw Error(j&&j.error||t('设备读取失败，请重试。'));
     var rows=[{backend:'wasapi',device:'',name:t('默认设备')}];
@@ -223,9 +245,12 @@ function rlListeningLoadDevices(scan) {
     (j.asioDrivers||[]).forEach(function(d){if(d&&d.clsid)rows.push({backend:'asio',device:d.clsid,name:d.name||t('设备专属连接')});});
     rlListening.devices=rows;rlListening.devicesLoaded=true;
     if(scan)rlListeningSay('rlListeningNotice',t('设备列表已刷新。'));
+    if(rlListening.task==='output'&&rlListening.draft&&rlListening.draft.route!=='network'&&rlListening.draft.route!=='offline')rlListeningFillOutputDevice();
     if(rlListeningSettings().backend==='upnp')return rlListeningLoadRemote(!!scan);
   }).catch(function(error){rlListeningSay('rlListeningNotice',error.message||t('设备读取失败，请重试。'),true);})
-    .finally(function(){if(generation===rlListening.deviceGeneration){rlListening.devicesLoading=false;rlPaintListeningControls();}});
+    .finally(function(){if(generation===rlListening.deviceGeneration){rlListening.devicesLoading=false;rlListening.devicesPromise=null;rlPaintListeningControls();}});
+  rlListening.devicesPromise=req;
+  return req;
 }
 function rlListeningLoadRemote(scan) {
   var generation=++rlListening.remoteGeneration;
@@ -246,13 +271,6 @@ function rlListeningLoadCaps(key) {
     .catch(function(){})
     .finally(function(){if(generation===rlListening.capsGeneration){rlListening.capsLoading=false;rlListeningUpdateDialog();}});
 }
-function rlListeningChooseDevice() {
-  var select=D('rlListeningDevice'),device=select.rlRows&&select.rlRows[Number(select.value)],kv=rlListeningSettings();
-  if(!device||rlListeningBusy()){rlListeningFillDevices(select,kv);return;}
-  var patch=device.backend==='upnp'?{backend:'upnp',upnpdev:device.device}:
-    {backend:device.backend==='wasapi'&&kv.backend==='wasapi-shared'?'wasapi-shared':device.backend,device:device.device};
-  rlListeningSubmit(patch,t('输出设备已更新。'));
-}
 function rlListeningOpenBody(task) {
   var kv=rlListeningSettings();
   if(task==='output') {
@@ -260,10 +278,10 @@ function rlListeningOpenBody(task) {
     rlListening.draft={route:offline?'offline':remote?'network':'local',exclusive:kv.backend!=='wasapi-shared',backend:kv.backend,device:kv.device||'',upnpdev:kv.upnpdev||''};
     return '<label class=rlListeningField><span>播放到</span><select id=rlListeningRoute><option value=local>本机播放</option><option value=network>网络播放器</option>'
       +(offline?'<option value=offline>离线处理</option>':'')+'</select></label>'
-      +'<label class=rlListeningField id=rlListeningOutputDeviceField><span>当前设备</span><select id=rlListeningOutputDevice></select></label>'
+      +'<label class=rlListeningField id=rlListeningOutputDeviceField><span>输出设备</span><select id=rlListeningOutputDevice></select></label>'
       +'<button type=button class="btn rlListeningNetworkScan" id=rlListeningNetworkScan hidden>发现网络播放器</button>'
       +'<label class=rlListeningToggle><span>独占设备</span><input id=rlListeningExclusive type=checkbox></label>'
-      +'<p class=rlListeningHint id=rlListeningOutputHint></p>';
+      +'<p class=rlListeningHint id=rlListeningOutputHint></p>'
   }
   if(task==='profile') {
     rlListening.draft={profile:rlListeningProfile(kv),style:rlListeningStyle(kv)||'balanced'};
@@ -299,6 +317,7 @@ function rlOpenListeningCard(task,opener) {
     rlListeningUpdateDialog();
   };
   applyI18n(dialog);dialog.showModal();rlListeningUpdateDialog();
+  if(task==='output')rlListeningLoadDevices(false,true);
   var first=dialog.querySelector('select,button[aria-pressed=true],button.rlListeningOption:not(:disabled)');
   if(first)first.focus();
 }
@@ -377,7 +396,11 @@ function rlListeningUpdateDialog() {
     D('rlListeningOutputDeviceField').hidden=offline;
     D('rlListeningNetworkScan').hidden=!remote;
     var exclusive=D('rlListeningExclusive');exclusive.disabled=busy||remote||offline||native;exclusive.checked=native||!remote&&!offline&&draft.exclusive;
-    rlSetText('rlListeningOutputHint',t(offline?'离线处理，不打开音频设备。':remote?'由网络播放器负责实际输出。':native?'设备直连':draft.exclusive?'独占播放会占用当前设备，其他软件的声音可能暂停。':'共享播放可与其他软件同时使用当前设备。'));
+    rlSetText('rlListeningOutputHint',t(offline?'离线处理，不打开音频设备。':
+      remote?'UPnP · 由网络播放器负责实际输出。':
+      native?'ASIO · 设备直连（驱动自报原生 DSD 能力）。':
+      draft.exclusive?'WASAPI 独占 · 会占用当前设备，其他软件的声音可能暂停。':
+      'WASAPI 共享 · 经系统混音，不能保证逐位直通。'));
     var select=D('rlListeningOutputDevice');
     apply.disabled=busy||remote&&!draft.upnpdev||!offline&&select.value==='current';
   }
@@ -415,7 +438,6 @@ function rlListeningSubmit(patch,message,closeCard) {
     if(rlListeningSameDialog(generation,task))rlListeningSay('rlListeningDialogMessage',msg,true);
   }).finally(function(){
     rlListening.working=false;
-    var select=D('rlListeningDevice');if(select)select.rlKey='';
     rlPaintListeningControls();
   });
 }
@@ -423,3 +445,4 @@ function rlListeningSubmit(patch,message,closeCard) {
 }
 
 } // namespace rta::net
+

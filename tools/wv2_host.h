@@ -171,7 +171,8 @@ inline bool set_default_background(ICoreWebView2Controller* ctl, COLORREF rgb) {
 // 网页 → 宿主的窗口控制消息（min / max / close / drag / theme:*）
 class MessageHandler : public ICoreWebView2WebMessageReceivedEventHandler {
 public:
-    explicit MessageHandler(std::function<void(const std::wstring&)> cb) : cb_(std::move(cb)) {}
+    explicit MessageHandler(std::function<void(const std::wstring&)> cb, std::wstring origin = {})
+        : cb_(std::move(cb)), origin_(std::move(origin)) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2WebMessageReceivedEventHandler) {
@@ -189,6 +190,13 @@ public:
         return (ULONG)r;
     }
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
+        if (!origin_.empty()) {
+            LPWSTR raw = nullptr;
+            if (!args || FAILED(args->get_Source(&raw)) || !raw) return S_OK;
+            const std::wstring source(raw);
+            CoTaskMemFree(raw);
+            if (source != origin_ && source.rfind(origin_ + L"/", 0) != 0) return S_OK;
+        }
         LPWSTR s = nullptr;
         if (args && SUCCEEDED(args->TryGetWebMessageAsString(&s)) && s) {
             if (cb_) cb_(s);
@@ -199,6 +207,7 @@ public:
 private:
     LONG ref_ = 1;
     std::function<void(const std::wstring&)> cb_;
+    std::wstring origin_;
 };
 
 typedef HRESULT(__stdcall* FnCreateEnv)(LPCWSTR browserExecutableFolder, LPCWSTR userDataFolder,
@@ -643,11 +652,18 @@ inline std::vector<Track> plan_tracks(const std::wstring& mode, const RuntimeInf
     return order;
 }
 
+struct Isolation {
+    std::wstring messageOrigin;
+    std::function<bool(ICoreWebView2*)> beforeNavigate;
+    bool allowDebug = true;
+    bool loopbackFixture = false;
+};
+
 inline bool create(HWND parent, const std::wstring& userDataDir, const std::wstring& url,
                    ICoreWebView2Controller** outCtl, ICoreWebView2** outWv, std::string& err,
                    std::function<void(const std::wstring&)> onMessage = nullptr, int inset = 0,
                    std::function<void(bool)> onNavigationCompleted = nullptr,
-                   const std::wstring& initScript = std::wstring()) {
+                   const std::wstring& initScript = std::wstring(), const Isolation& isolation = {}) {
     // Loader 与 exe 同目录（发布包里也带着它）
     HMODULE loader = LoadLibraryW(L"WebView2Loader.dll");
     if (!loader) { err = "找不到 WebView2Loader.dll"; return false; }
@@ -686,7 +702,10 @@ inline bool create(HWND parent, const std::wstring& userDataDir, const std::wstr
 
     // 调试端口（只有 --remote-debugging-port=N 时才非空；生产路径这里是 nullptr）
     std::wstring dbgArgs;
-    if (debug_flags().remotePort > 0) {
+    if (isolation.loopbackFixture)
+        dbgArgs = L"--disable-background-networking --no-proxy-server "
+                  L"--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\"";
+    if (isolation.allowDebug && debug_flags().remotePort > 0) {
         wchar_t arg[64] = {0};
         swprintf_s(arg, L"--remote-debugging-port=%d", debug_flags().remotePort);
         dbgArgs = arg;
@@ -776,7 +795,7 @@ inline bool create(HWND parent, const std::wstring& userDataDir, const std::wstr
         st->Release();
     }
     if (onMessage) {
-        auto* mh = new MessageHandler(std::move(onMessage));
+        auto* mh = new MessageHandler(std::move(onMessage), isolation.messageOrigin);
         EventRegistrationToken tok{};
         wv->add_WebMessageReceived(mh, &tok);
         mh->Release();          // WebView2 持有引用
@@ -799,7 +818,14 @@ inline bool create(HWND parent, const std::wstring& userDataDir, const std::wstr
         wv->add_NavigationCompleted(nh, &ntok);
         nh->Release();          // WebView2 持有引用
     }
-    wv->Navigate(url.c_str());
+    if ((isolation.beforeNavigate && !isolation.beforeNavigate(wv)) || FAILED(wv->Navigate(url.c_str()))) {
+        err = "WebView2 安全设置或导航失败";
+        ctl->Close();
+        wv->Release();
+        ctl->Release();
+        env->Release();
+        return false;
+    }
     *outCtl = ctl;
     *outWv = wv;
     env->Release();

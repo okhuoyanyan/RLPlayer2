@@ -23,7 +23,7 @@ let checks=0,failed=0;const check=(ok,s)=>{checks++;if(!ok)failed++;console.log(
   check(c.rlCompare.keys.includes(key)&&c.rlSettingsFence.keys.includes(key),key+' belongs to independent groups and stale-settings protection');
  }
  const settings={dacbits:20,crossfeed:1,crossfeed_freq:700,crossfeed_level:12,volume:-60};const selected=c.rlCompare.selectedSettings(settings);
- check(selected.dacbits==='20'&&selected.crossfeed==='1'&&selected.crossfeed_freq==='700'&&selected.crossfeed_level==='12'&&!Object.hasOwn(selected,'volume'),'group capture preserves audio controls without changing master volume');
+ check(selected.dacbits==='20'&&selected.crossfeed==='1'&&selected.crossfeed_freq==='700'&&selected.crossfeed_level==='12'&&selected.volume==='-60','group capture preserves audio controls including per-group volume');
  for(const [freq,level,valid] of [[300,3,true],[1200,15,true],[299,12,false],[1201,12,false],[700,2.9,false],[700,15.1,false],['',12,false],[700,'',false],[NaN,12,false],[700,Infinity,false]]){
   nodes={sp_crossfeed_freq:{value:freq},sp_crossfeed_level:{value:level}};check(c.validateProcessingSettings()===valid,'validation '+freq+' Hz / '+level+' dB = '+valid);
  }

@@ -87,13 +87,13 @@ html[data-rl-mode] #app .stab.on { color:var(--rl-ink); background:var(--rl-acce
   border:1px solid var(--rl-line); border-radius:24px; padding:3px;
   background:var(--rl-field); max-width:100%;
 }
-#rlViewModes [data-rl-mode] {
+#rlViewModes > button {
   display:inline-flex; align-items:center; justify-content:center; min-height:27px;
   padding:3px 12px; color:var(--rl-muted); line-height:1.2; font-weight:550;
   white-space:nowrap; border:0; border-radius:20px;
 }
 #rlViewModes [aria-pressed=true] { background:var(--rl-accent); color:var(--rl-ink); }
-#rlViewModes [aria-pressed=false]:hover { background:var(--rl-tint); color:var(--rl-title); }
+#rlViewModes > button:not([aria-pressed=true]):hover { background:var(--rl-tint); color:var(--rl-title); }
 html[data-rl-mode] #app :is(button,summary,.nav,select,input,a):focus-visible {
   outline:2px solid var(--rl-link); outline-offset:2px;
 }
@@ -286,13 +286,13 @@ html[data-rl-mode=pro] #rlProPath {
 .rlPathNode small { color:var(--rl-muted); font-size:12px; }
 .rlPathNode strong { margin-block-start:4px; color:var(--rl-title); font-variant-numeric:tabular-nums; }
 html[data-rl-mode=pro] #rlViewModes { border-radius:6px; }
-html[data-rl-mode=pro] #rlViewModes [data-rl-mode] { border-radius:4px; }
+html[data-rl-mode=pro] #rlViewModes > button { border-radius:4px; }
 html[data-rl-mode=pro][dir=rtl] #app > .side {
   padding-inline-start:14px;
   background:var(--rl-grain) right top / 7px 100% no-repeat,var(--rl-wood) right top / 7px 100% no-repeat,var(--rl-side);
 }
 @media(max-width:1060px) {
-  #rlViewModes [data-rl-mode] { padding-inline:8px; }
+  #rlViewModes > button { padding-inline:8px; }
   html[data-rl-mode] #topbar { gap:6px; }
   html[data-rl-mode] #topbar>.sp { flex:0 1 4px; }
   html[data-rl-mode] #topbar .search { margin-inline-start:4px; }
@@ -341,7 +341,7 @@ html[data-rl-mode=pro][dir=rtl] #app > .side {
 @media(max-width:440px) {
   html[data-rl-mode] #topbar .ttl { display:none; }
   html[data-rl-mode] #rlViewModes { min-width:0; max-width:calc(100% - 130px); }
-  #rlViewModes [data-rl-mode] {
+  #rlViewModes > button {
     min-width:0; padding-inline:6px; font-size:12px; white-space:normal; overflow-wrap:anywhere;
   }
 }

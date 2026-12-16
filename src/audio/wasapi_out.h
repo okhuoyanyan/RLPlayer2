@@ -96,6 +96,47 @@ struct FormatProbe {
     std::string friendlyName;
 };
 
+enum class ExclusiveFormatPolicy { Legacy, ExactPcm, Dop };
+
+struct ExclusiveContainer {
+    int contBytes, valid;
+    bool flt;
+    const char* tag;
+};
+inline constexpr ExclusiveContainer exclusive_formats[] = {
+    {2, 16, false, "PCM16/EXT16"},
+    {3, 24, false, "EXT24/24 紧凑(3字节)"},
+    {4, 24, false, "EXT32容器/24有效"},
+    {4, 32, false, "EXT32/32 int"},
+    {4, 32, true, "EXT32/32 float"}
+};
+
+inline bool supports_exclusive_format(const ExclusiveContainer& format, int bits, ExclusiveFormatPolicy policy) {
+    const int precision = format.flt ? 24 : format.valid;
+    return precision >= bits && (policy != ExclusiveFormatPolicy::Dop || !format.flt);
+}
+
+inline WAVEFORMATEXTENSIBLE exclusive_format(const ExclusiveContainer& f, uint32_t rate, int channels) {
+    WAVEFORMATEXTENSIBLE wfx{};
+    wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    wfx.Format.nChannels = static_cast<WORD>(channels);
+    wfx.Format.nSamplesPerSec = rate;
+    wfx.Format.wBitsPerSample = static_cast<WORD>(f.contBytes * 8);
+    wfx.Format.nBlockAlign = static_cast<WORD>(channels * f.contBytes);
+    wfx.Format.nAvgBytesPerSec = rate * wfx.Format.nBlockAlign;
+    wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    wfx.Samples.wValidBitsPerSample = static_cast<WORD>(f.valid);
+    wfx.dwChannelMask = channel_mask_for(channels);
+    wfx.SubFormat = f.flt ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
+    return wfx;
+}
+
+struct ExclusiveFormatRequest {
+    uint32_t rate;
+    int channels, bits;
+    ExclusiveFormatPolicy policy = ExclusiveFormatPolicy::ExactPcm;
+};
+
 // ---- 「写不进去」的成因分解（2026-10-22 用户真机反馈 20261022-02）----
 // 旧日志只有 w0/wr，而「写不进去」至少有两条互斥成因，w0 把它们混成一个数：
 //   ① 设备缓冲满    ⟹ pad == bufferFrames_ ⟹ room == 0
@@ -314,8 +355,8 @@ class WasapiOutput {
 public:
     WasapiOutput() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        comInit_ = SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE;
-        if (!comInit_) throw std::runtime_error("CoInitializeEx 失败");
+        comInit_ = SUCCEEDED(hr);
+        if (!comInit_ && hr != RPC_E_CHANGED_MODE) throw std::runtime_error("CoInitializeEx 失败");
     }
     ~WasapiOutput() { close(); if (comInit_) CoUninitialize(); }
 
@@ -325,6 +366,42 @@ public:
     // 探测某设备在【独占模式】下支持的采样率。
     // 只调用 IsFormatSupported —— 不开流、不发声、不接管设备，完全只读。
     // 用途：设备不支持目标采样率时给出可用的替代值，而不是只报一个错误码。
+    // Query the explicitly chosen endpoint once per batch, without opening a stream.
+    // The caller owns COM initialization.
+    static std::vector<bool> probe_exact_formats(const std::string& id,
+                                                 const std::vector<ExclusiveFormatRequest>& requests) {
+        std::vector<bool> accepted(requests.size());
+        if (id.empty()) return accepted;
+        IMMDeviceEnumerator* enumerator = nullptr;
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                    __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator))))
+            return accepted;
+        const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id.c_str(), -1, nullptr, 0);
+        std::wstring wideId(static_cast<size_t>(length), L'\0');
+        IMMDevice* device = nullptr;
+        if (length > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id.c_str(), -1, wideId.data(), length))
+            enumerator->GetDevice(wideId.c_str(), &device);
+        enumerator->Release();
+        if (!device) return accepted;
+        IAudioClient* client = nullptr;
+        device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+        device->Release();
+        if (!client) return accepted;
+        for (size_t i = 0; i < requests.size(); ++i) {
+            const auto& request = requests[i];
+            for (const auto& container : exclusive_formats) {
+                if (!supports_exclusive_format(container, request.bits, request.policy)) continue;
+                auto format = exclusive_format(container, request.rate, request.channels);
+                if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &format.Format, nullptr) == S_OK) {
+                    accepted[i] = true;
+                    break;
+                }
+            }
+        }
+        client->Release();
+        return accepted;
+    }
+
     static std::vector<uint32_t> exclusive_rates(const std::string& deviceId, int bits = 24, int channels = 2) {
         std::vector<uint32_t> ok;
         HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -564,8 +641,9 @@ public:
     // fail（HF-01/02，可选出参，默认 nullptr）: 失败路径带回请求格式、支持列表、
     //       HRESULT 文本与端点 id —— 错误不再只剩一个 UNSUPPORTED_FORMAT。
     bool open(const std::string& deviceId, uint32_t rate, int channels, int bits, double bufferMs = 100.0,
-              OpenFail* fail = nullptr) {
+              OpenFail* fail = nullptr, ExclusiveFormatPolicy policy = ExclusiveFormatPolicy::Legacy) {
         close();
+        eventMode_ = false;
         initRecipeIndex_ = -1;
         initRecipe_.clear();
         realigned_ = false;   // 对齐重试只描述本次 open，不能从上次打开残留下来
@@ -612,6 +690,19 @@ public:
         // 用 RAII 持有设备指针：对齐重试（配方 5）需要拿 dev 重新 Activate 一个新 client，
         // 所以不能在 Activate 之后立刻 Release（原实现在这里就释放了，导致那条分支永远无法真正重试）。
         struct DevRel { IMMDevice* d; ~DevRel() { if (d) d->Release(); } } devRel{ dev };
+        activeDeviceName_.clear();
+        IPropertyStore* properties = nullptr;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &properties)) && properties) {
+            PROPVARIANT name;
+            PropVariantInit(&name);
+            if (SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR && name.pwszVal) {
+                char value[512]{};
+                if (WideCharToMultiByte(CP_UTF8, 0, name.pwszVal, -1, value, sizeof(value), nullptr, nullptr))
+                    activeDeviceName_ = value;
+            }
+            PropVariantClear(&name);
+            properties->Release();
+        }
         hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&ac_);
         if (FAILED(hr) || !ac_) {
             char hb[64]; std::snprintf(hb, sizeof(hb), "0x%08lX %s(Activate)",
@@ -630,22 +721,20 @@ public:
         // 对本机 TASCAM 恰好相反 —— 它只认**紧凑 24**（或 float32）。写死单一形态必然有一批设备放不出来，
         // 1.3.x「无法播放」就是这么来的（Initialize 全部配方失败 → 回退共享也被同样格式挡）。
         // 因此这里改成：格式阶梯 × 配方阶梯，任一组合 Initialize 成功即采用，并如实记录选了哪种。
-        static const GUID SUB_PCM   = {0x00000001,0x0000,0x0010,{0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71}};
-        static const GUID SUB_FLOAT = {0x00000003,0x0000,0x0010,{0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71}};
-
-        // 格式候选：{容器字节, 有效位深, 是否 float, 标签}
-        struct Fmt { int contBytes; int valid; bool flt; const char* tag; };
-        Fmt fmts[4];
+        ExclusiveContainer fmts[5];
         int nFmt = 0;
-        if (bits <= 16) {
-            fmts[nFmt++] = { 2, 16, false, "PCM16/EXT16" };
-            fmts[nFmt++] = { 4, 32, true,  "EXT32/32 float" };
+        if (policy != ExclusiveFormatPolicy::Legacy) {
+            for (const auto& container : exclusive_formats)
+                if (supports_exclusive_format(container, bits, policy)) fmts[nFmt++] = container;
+        } else if (bits <= 16) {
+            fmts[nFmt++] = exclusive_formats[0];
+            fmts[nFmt++] = exclusive_formats[4];
         } else {
             // 24-bit 源：紧凑 24 优先（多数消费/半专业驱动只认它），再 float32，再 32/24，最后 32 int
-            fmts[nFmt++] = { 3, 24, false, "EXT24/24 紧凑(3字节)" };
-            fmts[nFmt++] = { 4, 32, true,  "EXT32/32 float" };
-            fmts[nFmt++] = { 4, 24, false, "EXT32容器/24有效" };
-            fmts[nFmt++] = { 4, 32, false, "EXT32/32 int" };
+            fmts[nFmt++] = exclusive_formats[1];
+            fmts[nFmt++] = exclusive_formats[4];
+            fmts[nFmt++] = exclusive_formats[2];
+            fmts[nFmt++] = exclusive_formats[3];
         }
 
         // 统计本机 RLPlayer.exe 实例数：DEVICE_IN_USE 时用来提示"旧版本还开着"。
@@ -720,18 +809,8 @@ public:
             return v && v[0] == '1';
         }();
         for (int fi = 0; fi < nFmt; ++fi) {
-          const Fmt& F = fmts[fi];
-          std::memset(&wfx_, 0, sizeof(wfx_));
-          wfx_.Format.wFormatTag      = WAVE_FORMAT_EXTENSIBLE;
-          wfx_.Format.nChannels       = (WORD)channels;
-          wfx_.Format.nSamplesPerSec  = rate;
-          wfx_.Format.wBitsPerSample  = (WORD)(F.flt ? 32 : F.contBytes * 8);
-          wfx_.Format.nBlockAlign     = (WORD)(channels * F.contBytes);
-          wfx_.Format.nAvgBytesPerSec = rate * wfx_.Format.nBlockAlign;
-          wfx_.Format.cbSize          = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
-          wfx_.Samples.wValidBitsPerSample = (WORD)(F.flt ? 32 : F.valid);
-          wfx_.dwChannelMask          = channel_mask_for(channels);
-          wfx_.SubFormat              = F.flt ? SUB_FLOAT : SUB_PCM;
+          const auto& F = fmts[fi];
+          wfx_ = exclusive_format(F, rate, channels);
           if (fi > 0) trialLog += std::string("[换格式 ") + F.tag + "] ";
         for (int ti = 0; ti < nTries; ++ti) {
             const Try& t = tries[ti];
@@ -830,7 +909,8 @@ public:
         // 以前无条件调用 ⟹ 轮询配方（flags=0）**必然**在这里失败，
         // 于是「事件模式不可用就退回轮询」这条兜底从来没生效过（实测 DC-Elite：
         // 报 "SetEventHandle 失败"，然后整条独占路径被判死、回退共享）。
-        if (tries[initRecipeIndex_].flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
+        eventMode_ = (tries[initRecipeIndex_].flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) != 0;
+        if (eventMode_) {
             hr = ac_->SetEventHandle(ev_);
             if (FAILED(hr)) {
                 char hb[64]; std::snprintf(hb, sizeof(hb), "0x%08lX %s",
@@ -1075,6 +1155,8 @@ public:
     }
 
     size_t buffer_frames() const { return bufferFrames_; }
+    bool event_mode() const { return eventMode_; }
+    bool float_container() const { return fmtc_.isFloat; }
     // C2：设备周期帧数（period_ 以前从未对外暴露，是本次欠载排查的盲点之一）。
     // 0 = 未知（未打开 / GetDevicePeriod 失败）。
     size_t period_frames() const {
@@ -1086,6 +1168,9 @@ public:
     int  init_recipe_index() const { return initRecipeIndex_; }
     const WriteDetail& last_write_detail() const { return detail_; }
     size_t frames_written() const { return written_; }
+    bool current_padding(UINT32& frames) const {
+        return ac_ && SUCCEEDED(ac_->GetCurrentPadding(&frames));
+    }
     // 物理节流闸开关（默认开）。只有"用假 COM 在微秒内跑完整段循环"的 mock 单元测试需要关。
     void set_pace_guard(bool on) { paceGuard_ = on; }
     bool pace_guard() const { return paceGuard_; }
@@ -1098,11 +1183,14 @@ public:
     }
     uint32_t rate() const { return rate_; }
     int bits() const { return bits_; }
+    int valid_bits() const { return fmtc_.isFloat ? 32 : fmtc_.valid; }
+    int container_bits() const { return fmtc_.bytes * 8; }
     // 实际被驱动接受的独占格式说明（"独占格式=EXT24/24 紧凑(3字节)"）；未成功打开时为空。
     const std::string& fmt_note() const { return fmtNote_; }
     int channels() const { return channels_; }
     bool realigned() const { return realigned_; }
     const std::string& last_error() const { return lastErr_; }
+    const std::string& active_device_name() const { return activeDeviceName_; }
 
     void close() {
         if (ac_ && running_) { ac_->Stop(); running_ = false; }
@@ -1123,7 +1211,7 @@ private:
         ex_pack_int32(fmtc_, channels_, bits_, gain_, (unsigned char*)dst, src, frames);
     }
 
-    bool comInit_ = false, running_ = false, realigned_ = false;
+    bool comInit_ = false, running_ = false, realigned_ = false, eventMode_ = false;
     // 物理节流闸（见 pace_budget）。默认开；仅 mock 驱动的 COM 单元测试会关掉它 ——
     // 那些测试用假 IAudioClient 在微秒内跑完整段渲染循环，真实时间不前进，
     // 开着闸会恒判「设备不可能消费这么快」而饿死，测的就不再是暂停/DoP 语义了。
@@ -1153,7 +1241,7 @@ private:
     std::string initRecipe_;         // 真实初始化配方（C2）
     int initRecipeIndex_ = -1;       // 命中的 tries[] 下标（-1 = 未打开）
     long long qpcFreq_ = 1, qpcStart_ = 0;
-    std::string lastErr_;
+    std::string lastErr_, activeDeviceName_;
 };
 
 } // namespace rta::audio

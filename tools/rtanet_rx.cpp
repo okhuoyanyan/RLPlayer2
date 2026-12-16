@@ -1,4 +1,4 @@
-// rtanet_rx.cpp — RTANet 端点程序（跑在接 DAC 的那台机器上）
+// rtanet_rx.cpp — RLNet 端点程序（跑在接 DAC 的那台机器上）
 //
 // 架构（Round 25 重构）：接收线程与播放线程【解耦】
 //   接收线程：只管收包入抖动缓冲 + 累加 framesIn
@@ -42,7 +42,14 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         auto next = [&](const char* d) -> std::string { return (i + 1 < argc) ? std::string(argv[++i]) : std::string(d); };
-        if (k == "--list") {
+        if (k == "--help" || k == "-h") {
+            printf("RLNet 接收端\n"
+                   "  rlnet_rx [--sink file|null|wasapi] [--ctrl-port 43210]\n"
+                   "           [--out output.wav] [--device ID] [--buffer ms]\n"
+                   "           [--seconds N] [--format rate/bits/channels]\n"
+                   "  rlnet_rx --list\n");
+            return 0;
+        } else if (k == "--list") {
             auto devs = audio::WasapiOutput::enumerate();
             printf("渲染端点 %zu 个：\n", devs.size());
             for (size_t j = 0; j < devs.size(); ++j)
@@ -64,7 +71,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    printf("RTANet 端点启动\n  控制端口: %u (TCP)\n  输出方式: %s\n",
+    printf("RLNet 端点启动\n  控制端口: %u (TCP)\n  输出方式: %s\n",
            (unsigned)ctrlPort, sink.c_str());
     if (requireFormat) printf("  要求格式: %s\n", want.str().c_str());
 

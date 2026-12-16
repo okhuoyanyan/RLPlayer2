@@ -166,14 +166,19 @@ int main() {
             "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\">"
             "<s:Body>"
             "<u:GetProtocolInfoResponse xmlns:u=\"urn:schemas-upnp-org:service:ConnectionManager:1\">"
-            "<Source></Source>"
-            "<Sink>http-get:*:audio/wav:*,http-get:*:audio/L16;rate=44100;channels=2:*</Sink>"
+            "<Source>one&amp;amp;two</Source>"
+            "<Sink>http-get:*:audio/wav; bitsPerSample = &quot;16&quot;:*,http-get:*:audio/L16;rate=44100;channels=2:*</Sink>"
             "</u:GetProtocolInfoResponse>"
             "</s:Body>"
             "</s:Envelope>";
         UpnpProtocolInfo pr = parse_protocol_info_response(okProto);
         ck(pr.ok, "GetProtocolInfo 解析成功");
         ck(pr.sink.find("audio/wav") != std::string::npos, "Sink 包含 audio/wav");
+        ck(pr.source == "one&amp;two", "GetProtocolInfo Source 仅解码一层 XML 实体");
+        const auto caps = parse_sink_caps(pr.sink);
+        ck(caps.entries.size() == 2 && caps.entries[0].bits == 16 &&
+           caps.match_stream(352800, 24, 2) == UpnpSinkCaps::Answer::No,
+           "SOAP 转义后的带引号位深参与 WAV 匹配");
     }
     {
         // 渲染器报错 714 (Illegal MIME-Type) 绝不许静默

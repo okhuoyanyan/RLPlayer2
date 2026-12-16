@@ -15,7 +15,7 @@ inline const std::set<std::string>& audio_keys() {
         "irgpu", "roomcorrauto", "loudness", "rgmode", "rgclip", "cleanup", "cleanup_auto",
         "cleanup_strength", "cleanup_noise_db", "dsdkind", "dsdconv", "dsd2stage", "bits",
         "channels", "trim", "backend", "device", "buffer", "gpuvendor", "upnpdev",
-        "crossfeed", "crossfeed_freq", "crossfeed_level", "dacbits"
+        "crossfeed", "crossfeed_freq", "crossfeed_level", "dacbits", "volume"
     };
     return keys;
 }
@@ -72,7 +72,7 @@ inline Values parameters(const PlayParams& p) {
         {"dsd2stage",p.dsd2Stage?"1":"0"},{"bits",std::to_string(p.bits)},
         {"channels",std::to_string(p.outChannels)},{"trim",trims},{"backend",p.backend},
         {"device",p.device},{"buffer",std::to_string(p.bufferMs)},{"gpuvendor",p.gpuVendor},
-        {"upnpdev",p.upnpDev}
+        {"upnpdev",p.upnpDev},{"volume",number(p.volume)}
     };
 }
 
@@ -215,7 +215,8 @@ inline bool validate_fields(const Values& patch, std::string& why) {
         {"dsd",{0,1024}},{"bits",{0,32}},{"dacbits",{0,32}},{"crossfeed_freq",{300,1200}},{"crossfeed_level",{3,15}},{"channels",{0,8}},{"buffer",{10,2000}},
         {"taps",{0,4194304}},{"atten",{0,400}},{"transition",{0,1}},
         {"modorder",{0,15}},{"modcut",{0,1000}},{"moddith",{-1,1}},
-        {"oobgain",{0,100}},{"ahmbits",{2,16}},{"cleanup_strength",{0,1}},{"cleanup_noise_db",{-120,-60}}
+        {"oobgain",{0,100}},{"ahmbits",{2,16}},{"cleanup_strength",{0,1}},{"cleanup_noise_db",{-120,-60}},
+        {"volume",{-120,20}}
     };
     for (const auto& [key,value]:patch) {
         if (flags.count(key) && value!="0" && value!="1") {why=key+" 必须为0或1";return false;}
@@ -328,7 +329,7 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
     for(const auto& [key,value]:patch)if(audio_keys().count(key))values[key]=value;
     candidate=parseForm(form(values));candidate.file=before.file;
     candidate.cueStart=before.params.cueStart;candidate.cueEnd=before.params.cueEnd;
-    candidate.volume=before.params.volume;
+    if(!patch.count("volume"))candidate.volume=before.params.volume;
     const auto previousPeq=g_peq->settings();
     auto peq=previousPeq;
     if(patch.count("peq")&&!parse_peq(patch.at("peq"),peq,why))return error(400,why);
@@ -353,7 +354,26 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
     // software-only capability model and never touches a default audio device.
     if(candidate.backend!="null"&&candidate.backend!="upnp"){
         const auto caps=preset_probe_caps(&candidate);
-        if(candidate.backend!="wasapi-shared"&&caps.rates.empty())return error(400,"无法确认所选设备可用，原会话继续播放");
+        if(candidate.backend!="wasapi-shared"&&caps.rates.empty()){
+            if(candidate.backend=="wasapi"&&!candidate.device.empty()){
+                bool active=false;
+                for(const auto& d:WasapiOutput::enumerate()){
+                    if(d.id==candidate.device){active=(d.state==DEVICE_STATE_ACTIVE);break;}
+                }
+                if(!active)return error(400,"所选输出设备已断开或未就绪，请刷新设备列表后重选");
+                if(candidate.outChannels!=0&&candidate.outChannels!=2){
+                    PlayParams chProbe=candidate;chProbe.outChannels=0;
+                    if(!preset_probe_caps(&chProbe).rates.empty())
+                        return error(400,"所选设备不支持当前声道数设置（"+std::to_string(candidate.outChannels)+" 声道），请在专业模式调整");
+                }
+                if(candidate.bits==16){
+                    PlayParams bitProbe=candidate;bitProbe.bits=0;
+                    if(!preset_probe_caps(&bitProbe).rates.empty())
+                        return error(400,"所选设备不支持当前 16 bit 独占格式，请在专业模式将 PCM 输出位深设为自动或 24 bit");
+                }
+            }
+            return error(400,"无法确认所选设备可用，原会话继续播放");
+        }
         if(candidate.dsd>0&&!candidate.dsdNative){
             const auto ext=rta::audio::lowerExt(candidate.file);
             const bool dsdSource=ext==".dsf"||ext==".dff";
@@ -384,17 +404,44 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
     }
     const auto previousSettings=saved_values();auto merged=previousSettings;
     const auto updated=parameters(candidate);
+    bool onlyVolumeChanged=(rta::dsp::peq_to_text(peq)==rta::dsp::peq_to_text(previousPeq));
+    if(onlyVolumeChanged){
+        const auto beforeValues=parameters(before.params);
+        for(const auto& [k,v]:updated){
+            if(k=="volume")continue;
+            const auto it=beforeValues.find(k);
+            if(it==beforeValues.end()||it->second!=v){onlyVolumeChanged=false;break;}
+        }
+    }
+    if(onlyVolumeChanged&&before.playing&&before.rawVolumeLocked&&candidate.volume!=0.0)
+        return error(409,"原始 DSD 码流不支持软件音量；请使用设备音量，或切换到支持音量处理的 DoP。");
     for(const auto& [key,value]:updated)merged[key]=value;
-    // Live session gain is authoritative even when it differs from the last
-    // saved slider value. A/B cannot reset or replace it.
     merged["volume"]=number(candidate.volume);
     auto bytes=[](const Values& map){std::string out;for(const auto& [k,v]:map)out+=k+'='+v+'\n';return out;};
     const auto settingsPath=fs::u8path(path_in_exe_dir("rlplayer-settings.conf"));
     if(!rta::meta::meta_write_atomic(settingsPath,bytes(merged)))return error(500,"配置保存失败，原播放参数保留");
+    if(onlyVolumeChanged){
+        if(before.playing){
+            {
+                std::lock_guard<std::mutex> lock(g_ps.mtx);
+                if(!write_live_volume_locked(candidate.volume)){
+                    (void)rta::meta::meta_write_atomic(settingsPath,bytes(previousSettings));
+                    return error(409,"原始 DSD 码流不支持软件音量；请使用设备音量，或切换到支持音量处理的 DoP。");
+                }
+            }
+            g_params.volume=candidate.volume;g_paramsInitialized=true;++g_workbenchSerial;
+        }else{
+            establish_session_params_locked(candidate);
+        }
+        if(syncProfile&&!sync_active_locked())return error(500,"参数已应用，但当前配置组保存失败，请检查目录权限");
+        return state_locked();
+    }
     if(!rta::meta::meta_write_atomic(fs::u8path(peq_current_path()),rta::dsp::peq_to_text(peq))){
         const bool restored=rta::meta::meta_write_atomic(settingsPath,bytes(previousSettings));
+        if(!restored)refresh_gpu_preference();
         return error(500,restored?"EQ保存失败，原配置已恢复":"EQ保存失败，设置文件回滚也失败，请检查目录权限");
     }
+    refresh_gpu_preference();
     if(before.playing)g_ps.session_stop_join_locked();
     g_peq->set_settings(peq);
     establish_session_params_locked(candidate);
@@ -424,6 +471,7 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
             g_ps.session_stop_join_locked();
             const bool settingsRestored=rta::meta::meta_write_atomic(settingsPath,bytes(previousSettings));
             const bool peqRestored=rta::meta::meta_write_atomic(fs::u8path(peq_current_path()),rta::dsp::peq_to_text(previousPeq));
+            refresh_gpu_preference();
             g_peq->set_settings(previousPeq);
             PlayParams restore=before.params;
             restore.workbenchResume=before.position;restore.workbenchPaused=before.paused;restore.workbenchStrict=true;

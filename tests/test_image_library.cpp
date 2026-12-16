@@ -44,8 +44,9 @@ int main(int argc, char **argv) {
             LibTrack t;
             lib.trackAt(i, t);
             keys.insert(t.path);
-            info &=
-                t.duration > 0 && t.sampleRate > 0 && t.channels > 0 && t.bits > 0 && lib_file_exists(t.path);
+            const auto physical = fs::u8path(rta::audio::sacd_physical_path(t.path));
+            info &= t.duration > 0 && t.sampleRate > 0 && t.channels > 0 && t.bits > 0
+                && fs::is_regular_file(physical);
         }
         ck(keys.size() == 13 && info, "virtual identity metadata and physical existence are valid");
         lib.load();

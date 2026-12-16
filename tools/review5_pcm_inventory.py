@@ -1,8 +1,9 @@
 """Serial actual 2ch24 PCM manifest. Finite points are never continuous PASS."""
 import argparse,json,hashlib,subprocess,time,math
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--exe',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--all-presets',action='store_true');p.add_argument('--max-tool-bytes',type=int,default=1536*1024**2);a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
-root=Path('D:/RLPlayer-Develop-20261103');source=root/'source';matrix=json.loads((root/'evidence/dsp/acceptance_matrix.json').read_text(encoding='utf-8-sig'));pairs=[x for x in matrix['frozen_dimensions_proposed']['pcm_pairs'] if x[0]!=x[1]];assert len(pairs)==17
+from project_test_temp import historical_review, require_review_output
+p=argparse.ArgumentParser();p.add_argument('--exe',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--all-presets',action='store_true');p.add_argument('--max-tool-bytes',type=int,default=1536*1024**2);a=p.parse_args();a.output=require_review_output(a.output);a.output.mkdir(parents=True,exist_ok=True)
+root=historical_review('RLPlayer-Develop-20261103');source=root/'source';matrix=json.loads((root/'evidence/dsp/acceptance_matrix.json').read_text(encoding='utf-8-sig'));pairs=[x for x in matrix['frozen_dimensions_proposed']['pcm_pairs'] if x[0]!=x[1]];assert len(pairs)==17
 def sha(p):
  h=hashlib.sha256()
  with p.open('rb') as f:

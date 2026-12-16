@@ -23,7 +23,7 @@ int main(){int checks=0,failures=0;auto check=[&](bool ok,const char*label){++ch
  auto rejection=[&](const char*label){bool rejected=false;try{cast_prepare_pcm(p,"cast-failed.wav",cancel,{},{});}catch(const std::exception& e){rejected=true;printf("reason=%s\n",e.what());}check(rejected&&!std::filesystem::exists("cast-failed.wav"),label);};
  p.maxOutputBytes=1024;rejection("RIFF/output budget failure removes partial temporary WAV");p.maxOutputBytes=0xFFFFFFFFull-36;p.diskReserveBytes=std::numeric_limits<uint64_t>::max();rejection("insufficient free-space reserve fails explicitly and removes partial WAV");p.diskReserveBytes=1048576;
  bool cancelled=false;try{cast_prepare_pcm(p,"cast-failed.wav",cancel,{},[&](double,const std::string&){cancel.store(true);});}catch(const std::exception&){cancelled=true;}check(cancelled&&!std::filesystem::exists("cast-failed.wav"),"cancellation during preparation removes incomplete WAV");cancel.store(false);
- auto tuple=cast_parse_sink_caps("http-get:*:audio/wav;rate=192000;channels=2;bits=16:*,http-get:*:audio/wav;rate=96000;channels=2;bits=24:*");auto exact=cast_compatible_rates(tuple,24,2);check(exact.size()==1&&exact[0]==96000,"rate and bit depth remain from the same declared tuple");
+ auto tuple=parse_sink_caps("http-get:*:audio/wav; rate=192000; Channels=2; BiTs = 16:*,http-get:*:audio/wav;rate=96000;channels=2; bitsPerSample = \"24\":*");auto exact=cast_compatible_rates(tuple,24,2);check(exact.size()==1&&exact[0]==96000,"rate and bit depth remain from the same declared tuple even with MIME whitespace and quoted values");
 
  // A real lossless decoder process feeds bounded PCM blocks, without a full-track buffer.
  const auto ff=rta::audio::find_tool("ffmpeg");

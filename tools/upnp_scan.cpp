@@ -61,7 +61,7 @@ static bool http_get(const std::string& host, uint16_t port, const std::string& 
     if (::connect(s, (sockaddr*)&a, sizeof(a)) != 0) { ::closesocket(s); return false; }
     char req[512];
     std::snprintf(req, sizeof(req),
-                  "GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nUser-Agent: RTANet/1\r\n\r\n",
+                  "GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nUser-Agent: RLNet/1\r\n\r\n",
                   path.c_str(), host.c_str(), (unsigned)port);
     if (::send(s, req, (int)std::strlen(req), 0) <= 0) { ::closesocket(s); return false; }
     char buf[8192]; int r; out.clear();

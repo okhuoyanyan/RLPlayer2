@@ -16,6 +16,7 @@ static rta::net::HttpResponse response(int status,const std::string& body={}) {
 static ArtworkOpts only(std::initializer_list<const char*> ids) {
     ArtworkOpts o;o.useCache=false;o.totalBudgetMs=1800;o.perSourceMs=1200;o.downloadMs=1500;o.minBytes=32;
     for(const auto& p:provider_registry())o.srcOn[p.id]=false;
+    for(const auto* id:{"bgm","anilist","apple"})o.srcOn[id]=false;
     for(const auto* id:ids)o.srcOn[id]=true;
     return o;
 }
@@ -34,9 +35,55 @@ static const char* dizzyCard=R"(<form action="/albums/search" id="search-field">
 static std::string mbRelease(const std::string& album="Album",const std::string& artist="Artist",const std::string& id=mbid) {
     return "{\"releases\":[{\"id\":\""+id+"\",\"title\":\""+album+"\",\"artist-credit\":[{\"name\":\""+artist+"\",\"artist\":{\"name\":\""+artist+"\"}}]}]}";
 }
+static constexpr auto doorsArtist = "The Doors - 1967 - The Doors (Rhino.2011)";
+static constexpr auto doorsExpanded = "THE DOORS - The Doors (Expanded) [40th Anniversary Mixes]";
+static constexpr auto doorsSACD = "The Doors - The Doors (1967) [SACD] (2013 AP Remaster ISO)";
+static constexpr auto wangSACD = "王菲 - 十万个为什么 Hundred Thousand Whys 1993 (港版) 新艺宝2003 (9815657)";
+
+static int liveAlbumsAndPortraits() {
+    auto opts = only({"netease"});
+    opts.minBytes = 1024;
+    opts.totalBudgetMs = 8000;
+    opts.perSourceMs = 5000;
+    opts.downloadMs = 3500;
+    struct Sample { const char* label; const char* name; const char* artist; const char* sourceId; bool avatar; };
+    const Sample samples[] = {
+        {"doors-expanded", doorsExpanded, doorsArtist, "2018911", false},
+        {"doors-base", "The Doors", "The Doors", "2018898", false},
+        {"doors-wrong-edition", "The Doors [80th Anniversary Mixes]", "The Doors", "", false},
+        {"wang-base", "十万个为什么", "王菲", "29785", false},
+        {"wang-wrong-artist", "十万个为什么", "周杰伦", "", false},
+        {"jay-fantasy", "范特西", "周杰伦", "18915", false},
+        {"beatles-base", "Abbey Road", "The Beatles", "*", false},
+        {"doors-portrait", "01 The Doors - The Doors (1967) [SACD] (2013 AP Remaster ISO)", "", "101987", true},
+        {"wang-portrait", "王菲", "", "9621", true},
+        {"jay-portrait", "周杰伦", "", "6452", true}
+    };
+    for (const auto& sample : samples) {
+        const auto start = std::chrono::steady_clock::now();
+        auto sampleOpts = opts;
+        if (std::string_view(sample.label) == "beatles-base") sampleOpts.srcOn["itunes"] = true;
+        const auto result = art_multi_source_image(sample.avatar, sample.name, sample.artist, sampleOpts);
+        const std::string id = sample.avatar ? result.artistId : result.releaseId;
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        std::printf("LIVE %s id=%s mime=%s bytes=%zu elapsed=%lld proof=%s artist=%s album=%s year=%s reason=%s content=%s\n",
+                    sample.label, id.c_str(), result.mime.c_str(), result.bytes.size(), (long long)elapsed,
+                    result.evidence.c_str(), result.matchedArtist.c_str(), result.matchedAlbum.c_str(), result.matchedYear.c_str(),
+                    result.reason.c_str(), art_fnv_hex(result.bytes).c_str());
+        if (!*sample.sourceId)
+            ck(!result.ok && !result.tried.empty() &&
+                std::none_of(result.tried.begin(), result.tried.end(), [](const auto& t){ return t.transient; }), sample.label);
+        else
+            ck(result.ok && !result.mime.empty() && result.bytes.size() < 750 * 1024 &&
+                (id == sample.sourceId || (*sample.sourceId=='*' && !id.empty())), sample.label);
+    }
+    return failures ? 1 : 0;
+}
+
 int main(int argc,char** argv) {
     // Opt-in public samples only, never part of CTest. Uses production WinHTTP,
     // TLS validation and proxy behavior with no transport hook or credentials.
+    if (argc > 1 && std::string(argv[1]) == "--live-3613") return liveAlbumsAndPortraits();
     if (argc > 1 && std::string(argv[1]).rfind("--live-",0)==0) {
         const std::string source=std::string(argv[1]).substr(7);auto o=only({});o.minBytes=1024;o.totalBudgetMs=6000;o.perSourceMs=2000;o.downloadMs=3000;
         const auto start=std::chrono::steady_clock::now();std::string bytes;bool ok=false;
@@ -57,6 +104,136 @@ int main(int argc,char** argv) {
         if(ok&&!bytes.empty()&&argc>2)art_write_file(argv[2],bytes);
         std::printf("LIVE elapsed_ms=%lld budget_ms=%d tls_validation=production credentials=none\n",(long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count(),source=="caa"?3000:o.totalBudgetMs);
         return ok?0:2;
+    }
+    {
+        const auto expanded = art_music_identity(doorsExpanded, doorsArtist);
+        ck(expanded.artist == "The Doors" && expanded.searchTitle == "The Doors" &&
+            expanded.editions.count("40thanniversarymixes") && expanded.editions.count("expanded"),
+            "duplicate catalog fields yield the real artist and album while retaining both edition markers");
+        ck(!art_release_matches(expanded, "The Doors (8/19/66 Vocal)") &&
+            !art_release_matches(expanded, "The Doors (50th Anniversary Deluxe Edition)") &&
+            art_album_graphic_base(expanded).empty(), "vocal, other anniversary and mixes cannot supply expanded-cover fallback");
+        ck(!art_release_matches(art_music_identity("The Doors","The Doors"), "The Doors (8/19/66 Vocal)"),
+            "a literal unknown vocal qualifier cannot collapse into the unqualified album");
+        const auto sacd = art_music_identity(doorsSACD, "The Doors");
+        ck(art_album_graphic_base(sacd) == "The Doors" && !art_release_matches(sacd, "The Doors"),
+            "ordinary remaster exposes a possible original query that still needs recording proof");
+        ck(art_music_identity({}, "01 The Doors - The Doors (1967) [SACD] (2013 AP Remaster ISO)").artist == "The Doors" &&
+            art_music_identity({}, "Band - name").artist == "Band - name",
+            "safely extract indexed SACD folder artist while preserving literal dash in another name");
+        const auto wang = art_music_identity(wangSACD, "华语SACD");
+        ck(wang.artist == "王菲" && wang.searchTitle == "十万个为什么" && wang.catalog == "9815657" &&
+            !art_release_matches(wang, "十万个为什么？") && art_album_graphic_base(wang) == "十万个为什么",
+            "keep Wang Faye catalog number tied to the Chinese title and require recording proof for a digital edition");
+        ck(art_release_matches(art_music_identity("十万个为什么", "王菲"), "十万个为什么？"),
+            "album title punctuation does not interfere with Chinese catalog spelling");
+    }
+    {
+        ArtSourceTry miss;
+        miss.source = "netease";
+        miss.reason = "明确无候选";
+        const auto old = art_neg_parse("ts=100\nsrc=netease kind=miss reason=legacy\n", 604800, 101);
+        const auto current = art_neg_parse(art_neg_render(100, {miss}), 604800, 101);
+        ck(old.present && !old.fresh && current.fresh && current.revision == art_artist_neg_revision(),
+            "legacy avatar misses remain on disk and new artwork lookups ignore them");
+        ck(art_netease_art_size("http://p1.music.126.net/example/a.jpg") == "https://p1.music.126.net/example/a.jpg?param=640y640" &&
+            art_netease_art_size("https://p1.music.126.net/example/a.jpg?param=300y300#end",400) ==
+                "https://p1.music.126.net/example/a.jpg?param=400y400#end" &&
+            art_netease_art_size("https://images.example/custom") == "https://images.example/custom",
+            "use small variants only from the known image CDN");
+    }
+    {
+        static const auto albums = R"json({"code":200,"result":{"albums":[
+            {"id":91,"name":"The Doors [40th Anniversary Mixes]","artists":[{"name":"Other Artist"}],"size":18,"picUrl":"https://images.example/wrong-artist"},
+            {"id":92,"name":"The Doors (50th Anniversary Deluxe Edition)","artists":[{"name":"The Doors"}],"size":30,"picUrl":"https://images.example/wrong-edition"},
+            {"id":93,"name":"The Doors [40th Anniversary Mixes]","artists":[{"name":"The Doors"}],"size":14,"picUrl":"https://images.example/expanded"},
+            {"id":94,"name":"The Doors","artists":[{"name":"The Doors"}],"size":11,"picUrl":"https://images.example/original"}]}})json";
+        std::vector<std::string> images;
+        set_artwork_http_for_test([&](const ArtHttpRequest& q){
+            if (q.url.find("/api/search/get") != std::string::npos)
+                return q.body.find("type=10") != std::string::npos ? response(200,albums) : response(400);
+            images.push_back(q.url);
+            return response(200,image);
+        });
+        const auto expanded = art_multi_source_image(false, doorsExpanded, doorsArtist, only({"netease"}));
+        ck(expanded.ok && expanded.releaseId == "93" && images == std::vector<std::string>{"https://images.example/expanded"} &&
+            expanded.evidence == "numbered-anniversary-mix+expanded-track-count",
+            "typed album search verifies numbered mix and expanded track count without touching earlier wrong images");
+        images.clear();
+        const auto standard = art_multi_source_image(false, "The Doors", "The Doors", only({"netease"}));
+        ck(standard.ok && standard.releaseId == "94" && images == std::vector<std::string>{"https://images.example/original"},
+            "unqualified album uses its standard issue");
+    }
+    {
+        std::string fetched;
+        bool dominant = true;
+        set_artwork_http_for_test([&](const ArtHttpRequest& q){
+            if (q.url.find("/api/search/get") != std::string::npos)
+                return response(200, std::string(R"({"code":200,"result":{"artists":[
+                    {"id":1,"name":"王菲","musicSize":50,"picUrl":"https://images.example/first"},
+                    {"id":2,"name":"王菲","musicSize":)") + (dominant ? "900" : "60") +
+                    R"(,"picUrl":"https://images.example/second"}]}})");
+            fetched = q.url;
+            return response(200,image);
+        });
+        const auto chosen = art_multi_source_image(true, "王菲", "", only({"netease"}));
+        ck(chosen.ok && chosen.artistId == "2" && fetched == "https://images.example/second",
+            "an exact-name portrait needs catalog evidence to outrank another exact-name artist");
+        dominant = false;
+        fetched.clear();
+        const auto unresolved = art_multi_source_image(true, "王菲", "", only({"netease"}));
+        ck(!unresolved.ok && fetched.empty(), "equivalent same-name portrait candidates stay unresolved");
+        set_artwork_http_for_test([](const ArtHttpRequest&){ return response(200,R"({"code":-462})"); });
+        const auto refused = art_multi_source_image(true, "王菲", "", only({"netease"}));
+        ck(!refused.ok && !refused.tried.empty() && refused.tried.back().transient,
+            "HTTP success with provider refusal cannot establish a missing portrait");
+    }
+    {
+        const std::string verifiedId = "d6cd8274-dc75-3232-869f-efc980535922";
+        bool exact = true;
+        int images = 0;
+        set_artwork_http_for_test([&](const ArtHttpRequest& q){
+            if (q.url.find("musicbrainz.org/ws/2/") == std::string::npos) { ++images; return response(200,image); }
+            if (q.url.find("9815657") == std::string::npos) return response(400);
+            return response(200, R"({"releases":[{"id":")" + verifiedId +
+                R"(","title":"十萬個為什麼？","date":"2004-09-09","artist-credit":[{"name":"王菲"}],"label-info":[{"catalog-number":")" +
+                (exact ? "9815657" : "9815658") + "\"}]}]}");
+        });
+        const auto exactRelease = art_multi_source_image(false, wangSACD, "华语SACD", only({"musicbrainz"}));
+        ck(exactRelease.ok && exactRelease.releaseId == verifiedId && exactRelease.matchedYear == "2004" &&
+            exactRelease.evidence == "catalog+title+artist" && images == 1,
+            "traditional Chinese release title and exact catalog ID bind the separate SACD art identity");
+        exact = false;
+        const auto otherRelease = art_multi_source_image(false, wangSACD, "华语SACD", only({"musicbrainz"}));
+        ck(!otherRelease.ok && images == 1, "same-name SACD with another catalog number cannot supply the artwork");
+    }
+    {
+        auto opts = only({"qq"});
+        opts.qqHost = "http://127.0.0.1:12345";
+        ProviderQuery query;
+        query.artist = "Artist";
+        query.title = "Song";
+        std::string fetched;
+        bool multiple = false;
+        set_artwork_http_for_test([&](const ArtHttpRequest& q){
+            if (q.url.find("musicu.fcg") != std::string::npos) {
+                return response(200, std::string(R"({"req_1":{"data":{"body":{"song":{"list":[
+                    {"mid":"song01","title":"Song","interval":180,"singer":[{"name":"Other Artist"}],"album":{"name":"Album","mid":"wrong"}},
+                    {"mid":"song02","title":"Song","interval":180,"singer":[{"name":"Artist"}],"album":{"name":"Album","mid":"right"}})") +
+                    (multiple ? R"(,{"mid":"song03","title":"Song","interval":180,"singer":[{"name":"Artist"}],"album":{"name":"Different Album","mid":"other"}})" : "") +
+                    "]}}}}}");
+            }
+            fetched = q.url;
+            return response(200,image);
+        });
+        const auto result = art_recording_cover_search(query, opts, 180);
+        ck(result.ok && result.recordingId == "song02" && result.releaseId == "right" &&
+            fetched.starts_with(opts.qqHost) && fetched.ends_with("right.jpg"),
+            "identified recording and duration select both exact artist and release through the injected provider");
+        multiple = true;
+        fetched.clear();
+        const auto ambiguous = art_recording_cover_search(query, opts, 180);
+        ck(!ambiguous.ok && fetched.empty(), "same recording shared by disparate releases does not guess one cover");
     }
     {
         std::vector<ArtHttpRequest> calls;

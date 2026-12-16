@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 if(-not $WorkDir){$WorkDir=Join-Path $env:TEMP ('rlplayer-package-paths-'+[guid]::NewGuid().ToString('N'))}
 if(Test-Path -LiteralPath $WorkDir){throw 'Path controls require a fresh owned directory'}
 New-Item -ItemType Directory -Path $WorkDir|Out-Null
-$sourceRoot=Join-Path $WorkDir 'source';$externalBuild=Join-Path $WorkDir 'external-build'
+$sourceRoot=Join-Path $WorkDir 'source';$externalBuild=Join-Path $sourceRoot 'build'
 New-Item -ItemType Directory -Path $sourceRoot,$externalBuild|Out-Null
 $cache=Join-Path $externalBuild 'CMakeCache.txt';$results=@()
 function Check-PathCase([string]$Name,[scriptblock]$Action,[bool]$Expected){
@@ -13,7 +13,11 @@ function Check-PathCase([string]$Name,[scriptblock]$Action,[bool]$Expected){
  $script:results+=[pscustomobject]@{case=$Name;expectedAcceptance=$Expected;accepted=$accepted;correct=($accepted -eq $Expected)}
 }
 [IO.File]::WriteAllText($cache,'CMAKE_HOME_DIRECTORY:INTERNAL='+$sourceRoot+[Environment]::NewLine)
-Check-PathCase 'external-build-same-source' {Resolve-ReleaseBuildDirectory $sourceRoot $externalBuild} $true
+Check-PathCase 'project-build-same-source' {Resolve-ReleaseBuildDirectory $sourceRoot $externalBuild} $true
+$sibling = Join-Path $WorkDir 'unrelated-same-drive-build'
+$null = New-Item -ItemType Directory -Path $sibling
+Copy-Item -LiteralPath $cache -Destination (Join-Path $sibling 'CMakeCache.txt')
+Check-PathCase 'same-drive-build-outside-project' {Resolve-ReleaseBuildDirectory $sourceRoot $sibling} $false
 [IO.File]::WriteAllText($cache,'CMAKE_HOME_DIRECTORY:INTERNAL='+$WorkDir+[Environment]::NewLine)
 Check-PathCase 'wrong-source-home' {Resolve-ReleaseBuildDirectory $sourceRoot $externalBuild} $false
 [IO.File]::WriteAllText($cache,('CMAKE_HOME_DIRECTORY:INTERNAL='+$sourceRoot+[Environment]::NewLine)*2)

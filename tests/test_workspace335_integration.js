@@ -61,13 +61,19 @@ function startBrowser() {
       const msg=JSON.parse(buffer.subarray(0,split).toString('utf8'));buffer=buffer.subarray(split+1);
       if(msg.id&&pending.has(msg.id)){const p=pending.get(msg.id);pending.delete(msg.id);clearTimeout(p.timeout);msg.error?p.reject(Error(msg.error.message)):p.resolve(msg.result);}
       else if(msg.method==='Runtime.exceptionThrown')errors.push(msg.params.exceptionDetails.exception?.description||msg.params.exceptionDetails.text);
-      else if(msg.method==='Fetch.requestPaused'&&api.onRequest)api.onRequest(msg.params).catch(e=>{errors.push(String(e));});
+      else if(msg.method==='Network.loadingFailed'&&msg.params.canceled)cancelledRequests.add(msg.params.requestId);
+      else if(msg.method==='Fetch.requestPaused'&&api.onRequest)api.onRequest(msg.params).catch(error=>{
+        interceptionFailures.push({networkId:msg.params.networkId,url:msg.params.request.url,error:String(error)});
+      });
     }
   });
   return api;
 }
 const settings={quickstart:'1',uilang:'zh',filter:'poly-sinc-short-lp',filterNx:'',backend:'null',device:'null',volume:'-64.5',rate:'88200',dsd:'0',dsdnative:'0',twostage:'auto',shaper:'auto',modfamily:'dsd',modorder:'5',sdmfilt:'',sdmfiltnx:'',directsdm:'0',gpuvendor:'off',metaon:'0',metallm:'0',anlmaster:'1',autoanl:'1',roomcorrauto:'0',ui_profile:'pcm',ui_style:'balanced'};
 const mutations=[],volumeWrites=[],preferenceWrites=[],requests=[],forbidden=[],errors=[],checks=[],geometry=[];
+const cancelledRequests=new Set(),interceptionFailures=[];
+const unconfirmedInterceptions=()=>interceptionFailures.filter(failure=>
+  !failure.error.includes('Invalid InterceptionId')||!cancelledRequests.has(failure.networkId));
 const facts={language:'zh',files:[fixtureTracks[0]],current:fixtureTracks[0],paused:false,playing:true,profile:'pcm',style:'balanced',revision:1,allowWorkbench:false,failWorkbench:false,rates:[44100,48000],rawVolumeLocked:false,volumeWritable:true,actualVolume:-64.5,allowVolume:false};
 const health={status:'ready',file:fixtureTracks[0],rate:44100,bits:16,channels:2,duration:180,dr_db:12.4,lufs:-17.2,lra:8.3,peak_dbfs:-1,true_peak_dbtp:-.8,cutoff_hz:21500,fake_verdict:'none',quality:{available:true,clipped_runs:0,clipped_pct:0,snr_db:82,crest_db:13,dc_dbfs:-120,bandwidth_hz:21500,spectral_centroid_hz:3400,spectral_rolloff_hz:16000,spectral_flatness:.1,dyn_rms_db:-22}};
 let peq={bypass:1,preamp:0,name:'Flat fixture',bands:Array.from({length:20},(_,i)=>({i:i+1,on:1,type:'PK',freq:i?1000+i*200:80,gain:0,q:1})),points:[[20,0],[1000,0],[20000,0]]};
@@ -254,6 +260,7 @@ async function main(){
    else code=404;
    await browser.send('Fetch.fulfillRequest',{requestId,responseCode:code,responseHeaders:[{name:'Content-Type',value:type},{name:'Cache-Control',value:'no-store'}],body:Buffer.from(body).toString('base64')});
   };
+  await browser.send('Network.enable');
   await browser.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
   await browser.send('Emulation.setDeviceMetricsOverride',{width:1340,height:880,deviceScaleFactor:1,mobile:false});
   await browser.send('Page.navigate',{url:origin+'/'});await until('typeof PLAYBACK_SETTINGS!=="undefined"&&PLAYBACK_SETTINGS.ready&&typeof rlConsole!=="undefined"');
@@ -523,7 +530,7 @@ async function main(){
    facts.rawVolumeLocked=true;facts.volumeWritable=false;facts.actualVolume=0;settings.volume='0';
    const variantRawBefore=await evaluate('statusApplied');await evaluate('tick()');await until('statusApplied>'+variantRawBefore);
    await check('raw volume has truthful controls and localized hardware guidance '+scenario,
-     'D("vol").disabled&&D("npVol").disabled&&D("volFloor").disabled&&D("barVolInput").disabled&&D("npVolInput").disabled&&D("npVolFloor").disabled&&D("npVol").value==="0"&&D("barVolDb").textContent==="0.0 dB"&&D("npRawVolumeNotice").textContent===t("设备调音")&&D("npRawVolumeNotice").title===rawVolumeMessage()');
+     '["vol","npVol","volFloor","volKnobVal","npVolKnobVal","npVolFloor"].every(id=>D(id).disabled)&&["volKnob","npVolKnob"].every(id=>D(id).getAttribute("aria-disabled")==="true"&&D(id).getAttribute("aria-valuetext")==="0.0 dB")&&D("npVol").value==="0"&&D("npRawVolumeNotice").textContent===t("设备调音")&&D("npRawVolumeNotice").title===rawVolumeMessage()');
    checked('raw now-playing volume stays inside the viewport '+scenario,await evaluate('(()=>{const r=D("npVol").parentElement.getBoundingClientRect();return r.x>=0&&r.right<=innerWidth+1})()'));
    await shot('raw-volume-nowplaying-'+scenario);
    facts.rawVolumeLocked=false;facts.volumeWritable=true;facts.actualVolume=-64.5;settings.volume='-64.5';
@@ -640,8 +647,9 @@ async function main(){
   checked('all workflows preserve actual session gain',settings.volume==='-64.5');
   checked('no playback, direct-settings or external action escaped fixture',forbidden.length===0);
   checked('whole production script has no uncaught JavaScript error',errors.length===0);
+  checked('every failed DevTools interception has a matching cancelled browser request',unconfirmedInterceptions().length===0);
   console.log(JSON.stringify({checks:checks.length,failures:0,evidence:run}));
- }catch(error){try{geometry.push({failureState:await evaluate('({studio:{pending:RL_STUDIO.pending,switching:RL_STUDIO.switching,draft:RL_STUDIO.draft,inflight:RL_STUDIO.inflight,rename:RL_STUDIO.rename},compare:{activeId:rlCompare.activeId,error:rlCompare.error,saving:rlCompare.saving,dirty:rlCompare.dirty()},eq:{editing:RL_EQ.editing,slot:RL_EQ.slot},queued:rlWorkbenchQueue.pending,console:{busy:rlConsole.busy,error:rlConsole.error},message:D("rlStudioMessage").textContent})')});await shot('failure')}catch{}console.error({scenario,errors,forbidden,diagnostic:geometry.at(-1),evidence:run});throw error;}
- finally{fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({checks,geometry,mutations,volumeWrites,preferenceWrites,requests,forbidden,errors,lastScenario:scenario},null,2));await browser.close();}
+ }catch(error){try{geometry.push({failureState:await evaluate('({studio:{pending:RL_STUDIO.pending,switching:RL_STUDIO.switching,draft:RL_STUDIO.draft,inflight:RL_STUDIO.inflight,rename:RL_STUDIO.rename},compare:{activeId:rlCompare.activeId,error:rlCompare.error,saving:rlCompare.saving,dirty:rlCompare.dirty()},eq:{editing:RL_EQ.editing,slot:RL_EQ.slot},queued:rlWorkbenchQueue.pending,console:{busy:rlConsole.busy,error:rlConsole.error},message:D("rlStudioMessage").textContent})')});await shot('failure')}catch{}console.error({scenario,errors,unconfirmedInterceptions:unconfirmedInterceptions(),forbidden,diagnostic:geometry.at(-1),evidence:run});throw error;}
+ finally{fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({checks,geometry,mutations,volumeWrites,preferenceWrites,requests,forbidden,errors,interceptionFailures,cancelledRequests:[...cancelledRequests],lastScenario:scenario},null,2));await browser.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

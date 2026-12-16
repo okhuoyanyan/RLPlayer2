@@ -23,10 +23,12 @@
 #include "net/http_authority.h"
 #include "net/json.h"
 #include "net/update_check.h"
+#include "platform/env.h"
 #include "platform/fs.h"
 #include "platform/http.h"
 #include "platform/path.h"
 #include "platform/process.h"
+#include "platform/text.h"
 #include "platform/time.h"
 
 namespace rta::update {
@@ -38,7 +40,14 @@ inline int cmp_versions(const std::string& a,const std::string& b){
         default:return -1;}
 }
 inline std::string install_dir(){
-    if(const char* e=std::getenv("RLPLAYER_UPDATE_DIR");e&&*e)return std::string(e);
+    std::wstring overridePath;
+    unsigned size=rta::platform::get_env_wide("RLPLAYER_UPDATE_DIR",256,overridePath);
+    if(size>=overridePath.size())
+        size=rta::platform::get_env_wide("RLPLAYER_UPDATE_DIR",size,overridePath);
+    if(size>0&&size<overridePath.size()){
+        overridePath.resize(size);
+        return rta::platform::wide_to_utf8(overridePath);
+    }
     static const std::string dir=rta::platform::module_dir_utf8();return dir;
 }
 inline std::string join_path(const std::string& a,const std::string& b){

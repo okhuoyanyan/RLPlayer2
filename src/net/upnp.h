@@ -493,10 +493,12 @@ public:
     bool is_running() const { return !stop_.load(); }
 
     // 注册本地文件，返回路径 "/stream/<token>.wav"
-    std::string register_file(const std::string& filePath, const std::string& mimeType = "audio/wav") {
+    std::string register_file(const std::string& filePath, const std::string& mimeType = "audio/wav",
+                              const std::string& suffix = ".wav") {
         StreamEntry entry;
         entry.token = generate_random_token(16);
-        entry.path = "/stream/" + entry.token + ".wav";
+        entry.suffix = suffix;
+        entry.path = "/stream/" + entry.token + entry.suffix;
         entry.isFile = true;
         entry.filePath = filePath;
         entry.mimeType = mimeType;
@@ -555,6 +557,7 @@ public:
 
 private:
     struct StreamEntry {
+        std::string suffix = ".wav";
         std::string token;
         std::string path;
         bool isFile = false;
@@ -673,7 +676,7 @@ private:
         }
 
         // 校验 token 与防目录遍历
-        if (!found || !validate_stream_token(path, entry.token)) {
+        if (!found || !validate_stream_token(path, entry.token, entry.suffix)) {
             notFoundCount_++;
             note_error("渲染器请求了不存在/已失效的流路径: " + path +
                        (found ? "（token 不匹配）" : "（该路径未注册或会话已结束）"));

@@ -18,6 +18,7 @@ initial=source[a:b]
 end=source.index('mods[0]->effectiveOrder(), modNote);')+len('mods[0]->effectiveOrder(), modNote);')
 effective=source[source.rfind('set_dsd_out_state(',0,end):end]
 factory=production_function('static std::unique_ptr<OutSink> make_sink(')
+observed=production_function('static void observed_output(')
 status_mode=next('j'+line.strip()+';' for line in source.splitlines() if '<< ",\\\"outMode\\\":' in line and 'castMode' in line)
 pcm_fields=[]
 for key in ('outBits','dacBitsRequested','shaperRequested','shaper'):
@@ -28,8 +29,11 @@ for key in ('outBits','dacBitsRequested','shaperRequested','shaper'):
  if len(matches)!=1:raise SystemExit('Expected unique PCM snapshot writer for '+key)
  pcm_fields.append('j'+matches[0]+';')
 code=r'''
+#define NOMINMAX
+#include "audio/cda_mci.h"
 #include "net/json.h"
 #include "dsp/dither.h"
+#include "dsp/gpu_backend.h"
 #include "dsp/recording_cleanup.h"
 #include "dsp/modulator.h"
 #include <sstream>
@@ -42,12 +46,25 @@ code=r'''
 static PlayParams p;
 // The production factory selects these inert sink types. No driver is opened.
 struct OutSink{virtual ~OutSink()=default;};
-struct NativeDsdSink:OutSink{};struct AsioSink:OutSink{};struct NullSink:OutSink{};
-struct WasapiSharedSink:OutSink{};struct WasapiSink:OutSink{};
+struct NativeDsdSink:OutSink{std::string active_device_name()const{return "DSD driver";}};
+struct AsioSink:OutSink{std::string active_device_name()const{return "PCM driver";}};
+struct NullSink:OutSink{};
+struct WasapiSharedSink:OutSink{std::string active_device_name()const{return "Actual shared";}};
+struct WasapiSink:OutSink{std::string active_device_name()const{return "Actual exclusive";}};
 static std::atomic<bool> g_outShared{false};
-''' +factory+r'''
+''' +factory+observed+r'''
 // Only this unrelated scan-time collaborator is a fixture.
 struct Library{static Library& instance(){static Library v;return v;}long long lastScanMs(){return 17;}};
+static std::atomic<bool> g_cdActive{false};
+static std::atomic<bool> g_cdPcmActive{false};
+// Supply only a snapshot. No optical handle or WASAPI client is constructed.
+struct OpticalFixture {
+    rta::audio::CdaState snapshot;
+    rta::audio::CdaState state() const { return snapshot; }
+};
+static OpticalFixture g_cdPcm, g_cdPlayer;
+static std::string g_cdPath;
+''' +production_function('static rta::audio::CdaState cd_state()')+r'''
 struct Request{std::string path="/api/signal";};
 static std::string signal(){const Request rq;std::string ct;auto& ps=g_ps;
 ''' +handler+r'''
@@ -68,7 +85,7 @@ int main(){int checks=0,failures=0;auto check=[&](bool ok,const char* label){++c
    const std::string modNote="guarded effective order";
 ''' +effective+r'''
    check(g_ps.outMode==want&&g_ps.outModOrder==mods[0]->effectiveOrder()&&g_ps.outModOrder>0,"post-construction transport and actual SDM order remain truthful for both branches");
-   auto& ps=g_ps;const bool castMode=false;std::ostringstream j;j<<"{\"ok\":true";
+   auto& ps=g_ps;const bool castMode=false, cdMode=false;std::ostringstream j;j<<"{\"ok\":true";
 ''' +status_mode+r'''
    j<<"}";rta::net::Json stateJson;
    check(rta::net::json_parse_strict(j.str(),stateJson)&&stateJson["outMode"].s()==want,"production status JSON reports Native as native and DoP as dop");
@@ -105,6 +122,44 @@ int main(){int checks=0,failures=0;auto check=[&](bool ok,const char* label){++c
  check(j["shaper"].s()=="none"&&j["bitPerfect"].s()=="yes"&&j["bitPerfectWhy"].s().empty(),"return to transparent PCM replaces earlier DSP state and explanation");
  dop=true;g_ps.pcmObserved=false;g_ps.quantizationBits=0;p.dacBits=18;p.shaper="NS9";snapshot(24);j=readPath();
  check(j["shaper"].s()=="none"&&!j["shaperObserved"].b&&j["quantizationBits"].n()==0&&j["dacBitsRequested"].n()==18,"DSD output reports no applied PCM quantizer despite retained PCM request");
+ j=readPath();
+ check(j["outBackend"].s().empty()&&j["outAccess"].s().empty()&&j["outDeviceName"].s().empty(),
+       "prepared facts alone cannot prove an open endpoint");
+ p.backend="wasapi";
+ WasapiSink exclusive;observed_output(g_ps,exclusive,44100);j=readPath();
+ check(j["outBackend"].s()=="wasapi-exclusive"&&j["outAccess"].s()=="exclusive"&&j["outDeviceName"].s()=="Actual exclusive",
+       "confirmed exclusive client supplies its actual endpoint name");
+ WasapiSharedSink fallback;observed_output(g_ps,fallback,44100);j=readPath();
+ check(j["outBackend"].s()=="wasapi-shared"&&j["outAccess"].s()=="shared"&&j["outDeviceName"].s()=="Actual shared",
+       "an opened shared fallback replaces the requested exclusive mode");
+ AsioSink asio;observed_output(g_ps,asio,48000);j=readPath();
+ check(j["outBackend"].s()=="asio"&&j["outDeviceName"].s()=="PCM driver"&&j["outAccess"].s().empty(),
+       "actual ASIO is identified without inventing WASAPI access");
+ NullSink null;observed_output(g_ps,null,48000);j=readPath();
+ check(j["outBackend"].s()=="null"&&j["outDeviceName"].s().empty()&&j["outAccess"].s().empty(),
+       "actual null output never claims a hardware endpoint");
+ g_cdPath="X:/Track02.cda";g_cdActive=true;
+ j=readPath();
+ check(j["cd"].b&&!j["outShared"].b&&!j["resample"].b&&j["outRate"].n()==0&&j["bitPerfect"].s()=="unknown","MCI reports an unknown actual sink without inheriting digital SDM");
+ g_cdPcmActive=true;
+ auto& raw=g_cdPcm.snapshot;
+ raw.renderBackend="wasapi-shared";
+ raw.renderRate=48000;raw.renderChannels=2;raw.renderBits=32;raw.renderContainerBits=32;raw.renderFormat="float32";raw.renderEndpointName="Offline endpoint";
+ j=readPath();
+ check(j["cd"].b&&j["outShared"].b&&j["resample"].b&&j["outRate"].n()==48000&&j["inRate"].n()==44100&&
+       j["outBits"].n()==32&&j["outFormat"].s()=="float32"&&j["bitPerfect"].s()=="no"&&!j["gpuUsed"].b,
+       "CDDA source and shared endpoint facts replace stale SDM state");
+ g_cdActive=g_cdPcmActive=false;
+ j=readPath();
+ check(!j["cd"].b&&j["modOrder"].n()==0&&j["outBits"].n()==24,"restoring digital signal does not retain CDDA facts");
+ g_ps.signal="{\"twoStageRequested\":false}";
+ rta::dsp::set_gpu_vendor("off");
+ g_ps.playbackGpuVendor=rta::dsp::GpuVendor::Auto;j=readPath();
+ check(j["gpuVendor"].s()=="auto"&&j["gpuProbeState"].s()=="unprobed"&&!j["gpuAvailable"].b,
+       "signal reads the current playback preference and does not probe a backend");
+ g_ps.playbackGpuVendor=rta::dsp::GpuVendor::Off;j=readPath();
+ check(j["gpuVendor"].s()=="off"&&j["gpuProbeState"].s()=="disabled"&&!j["gpuUsed"].b,
+       "signal reports a disabled playback session without claiming GPU use");
  g_ps.signal.clear();rta::net::Json empty;check(rta::net::json_parse_strict(signal(),empty)&&!empty["ok"].b,"no signal snapshot remains explicitly unavailable");
  printf("checks=%d failures=%d\n",checks,failures);return failures?1:0;
 }

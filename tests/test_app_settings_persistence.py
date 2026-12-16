@@ -13,6 +13,8 @@ import tempfile
 
 root = pathlib.Path(os.environ.get('RLPLAYER_TEST_SOURCE_ROOT', pathlib.Path(__file__).resolve().parents[1]))
 source = (root/'tools/rtaweb.cpp').read_text(encoding='utf-8')
+gpu_start = source.index('static std::string conf_get(const std::string& key, const std::string& def = std::string()) {')
+gpu_helpers = source[gpu_start:source.index('// ---------------- ASIO 驱动列表', gpu_start)]
 start = source.index('    if (rq.path.rfind("/api/settings", 0) == 0) {')
 end = source.index('    // ASIO 驱动列表', start)
 handler = source[start:end]
@@ -57,6 +59,7 @@ prefix = r'''
 #include <cctype>
 #include "audio/wav.h"
 #include "dsp/dither.h"
+#include "dsp/gpu_pref.h"
 #include "net/json.h"
 namespace fs=std::filesystem;
 static std::string base;
@@ -73,6 +76,7 @@ wrapper = r'''
 }}
 // PRODUCTION_PLAY_PARAMS
 // PRODUCTION_SETTINGS_HELPERS
+// PRODUCTION_GPU_SETTINGS_HELPERS
 // The extracted handler uses the same shared session lock as playback. Keep
 // one mutex for all fixture requests, including the concurrent partial saves.
 struct TestPlayerState { std::mutex sessionMx; };
@@ -106,12 +110,15 @@ int main(int argc,char**argv){base=argv[1];int failures=0,checks=0;
  const auto seedSyncCalls=workbench::syncCalls.load();const auto seedSyncBytes=workbench::lastSavedBytes;
  const auto old=read(file);HANDLE held=CreateFileW(fs::u8path(file).c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
  check(held!=INVALID_HANDLE_VALUE,"hold settings target against atomic replacement");
- const auto response=settings({"/api/settings","POST","theme=light"});
+ const auto response=settings({"/api/settings","POST","theme=light&gpuvendor=off"});
  check(response.find("\"ok\":false")!=std::string::npos,"replacement denial reports save failure");check(read(file)==old,"denied replacement preserves old settings bytes");
+ check(rta::dsp::gpu_vendor_choice()==rta::dsp::GpuVendor::Auto,"denied replacement leaves the effective GPU preference unchanged");
  int deniedTrials=0;for(int i=0;i<100;++i){const auto denied=settings({"/api/settings","POST","theme=light"});if(denied.find("\"ok\":false")!=std::string::npos&&read(file)==old)++deniedTrials;}
  const auto deniedSyncCalls=workbench::syncCalls.load();
  if(held!=INVALID_HANDLE_VALUE)CloseHandle(held);
- check(settings({"/api/settings","POST","theme=dark"}).find("\"ok\":true")!=std::string::npos,"retry after lock release succeeds");
+ check(settings({"/api/settings","POST","theme=dark&gpuvendor=off"}).find("\"ok\":true")!=std::string::npos,"retry after lock release succeeds");
+ check(rta::dsp::gpu_vendor_choice()==rta::dsp::GpuVendor::Off&&read(file).find("gpuvendor=off")!=std::string::npos,
+       "successful replacement updates both saved and effective GPU preference");
  const auto retriedSyncCalls=workbench::syncCalls.load();
  check(read(file).find("backend=null")!=std::string::npos&&read(file).find("volume=-60")!=std::string::npos,"partial POST retains existing safe backend and volume");
  int lost=0;for(int round=0;round<30;++round){std::ofstream(file)<<"backend=null\nvolume=-60\n";std::atomic<int> ready=0;std::atomic<bool> go=false;
@@ -176,7 +183,7 @@ int main(int argc,char**argv){base=argv[1];int failures=0,checks=0;
 compiler = sys.argv[1] if len(sys.argv)>1 else r'C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe'
 with tempfile.TemporaryDirectory(prefix='rlplayer-settings-test-') as folder:
     folder=pathlib.Path(folder);cpp=folder/'test.cpp';exe=folder/'test.exe'
-    fixture=prefix+atomic+wrapper.replace('// PRODUCTION_PLAY_PARAMS',params).replace('// PRODUCTION_SETTINGS_HELPERS',helpers).replace('// PRODUCTION_WORKBENCH_FORM',form).replace('// PRODUCTION_WORKBENCH_ERROR',workbench_error).replace('// PRODUCTION_SETTINGS_READER',reader)+handler+main
+    fixture=prefix+atomic+wrapper.replace('// PRODUCTION_PLAY_PARAMS',params).replace('// PRODUCTION_SETTINGS_HELPERS',helpers).replace('// PRODUCTION_GPU_SETTINGS_HELPERS',gpu_helpers).replace('// PRODUCTION_WORKBENCH_FORM',form).replace('// PRODUCTION_WORKBENCH_ERROR',workbench_error).replace('// PRODUCTION_SETTINGS_READER',reader)+handler+main
     cpp.write_text(fixture,encoding='utf-8')
     subprocess.run([compiler,'-std=c++17','-O0','-I'+str(root/'src'),str(cpp),'-o',str(exe)],check=True)
     result=subprocess.run([str(exe),str(folder)],capture_output=True,text=True,encoding='utf-8',errors='replace')

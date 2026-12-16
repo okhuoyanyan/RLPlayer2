@@ -35,6 +35,7 @@
 #include <memory>
 #include <atomic>
 #include <limits>
+#include <optional>
 
 namespace rta::engine {
 
@@ -58,6 +59,7 @@ struct PipelineConfig {
     uint32_t outRate    = 0;          // 0 = 与源相同
     int      taps       = 262144;
     bool     gpuResample = true;    // 用 GPU 做多相升频（rtagpu.dll 缺失时自动退回 CPU，输出逐位相同）
+    std::optional<dsp::GpuVendor> gpuVendor;  // 固定本次播放的偏好
     bool     twoStage    = true;    // 大比率升频拆两级（同参数下 CPU 运算量约 1/4，可听带内一致）
     int      stage2Taps  = 64;      // 两段式第二级抽头数
     double   attenDb    = 180.0;
@@ -694,8 +696,7 @@ public:
                 //   （真因：每次 kernel 提交+同步约 79 µs 固定开销）。
                 constexpr size_t kGpuConvMinIrLen = 65536;
                 if (cp.useGpu && cp.ir.size() >= kGpuConvMinIrLen) {
-                    auto& gb = dsp::GpuBridge::instance();
-                    st.gpuStatus = gb.status();
+                    st.gpuStatus = dsp::gpu_status_snapshot(cfg_.gpuVendor.value_or(dsp::gpu_vendor_choice())).status;
                     if (c < (int)ss_.convGpu.size() && ss_.convGpu[(size_t)c]) {
                         std::vector<double> tmp(w.size(), 0.0);
                         ss_.convGpu[(size_t)c]->process(w.data(), tmp.data(), w.size());
@@ -871,6 +872,7 @@ private:
     mutable bool transparentPcmSeen_ = false;
 
     void prepare_stream(const AudioBuffer& in, int outCh) const {
+        const auto gpuVendor = cfg_.gpuVendor.value_or(dsp::gpu_vendor_choice());
         const auto t_prep_0 = std::chrono::steady_clock::now();
         ss_ = StreamState{};
         ss_.inRate = in.rate;
@@ -923,7 +925,7 @@ private:
             rc.apodF1    = cfg_.apodF1;
             rc.apodF2    = cfg_.apodF2;
             ss_.rs = std::make_unique<dsp::PolyphaseResampler>(rc);
-            ss_.rs->set_use_gpu(cfg_.gpuResample);
+            ss_.rs->set_use_gpu(cfg_.gpuResample, gpuVendor);
         }
         if (cfg_.volumeEnabled) {
             ss_.vol = std::make_unique<dsp::VolumeControl>();
@@ -974,7 +976,7 @@ private:
                 // 播放时自然走上面的 CPU conv —— GpuStreamConvolver 内部也自带 CPU 兜底）
                 if (cfg_.channel[(size_t)c].useGpu && cfg_.channel[(size_t)c].ir.size() >= 65536) {
                     ss_.convGpu[(size_t)c] =
-                        std::make_unique<dsp::GpuStreamConvolver>(cfg_.channel[(size_t)c].ir, blk);
+                        std::make_unique<dsp::GpuStreamConvolver>(cfg_.channel[(size_t)c].ir, blk, gpuVendor);
                     if (!ss_.convGpu[(size_t)c]->on_gpu()) ss_.convGpu[(size_t)c].reset();
                 }
             }

@@ -109,3 +109,10 @@ Billy Biggs and Bjorn Englund, GPL-2.0-or-later. Original notices and
 reference source are retained in third-party/audio-images/.
 The exact modified RLPlayer source snapshot is in source/; corresponding
 FFmpeg and zlib sources and build recipes are in third-party/ffmpeg/.
+
+9. Embedded rclone backends
+Google Drive and Microsoft OneDrive read-only access uses github.com/rclone/rclone
+v1.75.2 (MIT), Copyright (C) 2012 Nick Craig-Wood and contributors.
+The original license is provided in third-party/rclone/COPYING.
+Upstream source: https://github.com/rclone/rclone/tree/v1.75.2
+The Go module source is authenticated by cloudcore/go.sum in the RLPlayer source archive.

@@ -439,7 +439,7 @@ int main(int argc, char** argv) {
     // （CO_E_NOTINITIALIZED）。以前 rtaplay 不开设备走 COM，所以没这行；原生 DSD 必须加。
     const HRESULT comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     (void)comInit;
-    if (argc < 2) {
+    if (argc < 2 || std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0) {
         printf("用法:\n");
         printf("  rtaplay --list\n");
         printf("  rtaplay --gen <out.wav> [秒] [Hz] [位深] [电平dBFS]\n");
@@ -456,14 +456,14 @@ int main(int argc, char** argv) {
         printf("  --volume <dB>     音量                   --gpu       卷积优先用 GPU\n");
         printf("  --cleanup auto|manual|off  录音噪声清理（默认关闭；auto 无可信证据时不衰减）\n");
         printf("  --cleanup-strength 0..1  --cleanup-noise-db -120..-60（噪声底仅 manual 使用）\n");
-        printf("  --net <host:port> 走 RTANet 网络输出     --analyze   只跑管线不开设备\n");
+        printf("  --net <host:port> 走 RLNet 网络输出     --analyze   只跑管线不开设备\n");
         printf("  --buffer <ms> 独占缓冲   --seconds N 限时   --device <ID>   --loop\n");
         printf("  --asio-list       列出 ASIO 驱动（只读，不打开设备）\n");
         printf("  --asio-device <名|序号|CLSID>  CLI 仅支持配 --native-dsd 的 ASIO 原生 DSD；PCM/DoP 请用产品界面 ASIO 输出\n");
         printf("  --gen-dsd <out.dsf> [--seconds N] [--rate 64] [--silent|--amp -60]  生成 DSD 素材\n");
         printf("  --list-filters    列出全部命名滤波器（不需要输入文件）\n");
         printf("  --list-modulators 列出全部调制器族（不需要输入文件）\n");
-        return 1;
+        return argc < 2 ? 1 : 0;
     }
     std::string first = argv[1];
     if (first == "--list") {
@@ -537,7 +537,7 @@ int main(int argc, char** argv) {
     double bufferMs = 100.0;
     double limitSec = 5.0;
     bool analyzeOnly = false, loop = false;
-    std::string netTarget;   // "host:port" -> 走 RTANet 网络输出
+    std::string netTarget;   // "host:port" -> 走 RLNet 网络输出
     std::string eqFile, irFile, matrixSpec;
     bool useGpu = false;
     bool webEnabled = false; uint16_t webPort = 8080; double webHoldSec = 0.0;
@@ -1184,7 +1184,7 @@ int main(int argc, char** argv) {
     // ---- DSD 输出（DoP 封装）：调制 -> 打包 -> 写文件 ----
     if (dsdMultiple > 0) {
         if (!analyzeOnly && outFile.empty() && netTarget.empty() && asioDevice.empty()) {
-            printf("!! --dsd 需要配合 --out（离线写出）/ --net（RTANet）/ --asio-device（ASIO 输出）\n");
+            printf("!! --dsd 需要配合 --out（离线写出）/ --net（RLNet）/ --asio-device（ASIO 输出）\n");
             return 1;
         }
         const uint32_t dsdRate = out.rate;
@@ -1289,9 +1289,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         // 走网络：把 DoP 缓冲交给下方 --net 分支发送。
-        // DoP 本身就是 24-bit PCM（承载率 176.4 kHz 等），因此 RTANet 无需任何协议改动 ——
+        // DoP 本身就是 24-bit PCM（承载率 176.4 kHz 等），因此 RLNet 无需任何协议改动 ——
         // 端点的 WASAPI 独占路径原样输出这些位即可，DAC 会自行识别 DoP 标记。
-        printf("DSD: 将经 RTANet 以 DoP 发送（24-bit @ %u Hz），端点需支持该承载率\n", dp.rate);
+        printf("DSD: 将经 RLNet 以 DoP 发送（24-bit @ %u Hz），端点需支持该承载率\n", dp.rate);
         out = std::move(dp);
     }
 
@@ -1355,7 +1355,7 @@ int main(int argc, char** argv) {
                   << "\"音量\":\"" << (c.volumeEnabled ? std::to_string(c.volumeDb) + " dB" : "旁路") << "\","
                   << "\"抖动/整形\":\"" << rta::dsp::shaper_name(c.shaper) << "\","
                   << "\"GPU\":\"" << (s.gpuStatus.empty() ? "未使用" : s.gpuStatus) << "\""
-                  << "},\"version\":\"RTANet/1\"}";
+                  << "},\"version\":\"RLNet/1\"}";
                 return j.str();
             }
             // ---- 配置读写（把 Web 控制面从"只读"补成"可写"）----
@@ -1443,7 +1443,7 @@ int main(int argc, char** argv) {
 
     if (analyzeOnly) { printf("(--analyze) 不输出\n"); return 0; }
 
-    // ---- RTANet 网络输出（DSP 机 -> 端点机）----
+    // ---- RLNet 网络输出（DSP 机 -> 端点机）----
     if (!netTarget.empty()) {
         const size_t colon = netTarget.find(':');
         const std::string host = (colon == std::string::npos) ? netTarget : netTarget.substr(0, colon);
@@ -1459,7 +1459,7 @@ int main(int argc, char** argv) {
             printf("网络协商失败: %s\n", err.c_str());
             return 6;
         }
-        printf("RTANet: 已连接 %s:%u -> 端点 UDP 端口 %u, 格式 %s\n",
+        printf("RLNet: 已连接 %s:%u -> 端点 UDP 端口 %u, 格式 %s\n",
                host.c_str(), (unsigned)port, (unsigned)udpPort, nf.str().c_str());
 
         rta::net::RtaSender snd;

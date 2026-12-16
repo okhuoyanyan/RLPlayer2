@@ -1,4 +1,50 @@
 cmake_minimum_required(VERSION 3.20)
+# Fail before compiler detection. Use tools/configure_windows.py to validate -B
+# before CMake itself creates its initial cache and metadata directories.
+if(CMAKE_HOST_WIN32)
+  cmake_path(GET CMAKE_BINARY_DIR PARENT_PATH rta_build_parent)
+  cmake_path(GET CMAKE_BINARY_DIR ROOT_PATH rta_build_drive)
+  if(rta_build_parent STREQUAL rta_build_drive OR CMAKE_BINARY_DIR STREQUAL rta_build_drive)
+    message(FATAL_ERROR "Build directory cannot be a drive root or its immediate child: ${CMAKE_BINARY_DIR}")
+  endif()
+  file(REAL_PATH "${CMAKE_SOURCE_DIR}" rta_workspace)
+  cmake_path(GET rta_workspace PARENT_PATH rta_source_parent)
+  cmake_path(GET rta_source_parent FILENAME rta_source_parent_name)
+  if(rta_source_parent_name STREQUAL "_development")
+    cmake_path(GET rta_source_parent PARENT_PATH rta_outer_workspace)
+    if(EXISTS "${rta_outer_workspace}/CMakeLists.txt")
+      set(rta_workspace "${rta_outer_workspace}")
+    endif()
+  endif()
+  cmake_path(GET rta_workspace ROOT_PATH rta_workspace_drive)
+  string(TOLOWER "${rta_workspace_drive}" rta_workspace_drive)
+  string(TOLOWER "${rta_workspace}" rta_workspace)
+  set(rta_build_existing "${CMAKE_BINARY_DIR}")
+  while(NOT EXISTS "${rta_build_existing}")
+    cmake_path(GET rta_build_existing PARENT_PATH rta_existing_parent)
+    if(rta_existing_parent STREQUAL rta_build_existing OR rta_existing_parent STREQUAL "")
+      break()
+    endif()
+    set(rta_build_existing "${rta_existing_parent}")
+  endwhile()
+  file(REAL_PATH "${rta_build_existing}" rta_real_build)
+  string(TOLOWER "${CMAKE_BINARY_DIR}" rta_lexical_build)
+  string(TOLOWER "${rta_real_build}" rta_real_build_lower)
+  cmake_path(IS_PREFIX rta_workspace "${rta_lexical_build}" NORMALIZE rta_lexical_inside)
+  cmake_path(IS_PREFIX rta_workspace "${rta_real_build_lower}" NORMALIZE rta_resolved_inside)
+  if(rta_lexical_inside AND NOT rta_resolved_inside)
+    message(FATAL_ERROR "Build directory resolves outside the project: ${CMAKE_BINARY_DIR}")
+  endif()
+  foreach(rta_output IN ITEMS "${CMAKE_BINARY_DIR}" "${rta_real_build}")
+    cmake_path(GET rta_output ROOT_PATH rta_output_drive)
+    string(TOLOWER "${rta_output_drive}" rta_output_drive)
+    string(TOLOWER "${rta_output}" rta_output_lower)
+    cmake_path(IS_PREFIX rta_workspace "${rta_output_lower}" NORMALIZE rta_inside_workspace)
+    if(rta_output_drive STREQUAL rta_workspace_drive AND NOT rta_inside_workspace)
+      message(FATAL_ERROR "Build directory cannot write outside the project on the same drive: ${rta_output}")
+    endif()
+  endforeach()
+endif()
 project(RLPlayer LANGUAGES CXX)
 
 # ---------------- 分发兼容性基线（2026-10-21 事故：-march=znver5 在 5900X 上 0xC000001D） ----------------
@@ -150,7 +196,7 @@ set_target_properties(rta_launcher PROPERTIES OUTPUT_NAME "RLPlayer")
 # ole32/uuid/mmdevapi:启动横幅只读枚举输出端点(wasapi_out.h);dbghelp:崩溃转储(crash_dump.h)
 # 更新落地发生在启动器 main() 开头，rtaweb 尚未启动、文件未被占用。
 target_link_libraries(rta_launcher PRIVATE ws2_32 shell32 user32 ole32 uuid mmdevapi dbghelp winhttp bcrypt)
-target_include_directories(rta_launcher PRIVATE ${CMAKE_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(rta_launcher PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tools "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(rta_launcher PRIVATE UNICODE _UNICODE)
 # 内置 WebView2：官方 SDK 头文件（third_party/webview2/include），运行时用同目录的 WebView2Loader.dll
 target_include_directories(rta_launcher PRIVATE ${CMAKE_SOURCE_DIR}/third_party/webview2/include)
@@ -220,7 +266,7 @@ target_link_libraries(aidecode PRIVATE rtadsp)
 # dbghelp:崩溃转储(crash_dump.h,SetUnhandledExceptionFilter + MiniDumpWriteDump)
 add_executable(rtaweb tools/rtaweb.cpp)
 # iphlpapi: /api/naa/discover 通过 tools/naa_discover.h 枚举本机网卡（自动选网段）
-target_link_libraries(rtaweb PRIVATE rtadsp ws2_32 winmm avrt dbghelp iphlpapi winhttp bcrypt)
+target_link_libraries(rtaweb PRIVATE rtadsp ws2_32 winmm avrt dbghelp iphlpapi winhttp bcrypt crypt32 windowscodecs ole32 oleaut32 powrprof pdh)
 
 # ---------------- NAA 端点发现（2026-10-24 用户要求彻底删除）----------------
 # 为什么删：数播的 NAA 只认 HQPlayer 私有握手（服务端先发 16 字节挑战，客户端要用未公开
@@ -228,7 +274,7 @@ target_link_libraries(rtaweb PRIVATE rtadsp ws2_32 winmm avrt dbghelp iphlpapi w
 # 全部无回应 ⟹ 这条通路不可能对接成功。用户「NAA 放弃，彻底删除这一功能」。
 # 删除内容：naa_scan / naa_probe 两个工具 + tools/naa_discover.h + rtaweb 的 /api/naa/discover
 #          + 前端 NAA 后端选项。
-# 保留：底层 RTANet（我们自己的协议）——rtaplay --net 与 rtanet_rx 仍被回归测试使用。
+# 保留：底层 RLNet（我们自己的协议）——rtaplay --net 与 rtanet_rx 仍被回归测试使用。
 
 # ---------------- 元数据工具（ffprobe 标签 + 文件名/LLM 解析 + MetaBase 存取；不发声音，
 # parse 不带 --llm 时除本地 ffprobe 外零网络请求） ----------------
@@ -247,9 +293,11 @@ target_link_libraries(wavcmp PRIVATE rtadsp)
 add_executable(filter_report tools/filter_report.cpp)
 target_link_libraries(filter_report PRIVATE rtadsp)
 
-# ---------------- RTANet 端点（跑在接 DAC 的机器上） ----------------
+# ---------------- RLNet 端点（跑在接 DAC 的机器上） ----------------
 add_executable(rtanet_rx tools/rtanet_rx.cpp)
 target_link_libraries(rtanet_rx PRIVATE rtadsp ole32 uuid mmdevapi ws2_32)
+add_custom_command(TARGET rtanet_rx POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "$<TARGET_FILE:rtanet_rx>" "$<TARGET_FILE_DIR:rtanet_rx>/rlnet_rx.exe" VERBATIM)
 
 # ---------------- DSP 核心（头文件库） ----------------
 add_library(rtadsp INTERFACE)
@@ -335,6 +383,13 @@ add_test(NAME chain COMMAND test_chain)
 add_executable(test_rtanet tests/test_rtanet.cpp)
 target_link_libraries(test_rtanet PRIVATE rtadsp ws2_32)
 add_test(NAME rtanet COMMAND test_rtanet)
+
+add_executable(test_mobile_rtanet_pcm tests/test_mobile_rtanet_channel_map.cpp)
+target_link_libraries(test_mobile_rtanet_pcm PRIVATE rtadsp ws2_32)
+add_test(NAME mobile_rtanet_pcm COMMAND test_mobile_rtanet_pcm)
+add_executable(test_mobile_firewall tests/test_mobile_firewall.cpp)
+target_link_libraries(test_mobile_firewall PRIVATE rtadsp ws2_32 iphlpapi ole32 oleaut32)
+add_test(NAME mobile_firewall COMMAND test_mobile_firewall)
 
 add_executable(test_rtanet_e2e tests/test_rtanet_e2e.cpp)
 target_link_libraries(test_rtanet_e2e PRIVATE rtadsp ws2_32)
@@ -948,6 +1003,23 @@ target_compile_definitions(test_review2_apod_mutant PRIVATE REVIEW2_APOD_MUTANT_
 add_test(NAME review2_apod_mutant COMMAND test_review2_apod_mutant)
 set_tests_properties(review2_apod_mutant PROPERTIES WILL_FAIL TRUE)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+if(WIN32)
+    add_library(test_gpu_startup_fixture SHARED tests/test_gpu_startup_fixture.cpp)
+    add_test(NAME gpu_startup_safety COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_SOURCE_DIR}/tests/test_gpu_startup.py"
+      "$<TARGET_FILE:rtaweb>" "$<TARGET_FILE:test_gpu_startup_fixture>"
+      --evidence-dir "gpu-startup-evidence")
+    set_tests_properties(gpu_startup_safety PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
+endif()
+if(WIN32)
+  file(GLOB_RECURSE RLCLOUD_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/cloudcore/*.go")
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rlcloud.dll"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tools/build_cloudcore.py" --build "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS ${RLCLOUD_SOURCES} cloudcore/go.mod cloudcore/go.sum tools/build_cloudcore.py
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/rlcloud.h" VERBATIM)
+  add_custom_target(rlcloud DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/rlcloud.dll")
+  add_dependencies(rtaweb rlcloud)
+endif()
 add_test(NAME dsp_measure_cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_dsp_measure_cli.py --exe $<TARGET_FILE:filter_sweep>)
 add_test(NAME filter_report_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/tests/test_filter_report_cli.py --exe $<TARGET_FILE:filter_report>
@@ -1011,6 +1083,28 @@ add_executable(test_cda_path tests/test_cda_path.cpp)
 target_include_directories(test_cda_path PRIVATE src tools)
 target_link_libraries(test_cda_path PRIVATE winmm)
 add_test(NAME cda_path COMMAND test_cda_path)
+if(WIN32)
+  add_executable(test_cda_time_format tests/test_cda_time_format.cpp)
+  target_include_directories(test_cda_time_format PRIVATE src)
+  target_link_libraries(test_cda_time_format PRIVATE winmm user32)
+  add_test(NAME cda_time_format COMMAND test_cda_time_format)
+  set_tests_properties(cda_time_format PROPERTIES TIMEOUT 30)
+endif()
+add_test(NAME cd_owner_route COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cd_owner_route.py" "$<TARGET_FILE:rtaweb>")
+set_tests_properties(cd_owner_route PROPERTIES TIMEOUT 45)
+if(WIN32)
+  add_test(NAME paired_mobile_handoff COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/test_mobile_handoff.py" "$<TARGET_FILE:rtaweb>")
+  set_tests_properties(paired_mobile_handoff PROPERTIES TIMEOUT 75)
+  add_test(NAME cd_natural_queue COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/test_cd_natural_queue.py" "$<TARGET_FILE:rtaweb>")
+  set_tests_properties(cd_natural_queue PROPERTIES TIMEOUT 70)
+  add_test(NAME cd_handoff_claim COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/test_cd_handoff_claim.py" "$<TARGET_FILE:rtaweb>")
+  set_tests_properties(cd_handoff_claim PROPERTIES TIMEOUT 55)
+  add_test(NAME mobile_library_media COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/test_mobile_library.py" "$<TARGET_FILE:rtaweb>")
+  set_tests_properties(mobile_library_media PROPERTIES TIMEOUT 60)
+  add_test(NAME mobile_library_audio COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/test_mobile_library_audio.py" "$<TARGET_FILE:rtaweb>")
+  set_tests_properties(mobile_library_audio PROPERTIES TIMEOUT 75)
+endif()
+
 
 add_executable(test_dsp_measure_stages tests/test_dsp_measure_stages.cpp)
 target_include_directories(test_dsp_measure_stages PRIVATE src tools)
@@ -1340,6 +1434,34 @@ add_test(NAME app_prewarm COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/t
 add_test(NAME app_launcher_quit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_launcher_quit.py" "${CMAKE_CXX_COMPILER}")
 add_test(NAME app_upnp_token COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_upnp_token.py" "${CMAKE_CXX_COMPILER}")
 add_test(NAME app_http_security COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_http_security.py" "${CMAKE_CXX_COMPILER}")
+add_test(NAME cloud_range_playback COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_range_playback.py" $<TARGET_FILE:rtaweb>)
+add_test(NAME cloud_library_views COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_library_views.py" $<TARGET_FILE:rtaweb>)
+add_test(NAME cloud_artwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_artwork.py" $<TARGET_FILE:rtaweb>)
+add_test(NAME cloud_online_artwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_online_artwork.py" $<TARGET_FILE:rtaweb>)
+add_test(NAME cloud_desktop_playback COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_desktop_playback.py" $<TARGET_FILE:rtaweb>)
+add_test(NAME cloud_library_large_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_library_large_scan.py" $<TARGET_FILE:rtaweb>)
+add_library(test_cloud_tree_bridge SHARED tests/test_cloud_tree_bridge.cpp)
+add_test(NAME cloud_tree_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_tree_scan.py"
+  $<TARGET_FILE:rtaweb> $<TARGET_FILE:test_cloud_tree_bridge>)
+add_test(NAME library_large_scan COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/test_library_large_scan.py" $<TARGET_FILE:rtaweb>)
+set_tests_properties(library_large_scan PROPERTIES RUN_SERIAL TRUE TIMEOUT 420)
+add_executable(test_cloud_auth tests/test_cloud_auth.cpp)
+target_link_libraries(test_cloud_auth PRIVATE rtadsp bcrypt crypt32 winhttp ws2_32 iphlpapi)
+add_test(NAME cloud_auth COMMAND test_cloud_auth)
+add_test(NAME cloud_library_ui COMMAND "${RLPLAYER_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_cloud_library_ui.js")
+add_test(NAME library_browse_position COMMAND "${RLPLAYER_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_library_browse_position.js")
+add_test(NAME queue_drawer_ui COMMAND "${RLPLAYER_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_queue_drawer_ui.js")
+add_test(NAME streaming_page_ui COMMAND "${RLPLAYER_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streaming_page.js")
+add_test(NAME library_page_transition COMMAND "${RLPLAYER_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_page_transition.js")
+add_test(NAME streaming_page_http COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streaming_page_http.py" $<TARGET_FILE:rtaweb>)
+add_executable(test_cloud_wav_samples tests/test_cloud_wav_samples.cpp)
+target_link_libraries(test_cloud_wav_samples PRIVATE rtadsp crypt32 bcrypt winhttp)
+add_executable(test_cloud_official_import tests/test_cloud_official_import.cpp)
+target_include_directories(test_cloud_official_import PRIVATE src tools third_party/webview2/include)
+target_link_libraries(test_cloud_official_import PRIVATE ole32 user32 winhttp advapi32 version)
+add_dependencies(test_cloud_official_import rta_launcher)
+add_test(NAME cloud_official_import COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/test_cloud_official_import.py"
+    $<TARGET_FILE:rtaweb> $<TARGET_FILE:test_cloud_official_import>)
 add_test(NAME app_design_cancel COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_design_cancel.py" "${CMAKE_CXX_COMPILER}")
 add_test(NAME app_playback_errors COMMAND "${RLPLAYER_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_playback_errors.js")
 add_test(NAME app_playback_error_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_playback_error_contract.py" "${CMAKE_CXX_COMPILER}")
@@ -1609,6 +1731,17 @@ set_tests_properties(update_check_retry PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
 add_test(NAME rlplayer_shared_quota COMMAND "${Python3_EXECUTABLE}" -m unittest discover
   -s "${CMAKE_SOURCE_DIR}/tests" -p test_shared_monthly_quota.py -v)
 set_tests_properties(rlplayer_shared_quota PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+
+add_executable(test_cloud_path_identity tests/test_cloud_path_identity.cpp)
+target_include_directories(test_cloud_path_identity PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME cloud_path_identity COMMAND test_cloud_path_identity)
+set_tests_properties(cloud_path_identity PROPERTIES TIMEOUT 60)
+
+add_executable(test_cloud_tag_cache tests/test_cloud_tag_cache.cpp)
+target_include_directories(test_cloud_tag_cache PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_cloud_tag_cache PRIVATE rtadsp winhttp bcrypt crypt32)
+add_test(NAME cloud_tag_cache COMMAND test_cloud_tag_cache)
+set_tests_properties(cloud_tag_cache PROPERTIES TIMEOUT 60)
 
 # Unified listening controls and session-preserving digital comparison.
 add_test(NAME workbench_switch COMMAND "${Python3_EXECUTABLE}"

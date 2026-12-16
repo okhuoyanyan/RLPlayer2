@@ -20,6 +20,8 @@
 #include <chrono>
 #include <functional>
 #include <algorithm>
+#include <charconv>
+#include <limits>
 #include <cstdio>
 #include <stdexcept>
 #ifdef _WIN32
@@ -470,8 +472,8 @@ inline UpnpMediaInfo parse_media_info_response(const std::string& xml) {
 inline UpnpProtocolInfo parse_protocol_info_response(const std::string& xml) {
     UpnpProtocolInfo info;
     if (parse_upnp_error(xml, info.error)) return info;
-    info.source = xml_extract_tag(xml, "Source");
-    info.sink = xml_extract_tag(xml, "Sink");
+    info.source = xml_unescape(xml_extract_tag(xml, "Source"));
+    info.sink = xml_unescape(xml_extract_tag(xml, "Sink"));
     info.ok = true;
     return info;
 }
@@ -765,7 +767,7 @@ struct UpnpSinkEntry {
     std::string mime;         // audio/wav、audio/L16（已小写）
     uint32_t    rate = 0;     // contentFormat 里显式写的 rate=，0 = 未声明
     int         channels = 0; // 显式 channels=，0 = 未声明
-    int         bits = 0;     // 由 L16/L24/L32 或 DLNA PN 推出，0 = 未声明
+    int         bits = 0;     // MIME 参数或 L16/L24/L32 隐含位深，0 = 未声明
     std::string pn;           // DLNA.ORG_PN=
     bool is_audio() const { return mime.rfind("audio/", 0) == 0; }
     bool is_wav() const { return mime == "audio/wav" || mime == "audio/x-wav" || mime == "audio/wave"; }
@@ -779,14 +781,19 @@ inline UpnpSinkEntry parse_sink_entry(const std::string& token) {
     UpnpSinkEntry e;
     const std::string t = token;
     const size_t c1 = t.find(':');
-    if (c1 == std::string::npos) { e.mime = upnp_lower_ascii(upnp_trim(t)); return e; }
-    e.protocol = upnp_lower_ascii(upnp_trim(t.substr(0, c1)));
-    const size_t c2 = t.find(':', c1 + 1);
-    if (c2 == std::string::npos) { e.mime = upnp_lower_ascii(upnp_trim(t.substr(c1 + 1))); return e; }
-    e.network = upnp_trim(t.substr(c1 + 1, c2 - c1 - 1));
-    const size_t c3 = t.find(':', c2 + 1);
-    const std::string content = (c3 == std::string::npos) ? t.substr(c2 + 1)
-                                                          : t.substr(c2 + 1, c3 - c2 - 1);
+    size_t contentStart = 0;
+    size_t c3 = std::string::npos;
+    if (c1 != std::string::npos) {
+        e.protocol = upnp_lower_ascii(upnp_trim(t.substr(0, c1)));
+        const size_t c2 = t.find(':', c1 + 1);
+        contentStart = c1 + 1;
+        if (c2 != std::string::npos) {
+            e.network = upnp_trim(t.substr(c1 + 1, c2 - c1 - 1));
+            contentStart = c2 + 1;
+            c3 = t.find(':', contentStart);
+        }
+    }
+    const std::string content = t.substr(contentStart, c3 == std::string::npos ? c3 : c3 - contentStart);
     const std::string extra = (c3 == std::string::npos) ? std::string() : t.substr(c3 + 1);
 
     size_t semi = content.find(';');
@@ -798,9 +805,17 @@ inline UpnpSinkEntry parse_sink_entry(const std::string& token) {
         const size_t eq = kv.find('=');
         if (eq != std::string::npos) {
             const std::string k = upnp_lower_ascii(upnp_trim(kv.substr(0, eq)));
-            const std::string v = upnp_trim(kv.substr(eq + 1));
-            if (k == "rate") e.rate = (uint32_t)std::strtoul(v.c_str(), nullptr, 10);
-            else if (k == "channels") e.channels = std::atoi(v.c_str());
+            std::string v = upnp_trim(kv.substr(eq + 1));
+            if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
+            uint32_t value = 0;
+            const auto parsed = std::from_chars(v.data(), v.data() + v.size(), value);
+            if (parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size() && value != 0) {
+                if (k == "rate") e.rate = value;
+                else if (value <= static_cast<uint32_t>((std::numeric_limits<int>::max)())) {
+                    if (k == "channels") e.channels = static_cast<int>(value);
+                    else if (k == "bits" || k == "bitspersample") e.bits = static_cast<int>(value);
+                }
+            }
         }
         semi = next;
     }
@@ -813,7 +828,6 @@ inline UpnpSinkEntry parse_sink_entry(const std::string& token) {
     if (pn != std::string::npos) {
         const size_t end = ex.find(';', pn);
         e.pn = upnp_trim(extra.substr(pn + 12, end == std::string::npos ? std::string::npos : end - pn - 12));
-        if (e.bits == 0 && e.pn == "wav") e.bits = 16;   // DLNA WAV 档 = 16-bit LPCM
     }
     return e;
 }
@@ -839,7 +853,7 @@ struct UpnpSinkCaps {
             if (e.mime == "*") { saw_any_wildcard = true; continue; }
             if (!(e.is_wav() || e.is_lpcm())) continue;
             saw_wav_family = true;
-            if (e.rate == 0 && e.channels == 0) { saw_unconstrained = true; continue; }
+            if (e.rate == 0 && e.channels == 0 && (!e.bits || e.bits == bits)) { saw_unconstrained = true; continue; }
             saw_explicit = true;
             const bool rate_ok = (e.rate == 0) || (rate == 0) || (e.rate == rate);
             const bool bits_ok = (e.bits == 0) || (bits == 0) || (e.bits == bits);
@@ -1110,16 +1124,16 @@ inline StreamResponseHeaders build_stream_response_headers(const HttpRange& rang
     return h;
 }
 
-inline bool validate_stream_token(const std::string& requestPath, const std::string& expectedToken) {
+inline bool validate_stream_token(const std::string& requestPath, const std::string& expectedToken,
+                                  const std::string& suffix = ".wav") {
     if (expectedToken.empty() || requestPath.empty()) return false;
     // 防目录遍历
     if (requestPath.find("..") != std::string::npos) return false;
     if (requestPath.find('\\') != std::string::npos) return false;
 
-    // 路径契约：/stream/<token>.wav
+    // 路径契约：/stream/<token> + 注册时指定的文件后缀
     const std::string prefix = "/stream/";
     if (requestPath.rfind(prefix, 0) != 0) return false;
-    const std::string suffix = ".wav";
     if (requestPath.size() <= prefix.size() + suffix.size()) return false;
     if (requestPath.rfind(suffix) != requestPath.size() - suffix.size()) return false;
 

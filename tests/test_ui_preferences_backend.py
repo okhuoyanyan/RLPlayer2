@@ -14,6 +14,8 @@ constants={n.targets[0].id:ast.literal_eval(n.value) for n in tree.body
            and n.targets[0].id in ('prefix','wrapper')}
 prefix=constants['prefix']
 source=(root/'tools/rtaweb.cpp').read_text('utf-8')
+gpu_start=source.index('static std::string conf_get(const std::string& key, const std::string& def = std::string()) {')
+gpu_helpers=source[gpu_start:source.index('// ---------------- ASIO 驱动列表',gpu_start)]
 start=source.index('    if (rq.path.rfind("/api/settings", 0) == 0) {')
 handler=source[start:source.index('    // ASIO 驱动列表',start)]
 store=(root/'src/meta/store.h').read_text('utf-8')
@@ -44,6 +46,7 @@ if(argc>2){auto j=settings({"/api/settings","GET",""});
 check(has(j,"quickstart","0"),"disabled quick start survives a new process");
 check(has(j,"cleanup_auto","1"),"automatic cleanup mode survives a new process");
 check(has(j,"backend","null")&&has(j,"volume","-60"),"audio settings unchanged across new process");
+check(has(j,"gpuvendor","off"),"unrelated preference saves preserve the saved GPU override across processes");
 const int originalChecks=checks;
 check(workbench::syncCalls==0,"new-process readback does not write the profile bank");
 check(has(j,"bits","32")&&has(j,"dacbits","20")&&has(j,"shaper","NS9"),"container, DAC precision and manual shaper survive a new process independently");
@@ -53,7 +56,7 @@ auto j=settings({"/api/settings","GET",""});
 const bool initialReadOnly=workbench::syncCalls==0;
 check(has(j,"quickstart","1"),"quick start defaults on without saved key");
 check(has(j,"cleanup_auto","1"),"cleanup noise estimate defaults automatic");
-std::ofstream(file)<<"backend=null\nvolume=-60\nprivate_setting=keep\n";
+std::ofstream(file)<<"backend=null\nvolume=-60\nprivate_setting=keep\ngpuvendor=off\n";
 auto post=[&](const std::string&b){rta::net::lastStatus=200;return settings({"/api/settings","POST",b});};
 check(post("quickstart=0&cleanup_auto=0&cleanup_noise_db=-99").find("\"ok\":true")!=std::string::npos,"persist independent quick start and manual cleanup preferences");
 const auto firstSyncCalls=workbench::syncCalls.load();const auto firstSyncBytes=workbench::lastSavedBytes;
@@ -100,7 +103,7 @@ printf("checks=%d failures=%d\n",checks,failures);return failures?1:0;}
 '''
 with tempfile.TemporaryDirectory(prefix='rlplayer-ui-preferences-') as t:
     t=Path(t);cpp=t/'test.cpp';exe=t/'test.exe';profile=t/'profile';profile.mkdir()
-    fixture=prefix+atomic+constants['wrapper'].replace('// PRODUCTION_PLAY_PARAMS',params).replace('// PRODUCTION_SETTINGS_HELPERS',helpers).replace('// PRODUCTION_WORKBENCH_FORM',form).replace('// PRODUCTION_WORKBENCH_ERROR',workbench_error)+handler+main
+    fixture=prefix+atomic+constants['wrapper'].replace('// PRODUCTION_PLAY_PARAMS',params).replace('// PRODUCTION_SETTINGS_HELPERS',helpers).replace('// PRODUCTION_GPU_SETTINGS_HELPERS',gpu_helpers).replace('// PRODUCTION_WORKBENCH_FORM',form).replace('// PRODUCTION_WORKBENCH_ERROR',workbench_error)+handler+main
     cpp.write_text(fixture,encoding='utf-8')
     subprocess.run([a.compiler,'-std=c++17','-O0','-I'+str(root/'src'),str(cpp),'-o',str(exe)],check=True)
     first=subprocess.run([str(exe),str(profile)],capture_output=True,text=True,encoding='utf-8',errors='replace')

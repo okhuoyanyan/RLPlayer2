@@ -24,17 +24,35 @@
 #include <cstdlib>
 #include <cstring>
 #include <cctype>
+#include <algorithm>
+#include <string_view>
 #include <vector>
 #include <memory>
+#include <optional>
+#include <cstdint>
 #include "net/http_authority.h"
+#include "net/mobile_rtanet_limits.h"
 
 namespace rta::net {
+
+struct HttpFileResponse {
+    uint64_t length = 0;
+    std::string contentRange;
+    std::function<bool(char*, size_t)> read;
+};
 
 struct HttpRequest {
     std::string method, path, body;
     std::string host;     // Host 头（DNS rebinding 校验用；空 = 客户端没发，按不通过处理）
-    std::string origin;
+    std::string origin, authorization, peer;
+    std::string contentType;
+    bool authorizationPresent = false;
     bool originPresent = false;
+    bool contentTypePresent = false;
+    bool contentTypeDuplicate = false;
+    std::optional<std::string> range;
+    bool ifRangePresent = false;
+    mutable std::optional<HttpFileResponse> fileResponse;
 };
 
 class WebUi {
@@ -42,8 +60,10 @@ public:
     // 返回体 + 内容类型；status 非 200 时输出真正的状态行（2026-10-25：以前**所有**响应都是
     // "HTTP/1.1 200 OK"，连"Method Not Allowed"都以 200 送出 —— 脚本/代理无法区分成功与拒绝）。
     using Handler = std::function<std::string(const HttpRequest&, std::string& contentType)>;
+    using RtaNetBodyAdmission = std::function<bool(const HttpRequest&)>;
     ~WebUi() { stop(); }
-    bool start(uint16_t port, Handler h, bool loopbackOnly = true);
+    bool start(uint16_t port, Handler h, bool loopbackOnly = true, const std::string& address = {},
+               RtaNetBodyAdmission admitRtaNetBody = {});
     uint16_t port() const { return port_; }
     void stop();
 
@@ -80,8 +100,10 @@ private:
     std::vector<Worker> workers_;
     std::atomic<int> active_{0};
     Handler handler_;
+    RtaNetBodyAdmission admitRtaNetBody_;
     // 监听范围与 Host 白名单（见 start()）
     bool  lan_ = false;
+    bool dedicated_ = false;
     std::string allowedHost_;    // 127.0.0.1,<port>,localhost,<port>,<本机计算机名>（--lan 时校验 Host）
 };
 
@@ -102,13 +124,20 @@ static constexpr size_t kMaxUploadBytes = (size_t)2 * 1024 * 1024 * 1024;
 inline std::string http_status_text(int code) {
     switch (code) {
         case 200: return "OK";
+        case 206: return "Partial Content";
         case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 404: return "Not Found";
         case 403: return "Forbidden";
         case 405: return "Method Not Allowed";
         case 409: return "Conflict";
         case 413: return "Payload Too Large";
+        case 415: return "Unsupported Media Type";
+        case 416: return "Range Not Satisfiable";
         case 431: return "Request Header Fields Too Large";
         case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
         default:  return "OK";
     }
 }
@@ -158,19 +187,25 @@ inline std::atomic<int>* webui_status_slot() {
 }
 inline void webui_set_status(int code) { webui_status_slot()->store(code); }
 
-inline bool WebUi::start(uint16_t port, Handler h, bool loopbackOnly) {
+inline bool WebUi::start(uint16_t port, Handler h, bool loopbackOnly, const std::string& address,
+                         RtaNetBodyAdmission admitRtaNetBody) {
     handler_ = std::move(h);
+    admitRtaNetBody_ = std::move(admitRtaNetBody);
     lan_ = !loopbackOnly;
+    dedicated_ = !address.empty();
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return false;
     listen_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listen_ == INVALID_SOCKET) return false;
     int yes = 1;
-    ::setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof(yes));
+    ::setsockopt(listen_, SOL_SOCKET, address.empty() ? SO_REUSEADDR : SO_EXCLUSIVEADDRUSE, (const char*)&yes, sizeof(yes));
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
     a.sin_addr.s_addr = loopbackOnly ? htonl(INADDR_LOOPBACK) : htonl(INADDR_ANY);
+    if (!address.empty() && ::inet_pton(AF_INET, address.c_str(), &a.sin_addr) != 1) {
+        ::closesocket(listen_); listen_ = INVALID_SOCKET; return false;
+    }
     if (::bind(listen_, (sockaddr*)&a, sizeof(a)) != 0) { ::closesocket(listen_); listen_ = INVALID_SOCKET; return false; }
     if (::listen(listen_, 8) != 0) { ::closesocket(listen_); listen_ = INVALID_SOCKET; return false; }
     sockaddr_in got{}; int gl = sizeof(got);
@@ -262,6 +297,8 @@ inline void WebUi::handle(SOCKET c) {
     int status = 200;
     std::string ctype = "application/json; charset=utf-8";
     std::string payload;
+    std::optional<HttpFileResponse> fileResponse;
+    bool headOnly = false;
 
     // 统一的"早退"出口：任何解析失败都必须回一个**带状态行的 JSON**，而不是静默关连接
     // （2026-10-25：旧实现所有错误路径都是 `return;` ⟹ 客户端看到的是空响应/连接被重置，
@@ -288,13 +325,14 @@ inline void WebUi::handle(SOCKET c) {
         return e;
     };
     size_t hdrEnd = std::string::npos;
+    const size_t headCap = dedicated_ ? 8192 : kMaxHeadBytes;
     while ((hdrEnd = findHead()) == std::string::npos) {
-        if (buf.size() > kMaxHeadBytes) { tooBig = true; break; }
+        if (buf.size() > headCap) { tooBig = true; break; }
         const int r = ::recv(c, tmp, sizeof(tmp), 0);
         if (r <= 0) break;
         buf.append(tmp, (size_t)r);
     }
-    if (tooBig) {
+    if (tooBig || (hdrEnd != std::string::npos && hdrEnd > headCap)) {
         fail(431, "请求头过大（>64KB）：URL 或头部超限");
     } else if (hdrEnd == std::string::npos) {
         fail(400, "请求头不完整（超时 500ms 或客户端提前关闭）");
@@ -304,6 +342,11 @@ inline void WebUi::handle(SOCKET c) {
         std::string body = buf.substr(hdrEnd + sep);
 
         HttpRequest req;
+        sockaddr_in peer{}; int peerSize = sizeof(peer);
+        if (::getpeername(c, (sockaddr*)&peer, &peerSize) == 0) {
+            char ip[INET_ADDRSTRLEN] = {};
+            if (::inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip))) req.peer = ip;
+        }
         bool authorityHeadersBad = false;
         {
             std::istringstream is(head); std::string line;
@@ -311,6 +354,7 @@ inline void WebUi::handle(SOCKET c) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             std::istringstream ls(trim(line));
             ls >> req.method >> req.path;
+            headOnly = dedicated_ && req.method == "HEAD";
         }
         // ---- Host 头（DNS rebinding 的最小防线）----
         {
@@ -325,15 +369,31 @@ inline void WebUi::handle(SOCKET c) {
                 if (name == "host") {
                     if (hostSeen) authorityHeadersBad = true;
                     hostSeen = true; req.host = trim(line.substr(colon + 1));
+                } else if (name == "authorization") {
+                    if (req.authorizationPresent) authorityHeadersBad = true;
+                    req.authorizationPresent = true; req.authorization = trim(line.substr(colon + 1));
                 } else if (name == "origin") {
                     if (req.originPresent) authorityHeadersBad = true;
                     req.originPresent = true; req.origin = trim(line.substr(colon + 1));
+                } else if (name == "content-type") {
+                    if (req.contentTypePresent) req.contentTypeDuplicate = true;
+                    req.contentTypePresent = true; req.contentType = trim(line.substr(colon + 1));
+                } else if (dedicated_ && name == "range") {
+                    if (req.range) authorityHeadersBad = true;
+                    req.range = trim(line.substr(colon + 1));
+                } else if (dedicated_ && name == "if-range") {
+                    req.ifRangePresent = true;
                 }
             }
         }
         // ---- Content-Length：**先判上限再分配** ----
         size_t want = 0;
-        bool clBad = false;
+        const bool pairedRtaNet = dedicated_ && !authorityHeadersBad && req.method == "POST"
+            && (req.path == mobile_rtanet_frames_route || req.path == mobile_rlnet_frames_route)
+            && admitRtaNetBody_ && admitRtaNetBody_(req);
+        const size_t bodyCap = dedicated_ ? (pairedRtaNet ? mobile_rtanet_batch_limit : mobile_body_limit)
+            : req.path.rfind("/api/upload", 0) == 0 ? kMaxUploadBytes : kMaxBodyBytes;
+        bool clBad = false, lengthSeen = false;
         {
             std::istringstream hs(head); std::string line; bool first = true;
             while (std::getline(hs, line)) {
@@ -348,13 +408,15 @@ inline void WebUi::handle(SOCKET c) {
                 // 带 body 调 API 都会中招。这里按 RFC 折叠成小写比较。
                 std::string hname = trim(line.substr(0, colon));
                 for (auto& hc : hname) hc = (char)std::tolower((unsigned char)hc);
+                if (dedicated_ && hname == "transfer-encoding") { clBad = true; break; }
                 if (hname != "content-length") continue;
+                if (dedicated_ && lengthSeen) { clBad = true; break; }
+                lengthSeen = true;
                 const std::string v = trim(line.substr(colon + 1));
                 if (v.empty() || v.find_first_not_of("0123456789") != std::string::npos) { clBad = true; break; }
                 want = (size_t)strtoull(v.c_str(), nullptr, 10);
                 // 上传端点单独放宽（见 kMaxUploadBytes 注释）
-                const size_t cap = (req.path.rfind("/api/upload", 0) == 0) ? kMaxUploadBytes : kMaxBodyBytes;
-                if (want > cap) { clBad = true; break; }
+                if (want > bodyCap) { clBad = true; break; }
             }
         }
         // The accepted socket's local IPv4 is the actual LAN address being
@@ -370,8 +432,9 @@ inline void WebUi::handle(SOCKET c) {
         }
         if (req.method.empty() || req.path.empty()) {
             fail(400, "请求行无法解析");
-        } else if (clBad && want > ((req.path.rfind("/api/upload", 0) == 0) ? kMaxUploadBytes : kMaxBodyBytes)) {
-            fail(413, (req.path.rfind("/api/upload", 0) == 0)
+        } else if (clBad && want > bodyCap) {
+            fail(413, dedicated_ ? (pairedRtaNet ? "音频批超过64KB" : "手机遥控请求体超过16KB")
+                       : (req.path.rfind("/api/upload", 0) == 0)
                         ? "请求体过大（上传上限 2GB）"
                         : "请求体过大（上限 16MB）");
         } else if (clBad) {
@@ -398,6 +461,7 @@ inline void WebUi::handle(SOCKET c) {
                 webui_status_slot()->store(200);      // 每次请求前复位（handler 可能提前 return）
                 payload = handler_ ? handler_(req, ctype) : std::string("{}");
                 status = webui_status_slot()->exchange(200);
+                if (dedicated_) fileResponse = std::move(req.fileResponse);
             }
         }
     }
@@ -405,26 +469,38 @@ inline void WebUi::handle(SOCKET c) {
     std::ostringstream resp;
     resp << "HTTP/1.1 " << status << " " << http_status_text(status) << "\r\n"
          << "Content-Type: " << ctype << "\r\n"
-         << "Content-Length: " << payload.size() << "\r\n"
-         << "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-         << payload;
+         << "Content-Length: " << (fileResponse ? fileResponse->length : payload.size()) << "\r\n";
+    if (fileResponse) {
+        resp << "Accept-Ranges: bytes\r\n";
+        if (!fileResponse->contentRange.empty())
+            resp << "Content-Range: " << fileResponse->contentRange << "\r\n";
+    }
+    resp << "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if (!fileResponse && !headOnly) resp << payload;
     // ★ 2026-10-25（大响应阻塞审查）：用 **MSG_PARTIAL** 分块写。
     //   实测（build-dbg-net 的 sendstall 探针）：旧代码一次 send(剩余全部) 时，对 320KB 的 /app.js
     //   服务端是"一口气全塞进内核"就返回 —— 请求 4KB 读到一个不读的客户端后的剩余 371565 字节
     //   全在服务端的内核缓冲里排着；到 ~1MB 量级才会真正阻塞 accept 线程（45 秒未设超时 ⟹ 全站卡死）。
     //   MSG_PARTIAL 让 send 在"这一轮能塞多少塞多少"后**立刻返回**：剩下的留在用户态缓冲里，
     //   下一轮再给别的连接机会（单线程也能公平轮转）。它与 CLOSE 后内核继续发完已入队的数据兼容。
-    const std::string s = resp.str();
-    size_t off = 0;
-    while (off < s.size()) {
-        const size_t left = s.size() - off;
-        const int want = (int)(left > (size_t)65536 ? (size_t)65536 : left);
-        int n = ::send(c, s.c_str() + off, want, MSG_PARTIAL);
-        if (n == SOCKET_ERROR && WSAGetLastError() == WSAEOPNOTSUPP) {
-            n = ::send(c, s.c_str() + off, want, 0);   // 个别 LSP/协议栈不支持 MSG_PARTIAL
+    auto sendBytes = [&](std::string_view data) {
+        while (!data.empty()) {
+            const int want = static_cast<int>(std::min<size_t>(data.size(), 65536));
+            int sent = ::send(c, data.data(), want, MSG_PARTIAL);
+            if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEOPNOTSUPP)
+                sent = ::send(c, data.data(), want, 0);
+            if (sent <= 0) return false;
+            data.remove_prefix(static_cast<size_t>(sent));
         }
-        if (n <= 0) break;
-        off += (size_t)n;
+        return true;
+    };
+    if (!sendBytes(resp.str()) || headOnly || !fileResponse || !fileResponse->read) return;
+    std::vector<char> chunk(256 * 1024);
+    uint64_t remaining = fileResponse->length;
+    while (remaining && !stop_.load()) {
+        const auto count = static_cast<size_t>(std::min<uint64_t>(chunk.size(), remaining));
+        if (!fileResponse->read(chunk.data(), count) || !sendBytes({chunk.data(), count})) return;
+        remaining -= count;
     }
 }
 
@@ -458,3 +534,4 @@ tick(); setInterval(tick, 1000);
 }
 
 } // namespace rta::net
+

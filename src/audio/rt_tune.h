@@ -47,10 +47,27 @@ inline RtTune apply_playback_tuning(int preferCore = -1) {
     // 2) 线程优先级兜底
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
-    // 3) CPU 亲和
-    const int core = (preferCore >= 0) ? preferCore : 2;
-    const DWORD_PTR mask = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << core);
-    if (mask) { t.oldAffinity = mask; t.core = core; }
+    // 3) CPU 亲和：只允许落在进程亲和集合内（3.5.9 性能与核心）
+    DWORD_PTR procMask = 0, sysMask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask)) procMask = ~(DWORD_PTR)0;
+    int core = -1;
+    if (preferCore >= 0 && preferCore < 64 && (procMask & ((DWORD_PTR)1 << preferCore))) core = preferCore;
+    if (core < 0 && (procMask & ((DWORD_PTR)1 << 2))) core = 2;
+    if (core < 0) {
+        for (int i = 0; i < 64; ++i)
+            if (procMask & ((DWORD_PTR)1 << i)) { core = i; break; }
+    }
+    if (core >= 0) {
+        DWORD_PTR mask = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << core);
+        if (!mask) {
+            for (int i = 0; i < 64 && !mask; ++i) {
+                if (i == core || !(procMask & ((DWORD_PTR)1 << i))) continue;
+                mask = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << i);
+                if (mask) core = i;
+            }
+        }
+        if (mask) { t.oldAffinity = mask; t.core = core; }
+    }
 
     // 4) 定时器精度
     timeBeginPeriod(1);

@@ -274,7 +274,7 @@ inline MediaInfo probe_media(const std::string& file) {
         L"-of json \"" + widen(file) + L"\"";
     if (run_hidden(cmd, &out) == 0 && !out.empty()) {
         mi = probe_parse_json(out, dsdHeaderOk, mi);
-        rta::meta::native::recover_wav_text(file, mi.title, mi.artist, mi.album, mi.genre, true);
+        rta::meta::native::recover_wav_text(file, mi.title, mi.artist, mi.album, mi.genre, true, true);
     }
     if (mi.bits <= 0) mi.bits = dsdHeaderOk ? 1 : 16;
     return mi;

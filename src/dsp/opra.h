@@ -12,6 +12,7 @@
 #include "dsp/eq_text.h"
 #include "net/json.h"
 #include "net/http_client.h"
+#include "platform/path.h"
 
 #include <string>
 #include <vector>
@@ -230,7 +231,7 @@ public:
     }
 
     bool load_from_file(const std::string& filePath) {
-        std::ifstream f(filePath, std::ios::binary);
+        std::ifstream f(rta::platform::from_utf8(filePath), std::ios::binary);
         if (!f) return false;
         std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         return load_from_json(text);
@@ -379,11 +380,11 @@ inline std::string opra_profile_relpath(const std::string& productId, const std:
 inline bool save_autoeq_profile(const std::string& fullPath, const std::string& text, std::string* err = nullptr) {
     namespace fs = std::filesystem;
     try {
-        fs::path p(fullPath);
+        const auto p = rta::platform::from_utf8(fullPath);
         if (p.has_parent_path()) {
             fs::create_directories(p.parent_path());
         }
-        std::ofstream f(fullPath, std::ios::trunc | std::ios::binary);
+        std::ofstream f(p, std::ios::trunc | std::ios::binary);
         if (!f) {
             if (err) *err = "无法创建文件: " + fullPath;
             return false;
@@ -398,7 +399,7 @@ inline bool save_autoeq_profile(const std::string& fullPath, const std::string& 
 
 // 读取已缓存的预设文本
 inline bool load_cached_profile(const std::string& fullPath, std::string& outText) {
-    std::ifstream f(fullPath, std::ios::binary);
+    std::ifstream f(rta::platform::from_utf8(fullPath), std::ios::binary);
     if (!f) return false;
     outText.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     return !outText.empty();
@@ -439,20 +440,20 @@ public:
         namespace fs = std::filesystem;
         std::error_code ec;
         std::string path = indexFilePath;
-        if (!path.empty() && !fs::exists(path, ec)) {
+        if (!path.empty() && !fs::exists(rta::platform::from_utf8(path), ec)) {
             path.clear();
         }
         if (path.empty()) {
             if (!baseDir_.empty()) {
-                fs::path p = fs::path(baseDir_) / "data" / "opra_index.json";
-                if (fs::exists(p, ec)) path = p.string();
+                const auto p = rta::platform::from_utf8(baseDir_) / "data" / "opra_index.json";
+                if (fs::exists(p, ec)) path = rta::platform::to_utf8(p);
             }
             if (path.empty()) {
                 if (fs::exists("data/opra_index.json", ec)) path = "data/opra_index.json";
                 else if (fs::exists("../data/opra_index.json", ec)) path = "../data/opra_index.json";
             }
         }
-        if (!path.empty() && fs::exists(path, ec)) {
+        if (!path.empty() && fs::exists(rta::platform::from_utf8(path), ec)) {
             indexPath_ = path;
             return index_.load_from_file(path);
         }
@@ -484,10 +485,11 @@ public:
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (!baseDir_.empty()) {
-                metaCachePath = (fs::path(baseDir_) / metaRel).string();
+                metaCachePath = rta::platform::join(baseDir_, metaRel);
             }
         }
 
+        const auto metaCacheFile = rta::platform::from_utf8(metaCachePath);
         // 1. 内存缓存检查
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -502,7 +504,7 @@ public:
         // 2. 本地元数据缓存文件检查（优先 exe/baseDir 目录，后备当前目录）
         std::string resolvedMetaPath;
         if (!forceRefresh) {
-            if (fs::exists(metaCachePath, ec)) {
+            if (fs::exists(metaCacheFile, ec)) {
                 resolvedMetaPath = metaCachePath;
             } else if (fs::exists(metaRel, ec)) {
                 resolvedMetaPath = metaRel;
@@ -524,7 +526,7 @@ public:
         if (!tokenBucket_.try_consume(1.0)) {
             err = "OPRA 请求频次达到上限（100次/60秒），已触发本地限频保护";
             // 若有本地元数据缓存，回退使用
-            std::string fb = fs::exists(metaCachePath, ec) ? metaCachePath : (fs::exists(metaRel, ec) ? metaRel : "");
+            std::string fb = fs::exists(metaCacheFile, ec) ? metaCachePath : (fs::exists(metaRel, ec) ? metaRel : "");
             if (!fb.empty()) {
                 std::string jsonStr;
                 if (load_cached_profile(fb, jsonStr) &&
@@ -542,7 +544,7 @@ public:
         if (!resp.ok || resp.status != 200) {
             std::string netErr = resp.error.empty() ? ("HTTP " + std::to_string(resp.status)) : resp.error;
             // 网络失败尝试离线回退
-            std::string fb = fs::exists(metaCachePath, ec) ? metaCachePath : (fs::exists(metaRel, ec) ? metaRel : "");
+            std::string fb = fs::exists(metaCacheFile, ec) ? metaCachePath : (fs::exists(metaRel, ec) ? metaRel : "");
             if (!fb.empty()) {
                 std::string jsonStr;
                 if (load_cached_profile(fb, jsonStr) &&
@@ -588,10 +590,10 @@ public:
         }
         namespace fs = std::filesystem;
         std::error_code ec;
-        std::string fullPath = effectiveBase.empty() ? outRelPath : (fs::path(effectiveBase) / outRelPath).string();
+        const std::string fullPath = rta::platform::join(effectiveBase, outRelPath);
 
         // 如果文件已存在，直接返回成功（已永久缓存）
-        if (fs::exists(fullPath, ec)) {
+        if (fs::exists(rta::platform::from_utf8(fullPath), ec)) {
             return true;
         }
         if (fs::exists(outRelPath, ec)) {

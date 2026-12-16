@@ -1,8 +1,33 @@
 {
   "schema": 1,
-  "reviewed_registration_count": 296,
+  "reviewed_registration_count": 324,
   "scope": "Windows only; private stage each entry. Hardware coverage never inferred from CPU/mock PASS.",
   "tests": [
+    {
+      "name": "mobile_firewall",
+      "category": "offline",
+      "sources": ["tests/test_mobile_firewall.cpp", "src/net/mobile_firewall.h"],
+      "reason": "Rule matching uses literal network profiles and Probe(fake_policy); no firewall rule is read or changed by the fixture.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": []
+    },
+    {
+      "name": "mobile_rtanet_pcm",
+      "category": "offline",
+      "sources": [
+        "tests/test_mobile_rtanet_channel_map.cpp",
+        "src/net/mobile_rtanet_pcm.h",
+        "src/net/mobile_rtanet_limits.h",
+        "src/net/rtanet.h"
+      ],
+      "reason": "Synthetic PCM vectors and packet byte strings; no socket is created and no audio endpoint is opened.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 15,
+      "boundary_evidence": []
+    },
     {
       "name": "update_selftest",
       "category": "offline",
@@ -1540,7 +1565,8 @@
       "category": "offline",
       "sources": [
         "tests/test_render_loop_dry.cpp",
-        "src/audio/render_loop.h"
+        "src/audio/render_loop.h",
+        "src/audio/render_log.h"
       ],
       "reason": "main -> generated parser/cache/container fixtures via audio/render_loop.h; fixture storage scoped to per-test TEMP/cwd/module directory; only explicit synthetic paths reach IO; no device implementation invoked.",
       "required_source_guards": [],
@@ -2983,6 +3009,7 @@
       "category": "offline",
       "sources": [
         "tests/test_health_robust.cpp",
+        "tools/project_test_temp.py",
         "src/analysis/track_health.h",
         "src/analysis/health_stream.h"
       ],
@@ -3976,6 +4003,7 @@
         "tools/rtaweb.cpp",
         "src/audio/wav.h",
         "src/dsp/dither.h",
+        "src/dsp/gpu_pref.h",
         "src/dsp/kaiser.h",
         "src/dsp/fp_strict.h",
         "src/dsp/design_control.h",
@@ -4000,6 +4028,7 @@
       "category": "offline",
       "sources": [
         "tools/test_release_gates.ps1",
+        "tools/project_test_temp.py",
         "tools/check_ctest.ps1",
         "tools/check_compat.ps1",
         "tools/test_package_paths.ps1",
@@ -4084,7 +4113,14 @@
       "category": "offline",
       "sources": [
         "tests/test_app_i18n_dynamic.js",
-        "src/net/ui_script.h"
+        "src/net/ui_script.h",
+        "src/net/ui_queue_drawer.h",
+        "data/i18n/en.json",
+        "data/i18n/ja.json",
+        "data/i18n/fr.json",
+        "data/i18n/ru.json",
+        "data/i18n/es.json",
+        "data/i18n/ar.json"
       ],
       "reason": "Node VM only: static i18n maps, synthetic DOM/api promise, no real device or backend.",
       "required_source_guards": [],
@@ -4161,7 +4197,10 @@
       "category": "offline",
       "sources": [
         "tests/test_app_upnp_token.py",
-        "src/net/upnp_control.h"
+        "src/net/upnp_control.h",
+        "src/net/upnp.h",
+        "src/net/cast_service.h",
+        "tools/rtacast.cpp"
       ],
       "reason": "Extract actual token generator into private C++ program; BCrypt RNG/clock and failure-injection checks, no sockets/backend/profile.",
       "required_source_guards": [],
@@ -4281,6 +4320,206 @@
           "text": "main synthetic DesignCancellationScope/PolyphaseResampler worker -> cancel/join -> FFT impulse"
         }
       ]
+    },
+    {
+      "name": "cloud_auth",
+      "category": "offline",
+      "sources": ["tests/test_cloud_auth.cpp", "src/platform/cloud_auth.h", "src/platform/cloud_connect.h", "src/platform/cloud_providers.h", "src/platform/cloudcore.h", "src/platform/cloud_registry.h", "src/platform/cloud_settings.h", "src/platform/cloud_sync.h", "src/net/http_client.h", "src/net/json.h"],
+      "reason": "OAuth responses use a thread-local in-process transport fixture for official provider URLs; randomized state and PKCE use local CNG only. No real credentials, audio device, external HTTP, or user profile.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": []
+    },
+    {
+      "name": "library_page_transition",
+      "category": "offline",
+      "sources": ["tests/test_page_transition.js", "src/net/ui_script.h", "src/net/ui_library_artwork.h", "src/net/ui_page.h"],
+      "reason": "A virtual animation clock verifies image-independent page reveal and interactive 48-card album and artist batches with large synthetic result sets.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 30,
+      "boundary_evidence": []
+    },
+    {
+      "name": "streaming_page_http",
+      "category": "loopback",
+      "sources": ["tests/test_streaming_page_http.py", "tests/test_cloud_range_playback.py", "src/net/source_mgr.h", "src/net/subsonic.h", "tools/rtaweb.cpp"],
+      "reason": "Private Null player and loopback Subsonic server verify GET and legacy empty POST readbacks, exact saved-account tests, and directory browsing without playback.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 45,
+      "boundary_evidence": []
+    },
+    {
+      "name": "streaming_page_ui",
+      "category": "offline",
+      "sources": ["tests/test_streaming_page.js", "src/net/ui_script.h", "src/net/ui_page.h"],
+      "reason": "Node checks the production app navigation in both modes, mocks streaming config and browse contracts, and rejects playback or unrelated APIs.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 30,
+      "boundary_evidence": []
+    },
+    {
+      "name": "queue_drawer_ui",
+      "category": "offline",
+      "sources": ["tests/test_queue_drawer_ui.js", "src/net/ui_queue_drawer.h", "src/net/ui_script.h"],
+      "reason": "Node VM on synthetic metadata checks one-use typed drops, CUE positions and bounded queue batches; no browser, network, player or device is opened.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_library_ui",
+      "category": "offline",
+      "sources": ["tests/test_cloud_library_ui.js", "src/net/ui_cloud_library.h", "src/net/ui_script.h", "src/net/ui_page.h"],
+      "reason": "Node fixture checks account-scoped draft and atomic save, stable progress polling, local and cloud folder history, and range selection across pages of a 30,000-track directory. No browser process, external network, native file dialogs, or audio endpoints.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": []
+    },
+    {
+      "name": "library_browse_position",
+      "category": "offline",
+      "sources": ["tests/test_library_browse_position.js", "src/net/ui_script.h"],
+      "reason": "Node fixture checks restoration of library navigation and list positions with a simulated page and API. It opens no browser, network connection, or audio endpoint.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_range_playback",
+      "category": "loopback",
+      "sources": [
+        "tests/test_cloud_range_playback.py",
+        "tests/test_cloud_wav_samples.cpp",
+        "src/audio/cloud_wav_stream.h",
+        "src/platform/cloudcore.h",
+        "src/platform/cloud_settings.h",
+        "src/platform/cloud_registry.h",
+        "src/platform/cloud_providers.h",
+        "src/platform/cloud_library.h",
+        "src/platform/cloud_native_picker.h",
+        "src/net/webui.h",
+        "src/net/ui_script.h",
+        "src/audio/wav.h",
+        "tools/rtaweb.cpp",
+        "cloudcore/rlcloud/api.go",
+        "cloudcore/rlcloud/storage.go",
+        "cloudcore/rlcloud/range.go"
+      ],
+      "reason": "Authenticated loopback DAV, Windows DPAPI legacy migration and persistent account switching, isolated Local mount and Null playback of generated digital silence. Every server and client binds or connects to 127.0.0.1.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll", "test_cloud_wav_samples.exe"],
+      "timeout_seconds": 120,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_library_views",
+      "category": "loopback",
+      "sources": [
+        "tests/test_cloud_library_views.py",
+        "tests/test_cloud_range_playback.py",
+        "src/net/library.h",
+        "src/platform/cloud_library.h",
+        "tools/rtaweb.cpp",
+        "cloudcore/rlcloud/api.go"
+      ],
+      "reason": "Private player with Null output and two authenticated loopback DAV mounts. Verifies selection, main library views, stable queue identities and restart persistence.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll"],
+      "timeout_seconds": 120,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_artwork",
+      "category": "loopback",
+      "sources": ["tests/test_cloud_artwork.py", "tests/test_cloud_library_views.py", "tests/test_cloud_range_playback.py",
+                  "src/platform/cloud_artwork.h", "src/net/library.h", "tools/rtaweb.cpp"],
+      "reason": "Read-only bounded artwork lookups through two authenticated loopback DAV mounts in a private profile. No playback.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll"],
+      "timeout_seconds": 120,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_online_artwork",
+      "category": "loopback",
+      "sources": ["tests/test_cloud_online_artwork.py", "tests/test_cloud_artwork.py", "tests/test_track_cover_resolution.py",
+                  "tests/test_cloud_library_views.py", "tests/test_cloud_range_playback.py",
+                  "tools/rtaweb.cpp", "src/meta/artwork.h", "src/meta/music_art_identity.h", "src/platform/cloud_artwork.h"],
+      "reason": "Real Windows HTTP against two controlled loopback providers and a pinned old cloud index. No audio playback or remote services.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll"],
+      "timeout_seconds": 110,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_desktop_playback",
+      "category": "loopback",
+      "sources": ["tests/test_cloud_desktop_playback.py", "tests/test_mobile_library_audio.py",
+                  "tests/test_cloud_artwork.py", "tests/test_cloud_library_views.py", "tests/test_cloud_range_playback.py",
+                  "tools/rtaweb.cpp", "src/net/mobile_remote.h", "src/net/ui_script.h", "src/platform/cloudcore.h",
+                  "cloudcore/rlcloud/api.go", "cloudcore/rlcloud/range.go", "cloudcore/rlcloud/playback_prepare.go"],
+      "reason": "Paired HTTP commands with a deliberately stalled DAV and generated local silence. Only the Null sink is used.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll"],
+      "timeout_seconds": 120,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_library_large_scan",
+      "category": "loopback",
+      "sources": ["tests/test_cloud_library_large_scan.py", "tests/test_cloud_library_views.py", "tests/test_cloud_range_playback.py",
+                  "src/platform/cloud_library.h", "src/platform/cloudcore.h", "tools/rtaweb.cpp",
+                  "cloudcore/rlcloud/api.go", "cloudcore/rlcloud/openlist_read.go", "cloudcore/drivers/baidu_netdisk/util.go"],
+      "reason": "Production backend and DLL in a private Null profile. No playback. Paginated local OpenList fixture, with a slow page, gateway failure, cancellation, selection batch, and restart.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll"],
+      "timeout_seconds": 150,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_tree_scan",
+      "category": "loopback",
+      "sources": ["tests/test_cloud_tree_scan.py", "tests/test_cloud_tree_bridge.cpp", "tests/test_cloud_library_views.py",
+                  "tests/test_cloud_range_playback.py", "src/platform/cloud_library.h", "src/platform/cloudcore.h", "tools/rtaweb.cpp"],
+      "reason": "Production Windows HTTP and library index with a private, isolated DLL double and Null settings. No audio or vendor requests. Tests page preview while upstream is blocked and rollback to a correct ordinary directory result.",
+      "required_source_guards": [],
+      "helpers": ["test_cloud_tree_bridge.dll"],
+      "timeout_seconds": 50,
+      "boundary_evidence": []
+    },
+    {
+      "name": "library_large_scan",
+      "category": "loopback",
+      "sources": ["tests/test_library_large_scan.py", "tests/test_cloud_range_playback.py", "src/net/library.h", "src/net/scan_pool.h", "tools/rtaweb.cpp"],
+      "reason": "Generated silent WAV fixture with 30,800 independent paths. Private backend in Null mode, no playback, only loopback HTTP. Checks queued roots, offline results, in-flight response time and restart persistence.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 420,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_official_import",
+      "category": "loopback",
+      "sources": [
+        "tests/test_cloud_official_import.py",
+        "tests/test_cloud_official_import.cpp",
+        "tests/test_cloud_range_playback.py",
+        "src/platform/cloud_import.h",
+        "src/platform/cloud_official_window.h",
+        "tools/wv2_host.h"
+      ],
+      "reason": "Isolated native WebView2 with loopback-only download pages and a private Null player queue. Uses the WebView2 download events, validates byte counts and audio signatures, verifies that only the completed audio enters the real queue, and never starts playback.",
+      "required_source_guards": [],
+      "helpers": ["WebView2Loader.dll", "test_cloud_official_import.exe"],
+      "timeout_seconds": 180,
+      "boundary_evidence": []
     },
     {
       "name": "app_http_security",
@@ -4758,6 +4997,8 @@
         "tools/rtaweb.cpp",
         "src/net/json.h",
         "src/dsp/dither.h",
+        "src/dsp/gpu_backend.h",
+        "src/dsp/gpu_pref.h",
         "src/dsp/recording_cleanup.h",
         "src/dsp/fft.h",
         "src/dsp/kaiser.h",
@@ -5411,6 +5652,7 @@
       "category": "offline",
       "sources": [
         "tests/test_profile_artwork_migration.py",
+        "tools/project_test_temp.py",
         "tests/test_profile_artwork_migration.cpp",
         "src/net/profile_artwork_migration.h",
         "src/platform/artwork_file_io.h",
@@ -5428,6 +5670,7 @@
       "category": "loopback",
       "sources": [
         "tests/test_cover_local_resolution.py",
+        "tools/project_test_temp.py",
         "tests/test_track_cover_resolution.py",
         "tools/rtaweb.cpp",
         "src/net/library.h",
@@ -5474,6 +5717,7 @@
       "category": "loopback",
       "sources": [
         "tests/test_cover_source_controller.py",
+        "tools/project_test_temp.py",
         "tools/rtaweb.cpp",
         "src/meta/artwork.h",
         "src/meta/provider.h"
@@ -5495,6 +5739,7 @@
         "src/meta/store.h",
         "src/audio/wav.h",
         "src/dsp/dither.h",
+        "src/dsp/gpu_pref.h",
         "src/dsp/kaiser.h",
         "src/dsp/fp_strict.h",
         "src/dsp/design_control.h",
@@ -5806,6 +6051,27 @@
       "boundary_evidence": []
     },
     {
+      "name": "gpu_startup_safety",
+      "category": "loopback",
+      "sources": [
+        "tests/test_gpu_startup.py",
+        "tests/test_gpu_startup_fixture.cpp",
+        "src/dsp/gpu_backend.h",
+        "src/dsp/gpu_bridge.h",
+        "src/dsp/gpu_pref.h",
+        "src/dsp/resampler.h",
+        "tools/rtaweb.cpp"
+      ],
+      "reason": "Real private Null-only rtaweb with harmless fake backends. Startup and HTTP reads never load a backend; real resampling probes at most once and uses CPU when unavailable, disabled, or after a private continuable application exception.",
+      "required_source_guards": [
+        "RTA_NO_DEVICE",
+        "_rlplayer_guard"
+      ],
+      "helpers": [],
+      "timeout_seconds": 150,
+      "boundary_evidence": []
+    },
+    {
       "name": "workbench_profiles336",
       "category": "loopback",
       "sources": [
@@ -5896,6 +6162,108 @@
       ]
     },
     {
+      "name": "paired_mobile_handoff",
+      "category": "loopback",
+      "sources": [
+        "tools/test_mobile_handoff.py",
+        "tools/test_mobile_remote.py",
+        "tools/rtaweb.cpp",
+        "src/net/mobile_remote.h"
+      ],
+      "reason": "Fresh isolated production rtaweb on dynamic loopback ports with Null-only playback, synthetic WAV and CUE, and ephemeral pairing. Confirms seek handoff, pause, idempotency and stale-ticket rejection.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 75,
+      "boundary_evidence": [
+        {"line": 1, "text": "Isolated silent loopback player, generated PCM and no physical endpoint."}
+      ]
+    },
+    {
+      "name": "cd_natural_queue",
+      "category": "loopback",
+      "sources": [
+        "tools/test_cd_natural_queue.py",
+        "tools/test_cd_selected_queue.py",
+        "tools/test_mobile_remote.py",
+        "tools/rtaweb.cpp",
+        "src/net/cd_queue_transition.h",
+        "src/audio/cda_mci.h",
+        "src/audio/cda_pcm.h",
+        "src/audio/cda_offline_fixture.h"
+      ],
+      "reason": "Private rtaweb and loopback only, actual Null PCM WAV with double-guarded WinMM and PCM CD fixtures. Covers mixed-queue continuation, adjacent audio tracks, paused and stale seeks, repeat, manual skip, and cancellation.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 70,
+      "boundary_evidence": [
+        {"line": 1, "text": "No physical audio output or optical access."}
+      ]
+    },
+    {
+      "name": "cd_handoff_claim",
+      "category": "loopback",
+      "sources": ["tools/test_cd_handoff_claim.py", "tools/test_mobile_remote.py", "tools/rtaweb.cpp", "src/net/mobile_remote.h", "src/audio/cda_mci.h", "src/audio/cda_offline_fixture.h"],
+      "reason": "Private Null transport and explicit double-guarded MCI fixture. Tests parallel ownership following a late PLAY acknowledgement against actual paired and desktop control endpoints.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 55,
+      "boundary_evidence": [{"line": 1, "text": "No external connections, real audio device or optical drive."}]
+    },
+    {
+      "name": "mobile_library_media",
+      "category": "loopback",
+      "sources": ["tools/test_mobile_library.py", "tools/test_mobile_remote.py", "tools/rtaweb.cpp", "src/net/mobile_remote.h", "src/net/mobile_library.h", "src/net/mobile_image.h"],
+      "reason": "Authenticated actual paired router and saved queue library with temporary silent WAV and cached metadata, revisions, CUE identities and denied file paths.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": [{"line": 1, "text": "Loopback, temp isolated executable and metadata only; Null playback."}]
+    },
+    {
+      "name": "mobile_library_audio",
+      "category": "loopback",
+      "sources": ["tests/test_mobile_library_audio.py", "tests/test_cloud_library_views.py", "tests/test_cloud_range_playback.py",
+        "src/net/mobile_source.h", "src/net/mobile_remote.h", "src/net/mobile_library.h", "src/net/library.h", "src/net/webui.h",
+        "src/net/mobile_trust.h", "src/platform/cloudcore.h", "cloudcore/rlcloud/api.go",
+        "cloudcore/rlcloud/range.go", "cloudcore/rlcloud/playback_prepare.go"],
+      "reason": "Actual paired library audio router, synthetic local/cloud sources, byte ranges and PC Null playback.",
+      "required_source_guards": [],
+      "helpers": ["rlcloud.dll"],
+      "timeout_seconds": 75,
+      "boundary_evidence": [{"line": 1, "text": "Private loopback with a mock WebDAV upstream and Null playback."}]
+    },
+    {
+      "name": "cd_owner_route",
+      "category": "loopback",
+      "sources": [
+        "tests/test_cd_owner_route.py",
+        "tools/rtaweb.cpp",
+        "src/audio/cda_mci.h",
+        "src/audio/cda_pcm.h",
+        "src/audio/cda_offline_fixture.h"
+      ],
+      "reason": "Real rtaweb in a private temporary directory with RTA_NO_DEVICE=1. Injected WinMM replies and synthetic sectors feed an in-memory render clock. Neither physical optical drives nor sound endpoints are opened.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 45,
+      "boundary_evidence": [
+        {
+          "line": 1,
+          "text": "Actual HTTP routing and Null playback, no CD or physical audio output."
+        }
+      ]
+    },
+    {
+      "name": "cda_time_format",
+      "category": "offline",
+      "sources": ["tests/test_cda_time_format.cpp", "src/audio/cda_mci.h", "src/audio/cda_pcm.h", "src/audio/asio_out.h"],
+      "reason": "Uses injected WinMM replies and an in-memory IASIO fixture. Checks disc positions, checked ASIO stop and disposal, stale ASIO callbacks, and the PCM emitted by the new registration. No ASIO driver is loaded.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 30,
+      "boundary_evidence": [{"line": 1, "text": "All WinMM commands are intercepted by the injected fixture. No disk or device access."}]
+    },
+    {
       "name": "cda_path",
       "category": "offline",
       "sources": [
@@ -5932,7 +6300,8 @@
       "category": "offline",
       "sources": [
         "tests/test_ui_request_scheduling.js",
-        "src/net/ui_script.h"
+        "src/net/ui_script.h",
+        "src/net/ui_library_artwork.h"
       ],
       "reason": "Node VM with mocked fetch/timers and DOM verifies no retry of mutations, stale-search rejection, view ownership and one in-flight status poll. No sockets or audio.",
       "required_source_guards": [],
@@ -6126,6 +6495,34 @@
       "required_source_guards": [],
       "helpers": [],
       "timeout_seconds": 120,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_path_identity",
+      "category": "offline",
+      "sources": [
+        "tests/test_cloud_path_identity.cpp",
+        "src/meta/cloud_path_identity.h"
+      ],
+      "reason": "Pure path/folder/filename cloud identity parser with in-memory test strings only; no filesystem, network, or audio endpoint access.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
+      "boundary_evidence": []
+    },
+    {
+      "name": "cloud_tag_cache",
+      "category": "offline",
+      "sources": [
+        "tests/test_cloud_tag_cache.cpp",
+        "src/meta/cloud_tag_probe.h",
+        "src/platform/cloud_tag_cache.h",
+        "src/platform/cloud_tag_worker.h"
+      ],
+      "reason": "Offline binary header Range-reader mock + local persistent tag cache + Layer 2 gates + Library album re-classification.",
+      "required_source_guards": [],
+      "helpers": [],
+      "timeout_seconds": 60,
       "boundary_evidence": []
     }
   ]

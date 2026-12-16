@@ -10,14 +10,16 @@ import re
 import shutil
 import subprocess
 import sys
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+from project_test_temp import require_safe_output
+from staged_ffmpeg import FFmpegStaging
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 增量门禁缓存的版本号：判据/键的构成变了就 +1，旧缓存自动作废。
-GATE_CACHE_SCHEMA = 2  # v1 hashed subtree-relative paths against the source root.
+GATE_CACHE_SCHEMA = 3  # v2 used the drive root for short gate fixtures.
 
 
 def _sha_file(path: Path) -> str:
@@ -75,6 +77,15 @@ def main():
     p.add_argument("--cache", type=Path)
     p.add_argument("--no-cache", action="store_true")
     a = p.parse_args()
+    try:
+        a.build = require_safe_output(a.build, "--build")
+        a.run_root = require_safe_output(a.run_root, "--run-root")
+        if a.cache is not None:
+            require_safe_output(a.cache.parent, "--cache parent")
+            a.cache = a.cache.resolve()
+            require_safe_output(a.cache.parent, "--cache target parent")
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
     # CTest changes directory before evaluating each test's WORKING_DIRECTORY.
     # Anchor CLI paths here so a relative private run root does not become nested
     # beneath itself, and compiler/source arguments keep their original meaning.
@@ -135,16 +146,27 @@ def main():
         raise ValueError("No reviewed executable tests selected")
     # Fresh directory only, never cleanup or overwrite an earlier run.
     a.run_root.mkdir(parents=True, exist_ok=False)
+    with (a.run_root / "ffmpeg-staging.jsonl").open("x", encoding="utf-8") as tool_audit:
+        ffmpeg = FFmpegStaging(a.run_root, tool_audit)
+        try:
+            result = run_selected(a, entries, found, by_name, selected, rejected, audit_dependencies, ffmpeg)
+            ffmpeg.keep = a.prepare_only and result == 0
+            return result
+        finally:
+            ffmpeg.cleanup()
+
+
+def run_selected(a, entries, found, by_name, selected, rejected, audit_dependencies, ffmpeg):
     shared_tools = a.run_root / "_tools"
     shared_tools.mkdir()
     if a.ffmpeg_dir:
         for tool in ("ffmpeg.exe", "ffprobe.exe"):
-            shutil.copy2((a.ffmpeg_dir / tool).resolve(), shared_tools / tool)
+            ffmpeg.copy(a.ffmpeg_dir / tool, shared_tools / tool)
     if a.lite_dir:
         lite = shared_tools / "ffmpeg-lite"
         lite.mkdir()
         for tool in ("ffmpeg.exe", "ffprobe.exe"):
-            shutil.copy2((a.lite_dir / tool).resolve(), lite / tool)
+            ffmpeg.copy(a.lite_dir / tool, lite / tool)
     lines = []
     blocks = []
     staged = []
@@ -186,17 +208,17 @@ def main():
         if name == "wav_japanese_metadata":
             if not a.lite_dir:
                 raise ValueError("Japanese WAV regression requires the packaged ffprobe")
-            os.link(shared_tools / "ffmpeg-lite" / "ffprobe.exe", private / "ffprobe.exe")
+            ffmpeg.link(shared_tools / "ffmpeg-lite" / "ffprobe.exe", private / "ffprobe.exe")
             copies["ffprobe.exe"] = str((a.lite_dir / "ffprobe.exe").resolve())
         elif a.ffmpeg_dir:
             for tool in ("ffmpeg.exe", "ffprobe.exe"):
-                os.link(shared_tools / tool, private / tool)
+                ffmpeg.link(shared_tools / tool, private / tool)
                 copies[tool] = str((a.ffmpeg_dir / tool).resolve())
         if a.lite_dir and name in ("ffmpeg_matrix", "app_writeback_cover_real", "track_cover_resolution", "cover_local_resolution", "cover_source_controller", "iso_end_to_end", "iso_upnp"):
             lite = private / "ffmpeg-lite"
             lite.mkdir()
             for tool in ("ffmpeg.exe", "ffprobe.exe"):
-                os.link(shared_tools / "ffmpeg-lite" / tool, lite / tool)
+                ffmpeg.link(shared_tools / "ffmpeg-lite" / tool, lite / tool)
                 copies["ffmpeg-lite/" + tool] = str((a.lite_dir / tool).resolve())
         if rule["category"] == "mock-gpu":
             # Exact original fixture directory; never copy a production backend.
@@ -256,9 +278,8 @@ def main():
         if name in ("health_robust", "release_gate_regression"):
             # Keep health's deliberate 200-character basename and the nested
             # redistribution fixtures below Windows PowerShell/.NET MAX_PATH.
-            temp = Path(a.run_root.resolve().anchor) / ("RLGatesTmp-" + uuid.uuid4().hex[:8])
-            temp.mkdir(exist_ok=False)
-            env["TEMP"] = env["TMP"] = str(temp)
+            # Allocate at execution time, so prepare-only also stays clean.
+            cmd = [sys.executable, str(Path(__file__).with_name("project_test_temp.py").resolve()), *cmd]
         if name == "opra_eq":
             data = private / "data"
             data.mkdir()
@@ -308,10 +329,7 @@ def main():
             key, _, val = value.partition("=")
             if key not in env:
                 env[key] = val
-        # 2026-11-14（3.3.11）：把每个测试的 TEMP/TMP 钉在它自己的私有目录里。
-        # 之前若干测试用 %TEMP% 建临时目录，而本机 D: 根被当成了临时区，于是
-        # D:\ 根上堆出 300+ 个 rlpam-/rlpcl-/rlpcs-/RLGatesTmp-/pm- 目录。
-        # 用户要求「D 盘除 D:\RTA-hqplayer 外不允许有本项目的文件夹」，这里从源头掐断。
+        # Each test starts with its own private TEMP/TMP environment.
         env["TEMP"] = str(temp)
         env["TMP"] = str(temp)
         props["WORKING_DIRECTORY"] = str(private)
@@ -440,10 +458,7 @@ def main():
         print(f"GATE parallel={parallel}; serial set = {len(sensitive_names)} load/UI-sensitive tests", flush=True)
     # The nested strict CTest gate records actual skips and failures.
     with (a.run_root / "ctest.log").open("w", encoding="utf-8") as log:
-        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        for line in proc.stdout:
-            log.write(line); log.flush(); print(line, end="", flush=True)
-        rc = proc.wait()
+        rc = ffmpeg.run_gate(command, log)
     # 只有整轮全绿才记缓存：红了就什么都不写，下次这些测试照样重跑（绝不把失败"记住"）。
     if rc == 0 and not a.no_cache:
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")

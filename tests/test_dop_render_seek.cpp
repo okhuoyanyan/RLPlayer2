@@ -125,6 +125,67 @@ static bool run_case(int channels,size_t first,bool doSeek,bool retry,bool dop,s
     return ok;
 }
 
+struct PauseSeekSink : OutSink {
+    Fixture& f;
+    bool dop;
+    unsigned silenceWrites = 0, resumedWrites = 0, markerErrors = 0;
+    size_t acceptedFrames = 0;
+    bool positioned = false, newest = false, frozen = false, fresh = false;
+    std::string error;
+
+    PauseSeekSink(Fixture& fixture, bool doP) : f(fixture), dop(doP) {}
+    bool open(const SinkOpenOpts&,uint32_t,int,int) override { return true; }
+    bool start() override { return true; }
+    size_t buffer_frames() const override { return 3; }
+    const std::string& last_error() const override { return error; }
+    bool keep_clock_on_pause() const override { return true; }
+    size_t write_one_period(const int32_t* p,size_t n) override {
+        n=std::min(n,size_t(3));
+        for (size_t i=0;i<n;++i) {
+            const unsigned word=static_cast<unsigned>(p[i]);
+            if (dop && ((word>>16)&255u)!=((acceptedFrames+i)&1?0xfau:0x05u))
+                ++markerErrors;
+        }
+        acceptedFrames+=n;
+        if (f.paused.load()) {
+            for (size_t i=0;i<n;++i) {
+                if (dop ? (static_cast<unsigned>(p[i])&65535u)!=0x6969u : p[i]!=0)
+                    return 0;
+            }
+            const size_t pos=f.played.load();
+            switch (++silenceWrites) {
+            case 1: f.seek=.25; break;
+            case 2:
+                positioned=pos==100;
+                f.seek=.7;
+                f.seek=.5;
+                break;
+            case 3: newest=pos==200; break;
+            case 4: frozen=pos==200; f.pause=false; break;
+            }
+        } else if (++resumedWrites==1) {
+            fresh=f.played.load()==200 && (static_cast<unsigned>(p[0])&65535u)==0x9140u;
+        }
+        return n;
+    }
+};
+
+static bool run_paused_seek(bool dop) {
+    Fixture f(1);
+    f.pause=true;
+    f.rq.q.emplace_back(f.block(9,0x8040),1);
+    auto h=f.host(dop,9);
+    PauseSeekSink sink(f,dop);
+    render_loop(sink,h);
+    const bool ok=sink.positioned && sink.newest && sink.frozen && sink.fresh &&
+        sink.silenceWrites==4 && sink.resumedWrites==3 && sink.markerErrors==0 &&
+        f.serviced && h.normalEnd && !h.renderFail;
+    std::printf("%s paused seek dop=%d positioned=%d newest=%d frozen=%d fresh=%d silence=%u resumed=%u markerErrors=%u\n",
+        ok?"PASS":"FAIL",dop,sink.positioned,sink.newest,sink.frozen,sink.fresh,
+        sink.silenceWrites,sink.resumedWrites,sink.markerErrors);
+    return ok;
+}
+
 int main() {
     unsigned fails=0,cases=0;
     for(int ch:{1,2,6}) for(size_t first:{1u,2u}) for(bool retry:{false,true}) {
@@ -133,6 +194,9 @@ int main() {
     for(int ch:{1,2,6}) {
         ++cases; fails+=!run_case(ch,1,false,true,true,0);
         ++cases; fails+=!run_case(ch,1,false,true,false,0);
+    }
+    for (bool dop:{false,true}) {
+        ++cases; fails+=!run_paused_seek(dop);
     }
     std::printf("%u cases, %u failures; real render_loop, no audio device\n",cases,fails);
     return fails?1:0;

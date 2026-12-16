@@ -9,9 +9,13 @@ let unhandled=0;process.on('unhandledRejection',()=>++unhandled);
 function check(ok,label){++checks;if(!ok)++failures;console.log((ok?'PASS ':'FAIL ')+label);}
 async function run(lang,failed,debounced=false,manual=false){
  const notices=[],map=JSON.parse(fs.readFileSync(path.join(root,'data/i18n/'+lang+'.json'),'utf8'));
+ const gpuMessage={dataset:{}};let gpuReads=0;
  const c={SET_KEYS:[],S:{vol:-60,rawVolumeLocked:false},PLAYBACK_SETTINGS:{ready:true},VOLUME_WRITE:{sequence:0,current:null,confirmed:-60,statusBarrier:0},settingsSaveQueue:Promise.resolve(),URLSearchParams,ANL:{auto:0,master:0},META:{},META_PROVIDERS:[],META_SRC:{},
-  D:id=>id==='sLoud'?{checked:false}:null,collectSettings:()=>{},aiSummaryOn:()=>false,window:{},clearTimeout:()=>{},setTimeout:f=>{c.timer=f;},
-  api:()=>failed==='network'?Promise.reject(Error('offline')):Promise.resolve(failed?{ok:false,error:'写入失败'}:{ok:true}),toast:s=>notices.push(s),
+  D:id=>id==='sLoud'?{checked:false}:id==='sp_gpumsg'?gpuMessage:null,gpuSettingsStatusRequest:0,collectSettings:()=>{},aiSummaryOn:()=>false,window:{},clearTimeout:()=>{},setTimeout:f=>{c.timer=f;},
+  api:url=>{
+   if(url==='/api/gpu'){++gpuReads;return Promise.resolve({ok:true,vendor:'off',probeState:'disabled',cudaProbeState:'disabled'});}
+   return failed==='network'?Promise.reject(Error('offline')):Promise.resolve(failed?{ok:false,error:'写入失败'}:{ok:true});
+  },toast:s=>notices.push(s),
   t:s=>map[s]||s,tf:(s,args)=>(map[s]||s).replace(/\{(\d+)\}/g,(_,i)=>args[i])};
  vm.createContext(c);
  vm.runInContext(stateSource,c);
@@ -19,8 +23,10 @@ async function run(lang,failed,debounced=false,manual=false){
  // SDM and cleanup gates. Only HTTP and the surrounding DOM are fixtures.
  const defaults=source.indexOf('var ADV = {');if(defaults<0)throw Error('Production ADV defaults missing');
  vm.runInContext(source.slice(defaults,source.indexOf('\n};',defaults)+3),c);
- for(const name of ['ensurePlaybackSettings','isRawVolumeLocked','confirmedVolumeForSave','processingSettingsValid','validateProcessingSettings','processingSettingsParam','sdmCornerSettingsValid','validateSdmCornerSettings','persistSettings','saveSettings','applySettings'])vm.runInContext(fn(name),c);
+ for(const name of ['ensurePlaybackSettings','isRawVolumeLocked','confirmedVolumeForSave','processingSettingsValid','validateProcessingSettings','processingSettingsParam','sdmCornerSettingsValid','validateSdmCornerSettings','persistSettings','saveSettings','gpuSettingsStatusKey','loadGpuSettingsStatus','applySettings'])vm.runInContext(fn(name),c);
  if(manual)c.applySettings();else c.saveSettings(!debounced);if(debounced)c.timer();await new Promise(r=>setImmediate(r));
+ if(manual)check(failed?gpuReads===0:gpuReads===1&&gpuMessage.dataset.gpuStatus==='off|disabled|disabled|false',
+                 lang+' manual save refreshes the cached GPU status only when the backend confirms success');
  return notices;
 }
 // A deterministic transport seam executes the production API wrapper, settings
@@ -51,9 +57,14 @@ async function parameterContracts(){
   }
   c.apiRaw=(url,body)=>{const u=url.split('?')[0],p=Object.fromEntries(new URLSearchParams(body));writes.push({u,p});if(holdNext){holdNext=false;return new Promise(resolve=>{held=()=>{held=null;resolve(commit(u,p));};});}return Promise.resolve(commit(u,p));};
   vm.createContext(c);vm.runInContext(stateSource,c);
+  // The production API wrapper also reads the pending UPnP setting lease.
+  const upnpState=source.indexOf('var upnpDsdModeSave = null;');
+  const apiStart=source.indexOf('function api(',upnpState);
+  if(upnpState<0||apiStart<=upnpState)throw Error('Production UPnP setting state missing');
+  vm.runInContext(source.slice(upnpState,apiStart),c);
   const defaults=source.indexOf('var ADV = {');vm.runInContext(source.slice(defaults,source.indexOf('\n};',defaults)+3),c);
   Object.assign(c.ADV,{backend:'null',device:'null',cleanupAuto:0,cleanupNoiseDb:-95});
-  for(const n of ['api','apiAct','ensurePlaybackSettings','isRawVolumeLocked','confirmedVolumeForSave','processingSettingsValid','validateProcessingSettings','processingSettingsParam','sdmCornerSettingsValid','validateSdmCornerSettings','persistSettings','saveSettings','applySettings','syncUpnpDev'])vm.runInContext(fn(n),c);
+  for(const n of ['api','apiAct','ensurePlaybackSettings','isRawVolumeLocked','confirmedVolumeForSave','processingSettingsValid','validateProcessingSettings','processingSettingsParam','sdmCornerSettingsValid','validateSdmCornerSettings','persistSettings','saveSettings','gpuSettingsStatusKey','loadGpuSettingsStatus','applySettings','syncUpnpDev'])vm.runInContext(fn(n),c);
   await c.rlConsole.refresh();await c.rlCompare.refresh();
   return {c,server,writes,applied,notices,reads,fields,hold:()=>{holdNext=true;},waitHeld:()=>spin(()=>!!held),release:()=>{if(!held)throw Error('No held parameter HTTP');held();},fire:async()=>{const f=timer;timer=null;if(!f)throw Error('No captured settings timer');f();await c.settingsSaveQueue;await new Promise(r=>setImmediate(r));}};
  }

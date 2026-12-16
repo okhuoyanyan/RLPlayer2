@@ -12,7 +12,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -20,6 +19,9 @@ import urllib.parse
 import urllib.request
 import wave
 from test_track_cover_resolution import png
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from project_test_temp import require_safe_output, short_test_directory
 
 
 def auto_decision_controls(source,compiler,evidence):
@@ -225,7 +227,9 @@ def main():
     p.add_argument('--auto-only',action='store_true')
     p.add_argument('--source-file',type=Path,default=Path(__file__).resolve().parents[1]/'tools/rtaweb.cpp')
     p.add_argument('--compiler',type=Path,default=Path('C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe'))
-    args=p.parse_args();evidence=args.evidence_dir.resolve();evidence.mkdir(parents=True,exist_ok=False)
+    args=p.parse_args()
+    evidence=require_safe_output(args.evidence_dir, "--evidence-dir")
+    evidence.mkdir(parents=True,exist_ok=False)
     rows=auto_decision_controls(args.source_file,args.compiler,evidence)
     rows+=late_paid_controls(args.source_file,args.compiler,evidence)
     rows+=paid_request_controls(args.source_file,args.compiler,evidence)
@@ -234,7 +238,11 @@ def main():
         return int(any(not x['passed'] for x in rows))
     # Version-profile paths contain SHA filenames; short unique runtime also
     # works when CTest's evidence/TEMP paths already approach MAX_PATH.
-    root=Path(tempfile.mkdtemp(prefix='rlpcs-',dir=Path(tempfile.gettempdir()).anchor))
+    with short_test_directory("rlpcs-") as runtime:
+        return run_source_controller(args, evidence, rows, Path(runtime))
+
+
+def run_source_controller(args, evidence, rows, root):
     (evidence/'runtime.json').write_text(json.dumps({'root':str(root)}),encoding='utf-8')
     home=root/'app';media=root/'music';home.mkdir();media.mkdir()
     for source,name in [(args.exe,'rtaweb.exe'),(args.decoder,'ffmpeg.exe'),(args.probe,'ffprobe.exe')]:shutil.copy2(source.resolve(),home/name)
@@ -314,7 +322,8 @@ def main():
         check('wrong-full-artist-never-becomes-album-art',req('/api/lib/cover?k='+keys['Mismatch'])[0]==404)
         check('transient-provider-failure-never-writes-negative',not (cache/(keys['Transient']+'.none')).exists())
         negative=json.loads((cache/(keys['Mismatch']+'.none')).read_text())
-        check('new-provider-negative-binds-actual-chain-revision',negative.get('coverChainRevision')==2)
+        expected_chain_rev=int(__import__('re').search(r'art_cover_chain_revision\(\)\s*\{\s*return\s+(\d+)\s*;', (Path(__file__).resolve().parents[1]/'src'/'meta'/'artwork.h').read_text(encoding='utf-8')).group(1))
+        check('new-provider-negative-binds-actual-chain-revision',negative.get('coverChainRevision')==expected_chain_rev,got=negative.get('coverChainRevision'),expected=expected_chain_rev)
         # Same chain revision miss may be skipped; legacy ledger miss must not
         # permanently keep the public API behind an absent paid credential.
         (cache/'apifill-ledger.json').write_text(json.dumps({'v':1,'items':[{'k':'c|'+keys['Api'],'o':'miss','s':'','t':int(time.time())}]}),encoding='utf-8')

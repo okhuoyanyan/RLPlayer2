@@ -10,6 +10,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <atomic>
+#include <cstdint>
 #include <string>
 
 #include "platform/windows/win_text.h"
@@ -50,5 +52,20 @@ inline std::string system_dir_utf8() {
 // remote-cache / webview2 / logs...）。Mac 组必须提供等价规则，见 PLATFORM.md §6。
 inline std::string config_dir_utf8() { return module_dir_utf8(); }
 inline std::string data_dir_utf8()   { return module_dir_utf8(); }
+
+inline bool is_remote_drive(char drive) {
+    if (drive >= 'a' && drive <= 'z') drive = static_cast<char>(drive-'a'+'A');
+    if (drive < 'A' || drive > 'Z') return false;
+    // One cache slot per letter; periodically notice mappings changed during a session.
+    static std::atomic<std::uint64_t> types[26]{};
+    auto& slot = types[drive-'A'];
+    const auto now = static_cast<std::uint64_t>(::GetTickCount64() / 1000);
+    const auto cached = slot.load(std::memory_order_relaxed);
+    if ((cached >> 1) > now) return (cached & 1) != 0;
+    const wchar_t root[] = {static_cast<wchar_t>(drive), L':', L'\\', 0};
+    const bool remote = ::GetDriveTypeW(root) == DRIVE_REMOTE;
+    slot.store(((now + 60) << 1) | static_cast<std::uint64_t>(remote), std::memory_order_relaxed);
+    return remote;
+}
 
 } // namespace rta::platform

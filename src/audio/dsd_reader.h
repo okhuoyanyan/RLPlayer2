@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <filesystem>
 #include <string>
@@ -32,6 +34,19 @@
 #include "audio/dsd_dst_reader.h"
 
 namespace rta::audio {
+
+// Abstract random/sequential byte source so DsdPcmStream and probe_dsd_layout can stream cloud tracks
+// (e.g. @baidu/... via CloudCore::Reader) without linking platform headers into pure DSP unit tests.
+struct CloudByteSource {
+    virtual ~CloudByteSource() = default;
+    virtual uint64_t size() const = 0;
+    virtual size_t readAt(uint64_t offset, void* dst, size_t bytes, bool sequential) = 0;
+};
+using CloudByteSourceOpener = std::function<std::unique_ptr<CloudByteSource>(const std::string& uri, std::string* err)>;
+inline CloudByteSourceOpener& cloud_byte_source_opener() { static CloudByteSourceOpener fn; return fn; }
+inline bool is_cloud_stream_path(const std::string& path) {
+    return path.rfind("rlcloud://", 0) == 0 || (!path.empty() && path.front() == '@');
+}
 
 // ===========================================================================
 // 「本播放器不做这个格式」—— 必须与「文件坏了/读不了」分开的**独立类型**

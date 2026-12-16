@@ -256,7 +256,7 @@ async function main(){
   for(const width of [1340,1100]){
    await browser.send('Emulation.setDeviceMetricsOverride',{width,height:880,deviceScaleFactor:1,mobile:false});
    const boxes=await evaluate('Array.from(document.querySelectorAll(".rlListeningChoices>.rlListeningChoice")).map(e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})');
-   checked('four listening cards have equal widths at '+width,boxes.length===4&&boxes.every(b=>b.w>0&&Math.abs(b.w-boxes[0].w)<1&&Math.abs(b.y-boxes[0].y)<1));
+   checked('three listening cards have equal widths at '+width,boxes.length===3&&boxes.every(b=>b.w>0&&Math.abs(b.w-boxes[0].w)<1&&Math.abs(b.y-boxes[0].y)<1));
   }
   await browser.send('Emulation.setDeviceMetricsOverride',{width:1340,height:880,deviceScaleFactor:1,mobile:false});
   facts.allowWorkbench=true;
@@ -299,11 +299,11 @@ async function main(){
   checked('listening track detail contains no audio-analysis column or panel',await evaluate('!D("npPage").querySelector("#npAnal,.npanal,[aria-label=音频分析]")'));
   checked('plain-lyrics hint has a transparent background',await evaluate('(()=>{const e=D("npLyric").querySelector(".ly-hint");return !e||getComputedStyle(e).backgroundColor==="rgba(0, 0, 0, 0)"})()'));
   facts.allowVolume=true;facts.allowPreferences=true;
-  for(const id of ['barVolInput','npVolInput']){
+  for(const id of ['volKnobVal','npVolKnobVal']){
    scenario='precise '+id;await resetVolume();let n=volumeWrites.length,p=preferenceWrites.length;
    await precise(id,'-42.3');await until('!VOLUME_WRITE.current.pending&&VOLUME_WRITE.current.persisted');
    checked(id+' submits exact tenths once and confirms before saving',volumeWrites.length===n+1&&volumeWrites[n].db===-42.3&&preferenceWrites.slice(p).filter(v=>v.volume==='-42.3').length===1);
-   await check(id+' mirrors its accepted gain in both sliders and fields','[D("vol"),D("npVol"),D("barVolInput"),D("npVolInput")].every(e=>Number(e.value)===-42.3)');
+   await check(id+' mirrors its accepted gain in both sliders and fields','[D("vol"),D("npVol"),D("volKnobVal"),D("npVolKnobVal")].every(e=>Number(e.value)===-42.3)');
    n=volumeWrites.length;p=preferenceWrites.length;
    for(const value of ['20.1','-120.1','']){await precise(id,value);await delay(30);}
    checked(id+' rejects empty and out-of-range values without API or disk writes',volumeWrites.length===n&&preferenceWrites.length===p);
@@ -322,11 +322,11 @@ async function main(){
   }
   await resetVolume();facts.deferVolumeApply=true;facts.volumeApplyOrder=[];facts.volumePlans=[{status:200,delay:420},{status:200,delay:20}];
   const beforeSerial=volumeWrites.length,serialPreferences=preferenceWrites.length;
-  await precise('barVolInput','-40.3');await delay(40);await precise('npVolInput','-43.2');await delay(120);
+  await precise('volKnobVal','-40.3');await delay(40);await precise('npVolKnobVal','-43.2');await delay(120);
   checked('live volume requests are serialized before the first backend application completes',volumeWrites.length===beforeSerial+1&&facts.actualVolume===-64.5);
   await delay(550);checked('a delayed live application cannot overwrite the newer final volume',JSON.stringify(facts.volumeApplyOrder)===JSON.stringify([-40.3,-43.2])&&facts.actualVolume===-43.2&&settings.volume==='-43.2'&&preferenceWrites.slice(serialPreferences).every(p=>p.volume!=='-40.3'));
   await resetVolume();facts.volumeApplyOrder=[];facts.volumePlans=[{status:200,delay:420},{status:200,delay:20}];const beforeCoalesce=volumeWrites.length;
-  await precise('barVolInput','-30.1');await delay(30);await precise('npVolInput','-35.2');await precise('barVolInput','-50.3');await delay(650);
+  await precise('volKnobVal','-30.1');await delay(30);await precise('npVolKnobVal','-35.2');await precise('volKnobVal','-50.3');await delay(650);
   checked('superseded queued gestures never reach the backend',volumeWrites.length===beforeCoalesce+2&&volumeWrites.at(-1).db===-50.3&&!volumeWrites.slice(beforeCoalesce).some(w=>w.db===-35.2)&&facts.actualVolume===-50.3&&settings.volume==='-50.3');facts.deferVolumeApply=false;
   await resetVolume();await evaluate('closeNowPlaying()');let before=volumeWrites.length;
   await evaluate('D("volKnob").focus();D("volKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}))');await until('VOLUME_WRITE.current.persisted');checked('volume knob ArrowUp increases by exactly 0.5 dB',volumeWrites.at(-1).db===-64&&volumeWrites.length===before+1);
@@ -351,9 +351,9 @@ async function main(){
     volumeWrites.length>before&&volumeWrites.length<=before+3&&volumeWrites.at(-1).db>-64.1&&volumeWrites.at(-1).db<=20&&
     await evaluate('S.vol>'+(-64.1)));
   facts.rawVolumeLocked=true;facts.volumeWritable=false;facts.actualVolume=0;await tick();before=volumeWrites.length;
-  for(const id of ['barVolInput','npVolInput'])await precise(id,'-70');
+  for(const id of ['volKnobVal','npVolKnobVal'])await precise(id,'-70');
   await evaluate('D("volFloor").click();D("npVolFloor").click();D("volKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));D("npVolKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));setVol(-40)');await delay(50);
-  checked('raw DSD disables numeric fields sliders knobs and both mute controls',await evaluate('["vol","npVol","barVolInput","npVolInput","volFloor","npVolFloor"].every(id=>D(id).disabled)&&D("volKnob").dataset.locked==="true"&&D("npVolKnob").dataset.locked==="true"&&S.vol===0&&Number(D("barVolInput").value)===0&&Number(D("npVolInput").value)===0'));
+  checked('raw DSD disables numeric fields sliders knobs and both mute controls',await evaluate('["vol","npVol","volKnobVal","npVolKnobVal","volFloor","npVolFloor"].every(id=>D(id).disabled)&&D("volKnob").dataset.locked==="true"&&D("npVolKnob").dataset.locked==="true"&&S.vol===0&&Number(D("volKnobVal").value)===0&&Number(D("npVolKnobVal").value)===0'));
   checked('raw DSD refuses every synthetic software-volume gesture',volumeWrites.length===before);
   await resetVolume();
   scenario='real waveform';facts.wavePlans={};

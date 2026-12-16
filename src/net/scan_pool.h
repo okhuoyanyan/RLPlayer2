@@ -39,8 +39,14 @@ public:
         capacity_ = queue_capacity;
 
         workers_.reserve(numThreads_);
-        for (size_t i = 0; i < numThreads_; ++i) {
-            workers_.emplace_back([this]() { workerLoop(); });
+        try {
+            for (size_t i = 0; i < numThreads_; ++i) {
+                workers_.emplace_back([this]() { workerLoop(); });
+            }
+        } catch (...) {
+            cancel();
+            join();
+            throw;
         }
     }
 

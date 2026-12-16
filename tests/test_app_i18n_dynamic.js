@@ -1,6 +1,7 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const root=process.env.RLPLAYER_TEST_SOURCE_ROOT||path.join(__dirname,'..');
 const source=fs.readFileSync(path.join(root,'src/net/ui_script.h'),'utf8');
+const drawer=fs.readFileSync(path.join(root,'src/net/ui_queue_drawer.h'),'utf8').split('R"QDRAW(')[1].split(')QDRAW"')[0];
 function fn(n){const a=source.indexOf('function '+n+'(');return source.slice(a,source.indexOf('\n}',a)+2);}
 let checks=0,failures=0;
 function check(ok,label){++checks;if(!ok)++failures;console.log((ok?'PASS ':'FAIL ')+label);}
@@ -12,16 +13,21 @@ function check(ok,label){++checks;if(!ok)++failures;console.log((ok?'PASS ':'FAI
  check(search.placeholder===map['搜索专辑 / 艺术家 / 曲目…']&&measured===search.placeholder,lang+' resize measures and renders localized full search prompt');
  search.clientWidth=100;sc.syncSearchPh();check(search.placeholder===map['搜索…'],lang+' narrow resize immediately renders localized short prompt');
  search.clientWidth=900;sc.syncSearchPh();check(search.placeholder===map['搜索专辑 / 艺术家 / 曲目…'],lang+' resize back restores localized full prompt');
- const elems={sp_indev:{innerHTML:''},rcnt:{},qlist:{innerHTML:''},sp_autoanl:{},sp_anlmsg:{}};
- const c={I18N:{map},S:{},ADV:{},ANL:{auto:0},D:id=>elems[id]||null,
+ const elems={sp_indev:{innerHTML:''},rcnt:{},qlist:{innerHTML:'',parentNode:{}},
+  right:{getClientRects:()=>[{}]},sp_autoanl:{},sp_anlmsg:{}};
+ const frames=[];
+ const c={I18N:{map},S:{},ADV:{},ANL:{auto:0},D:id=>elems[id]||null,RTAB:'q',
+  requestAnimationFrame(frame){frames.push(frame);return frames.length;},
   esc:s=>s,updateNextTrackInfo:()=>{},PM_PENDING:0,saveSettings:()=>{},
   api:u=>Promise.resolve(u==='/api/queue'?{items:[]}:{devices:[{id:'dev',name:'Test Audio Device',isDefault:true}]}),
   anlSetAuto:on=>c.ANL.auto=on?1:0,anlHideCard:()=>{},anlPaint:()=>{}};
  vm.createContext(c);for(const n of ['i18nNorm','i18nGet','t','tf','loadInputDevices','loadQ'])vm.runInContext(fn(n),c);
+ vm.runInContext(drawer,c);
  if(source.includes('function analysisAutoStatus('))vm.runInContext(fn('analysisAutoStatus'),c);
  await c.loadInputDevices();const suffix=map['（默认）'];
  check(elems.sp_indev.innerHTML.includes('Test Audio Device'+suffix),lang+' device name stays verbatim and default suffix is translated');
  c.loadQ();await new Promise(r=>setImmediate(r));
+ frames.splice(0).forEach(frame=>frame());
  check(elems.qlist.innerHTML.includes(map['右键专辑或曲目可加入']||'__MISSING__'),lang+' empty queue tip is translated at render time');
  const start=source.indexOf("  if (D('sp_autoanl')) D('sp_autoanl').onchange = function () {");
  vm.runInContext(source.slice(start,source.indexOf('\n  };',start)+5),c);

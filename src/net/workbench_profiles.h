@@ -186,19 +186,49 @@ inline std::string eqpresets_json_locked() {
     if(!ensure_profiles_locked())return error(500,g_profiles.loadError);
     return "{\"ok\":true,\"slots\":"+eq_slots_json()+",\"activeId\":\""+g_profiles.slots[g_profiles.active].eqId+"\",\"peq\":"+peq_json(g_peq->settings())+'}';
 }
-inline std::string profile_request(const std::string& body) {
+inline std::string profile_request(const std::string& body, bool mobile_save = false) {
     Values f;std::string why;if(!request_values(body,f,why))return error(400,why);
     std::unique_lock<std::mutex> session(g_ps.sessionMx);
     if(!ensure_profiles_locked())return error(500,g_profiles.loadError);
     if(f["id"].size()!=1||f["id"][0]<'A'||f["id"][0]>'D')return error(400,"配置组必须为A到D");
-    const int id=f["id"][0]-'A';const auto action=f["action"];
-    if(action!="select"&&action!="update"&&action!="rename"&&action!="migrate")return error(400,"未知配置组操作");
+    const int id=f["id"][0]-'A';
+    const auto requested=f["action"];
+    if(requested!="select"&&requested!="update"&&requested!="rename"&&requested!="migrate"&&requested!="save")
+        return error(400,"未知配置组操作");
+    const bool mobile_apply = mobile_save && requested=="save" && id==g_profiles.active;
+    const auto action=mobile_apply ? std::string("update") : requested;
     if(action=="update"&&id!=g_profiles.active)return error(409,"当前配置组已改变，请刷新后再编辑");
+    if(mobile_save && requested=="save" && f.count("name") && !valid_name(f["name"]))
+        return error(400,"配置组名称不能为空或超过140字节");
+    if(f.count("ifPeq")){
+        if(!mobile_save || requested!="save" || !f.count("peq"))
+            return error(400,"ifPeq 仅用于保存均衡");
+        rta::dsp::PeqSettings expected;
+        if(!parse_peq(f["ifPeq"],expected,why))return error(400,why);
+        if(peq_json(expected)!=peq_json(g_profiles.slots[id].peq))
+            return error(409,"电脑上的均衡已改变，请刷新后重新编辑");
+        f.erase("ifPeq");
+    }
     for(const auto& [k,v]:f)if(!profile_key(k)&&k!="action"&&k!="id"&&k!="name"&&k!="peq"&&k!="eqId"&&k!="profile"&&k!="style"&&k!="position")return error(400,"配置组不接受此字段："+k);
     const auto previous=g_profiles;const auto beforeAudio=snapshot_locked();const auto beforePeq=g_peq->settings();bool applied=false;
     if(action=="rename"){
         if(!valid_name(f["name"]))return error(400,"配置组名称不能为空或超过140字节");
         g_profiles.slots[id].name=f["name"];g_profiles.slots[id].migrated=true;
+    }else if(action=="save"){
+        auto& target=g_profiles.slots[id]; Values patch;
+        for(const auto& [k,v]:f)if(profile_key(k))patch[k]=v;
+        if(!validate_fields(patch,why))return error(400,why);
+        if(f.count("peq")){
+            if(!parse_peq(f["peq"],target.peq,why)){g_profiles=previous;return error(400,why);}
+            target.eqId.clear();target.eqName.clear();
+        }
+        if(f.count("name")){
+            if(!valid_name(f["name"])){g_profiles=previous;return error(400,"配置组名称不能为空或超过140字节");}
+            target.name=f["name"];
+        }
+        for(const auto& [k,v]:patch)target.settings[k]=v;
+        target.migrated=true;
+        if(id==g_profiles.active)g_profiles.pendingSaved=true;
     }else if(action=="migrate"){
         auto& p=g_profiles.slots[id];if(p.migrated)return profiles_json_locked();
         Values patch;
@@ -235,6 +265,7 @@ inline std::string profile_request(const std::string& body) {
         g_profiles.pendingSaved=false;
         g_profiles.active=id;target.settings=profile_values(snapshot_locked().params);target.peq=g_peq->settings();target.migrated=true;
         if(action=="update"&&f.count("peq")&&!f.count("eqId")){target.eqId.clear();target.eqName.clear();}
+        if(mobile_apply&&f.count("name"))target.name=f["name"];
     }
     if(!persist_profiles_locked()){g_profiles=previous;const bool restored=!applied||restore_audio_locked(beforeAudio,beforePeq);return error(500,restored?"配置组保存失败，已保留切换前配置":"配置组保存失败，播放配置回滚也失败，请停止后重新选择");}
     return profiles_json_locked();

@@ -35,11 +35,19 @@ param(
  #   发版前要做一次"从零全绿"时加 -FullGate（等价 --no-cache），本开关只影响这一点。
  [switch]$FullGate,
     [string]$DocumentationDir = "",
-    [string]$CertificatePythonPath = ""
+    [string]$CertificatePythonPath = "",
+    [string]$CastReceiverDirectory = "",
+    [string]$CastReceiverEntrySha256 = "",
+    [string]$OpenListResourceDir = "",
+    [switch]$DevelopmentCandidate,
+    [switch]$ValidateCandidateInputs,
+    [string]$CandidateBuildReceipt = ""
 )
 
 . (Join-Path $PSScriptRoot 'powershell_module_scope.ps1')
 $releaseModuleState=Enter-HostPowerShellModules
+$packageRun = $null
+$recoveryComplete = $true
 try {
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -48,7 +56,10 @@ $root = Split-Path -Parent $here
 . (Join-Path $here 'package_resources.ps1')
 if(-not $BuildDir){$BuildDir=Join-Path $root 'build'}
 $B=Resolve-ReleaseBuildDirectory -SourceRoot $root -BuildDir $BuildDir
-$dist = Join-Path $root 'dist'
+$dist = Resolve-ReleaseWorkspaceOutput $root (Join-Path $root 'dist')
+if ($TestRunRoot) { $TestRunRoot = Resolve-ReleaseWorkspaceOutput $root $TestRunRoot }
+if (-not $OpenListResourceDir) { $OpenListResourceDir = Join-Path $root 'third_party/openlist' }
+$OpenListResourceDir = Resolve-ReleaseWorkspaceOutput $root $OpenListResourceDir
 $rocm = 'C:\Program Files\AMD\ROCm\7.2'
 
 function Fail($msg) { Write-Host "FAILED: $msg"; exit 1 }
@@ -71,6 +82,42 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         Fail "explicit -Version $Version does not match src/version.h ($srcVersion); the package name and the exe resource version would diverge"
     }
     Write-Host "version: $Version (explicit, matches src/version.h)"
+}
+
+# Local development candidates use the accepted build without rebuilding it.
+# The formal release gates and output path below are independent of this mode.
+if ($ValidateCandidateInputs -or $CandidateBuildReceipt) {
+    if (-not $DevelopmentCandidate) { Fail 'Candidate options require -DevelopmentCandidate' }
+}
+if ($DevelopmentCandidate) {
+    if ($SkipTests -or $FullGate -or $SkipGpuBuild -or $TestRunRoot -or $DocumentationDir -or
+        $CertificatePythonPath -or $CastReceiverDirectory -or $CastReceiverEntrySha256) {
+        Fail 'Formal release options cannot be combined with -DevelopmentCandidate'
+    }
+    if ($ValidateCandidateInputs -and $CandidateBuildReceipt) { Fail 'Input validation does not accept a build receipt' }
+    if (-not $ValidateCandidateInputs -and -not $CandidateBuildReceipt) {
+        Fail 'Supply -CandidateBuildReceipt with the accepted hashes for RLPlayer.exe, rtaweb.exe and rlcloud.dll'
+    }
+    $candidateOwner = $root
+    $sourceParent = Split-Path -Parent $root
+    if ((Split-Path -Leaf $sourceParent) -eq '_development') { $candidateOwner = Split-Path -Parent $sourceParent }
+    $candidateTemp = Resolve-ReleaseWorkspaceOutput $root (Join-Path $candidateOwner 'build-temp')
+    $candidateDepot = Resolve-ReleaseWorkspaceOutput $root (Join-Path $candidateOwner 'dist/development-candidates')
+    $candidateStage = New-ReleaseStageDirectory $candidateTemp
+    try {
+        $candidateArgs = @('--source', $root, '--build', $B, '--stage', $candidateStage,
+                           '--depot', $candidateDepot, '--version', $Version, '--openlist-resources', $OpenListResourceDir)
+        if ($ValidateCandidateInputs) { $candidateArgs += '--validate-inputs' }
+        else {
+            $receipt = Resolve-ReleaseWorkspaceOutput $root $CandidateBuildReceipt
+            $candidateArgs += @('--build-receipt', $receipt)
+        }
+        & python -B (Join-Path $here 'assemble_development_candidate.py') @candidateArgs
+        if ($LASTEXITCODE -ne 0) { Fail 'Local development candidate verification failed' }
+    } finally {
+        Remove-ReleaseStageDirectory $candidateTemp $candidateStage
+    }
+    return
 }
 
 Write-Host '=== audit dependency/configuration gate ==='
@@ -161,18 +208,12 @@ $fpPath = Join-Path $liteDir 'ffprobe.exe'
 if (-not (Test-Path $ffPath) -or -not (Test-Path $fpPath)) { Fail "精简版产物缺失：$liteDir" }
 
 $name = "RLPlayer-$Version-win64"
-$packageStageRoot=Join-Path $B '_dist_stage'
-Assert-ReleaseNoReparseAncestors $packageStageRoot
-New-Item -ItemType Directory -Force -Path $packageStageRoot|Out-Null
-$out=Join-Path $packageStageRoot $name
-if (Test-Path -LiteralPath $out) {
-    $safeOut=Get-SafeCleanupDirectory $out $packageStageRoot
-    Remove-Item -LiteralPath $safeOut -Recurse -Force
-}
+$packageRun = New-ReleaseStageDirectory $B
+$out = Join-Path $packageRun $name
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $out 'tools') | Out-Null
 
-$main = @('RLPlayer.exe', 'rtaweb.exe', 'asio_probe.exe', 'WebView2Loader.dll', 'rtagpu.dll')
+$main = @('RLPlayer.exe', 'rtaweb.exe', 'asio_probe.exe', 'WebView2Loader.dll', 'rtagpu.dll', 'rlcloud.dll')
 foreach ($f in $main) {
     $p = Join-Path $B $f
     if (-not (Test-Path $p)) { Fail "missing build artifact: $f" }
@@ -241,7 +282,7 @@ $clang = 'C:\Program Files\AMD\ROCm\7.2\bin\clang++.exe'
 Build-RequiredCli -Compiler $clang -Source $probeSrc -Output $probeExe -Options @('-std=c++20','-O2','-lole32')
 Build-RequiredCli -Compiler $clang -Source $benchSrc -Output $benchExe -Options @('-std=c++20','-O2',('-I'+(Join-Path $root 'src')))
 
-$tools = @('rtaplay.exe', 'dsdconv.exe', 'make_dsd.exe', 'rtanet_rx.exe', 'dopinfo.exe',
+$tools = @('rtaplay.exe', 'dsdconv.exe', 'make_dsd.exe', 'rlnet_rx.exe', 'rtanet_rx.exe', 'dopinfo.exe',
            'wavcmp.exe', 'wasapi_probe.exe', 'upnp_scan.exe',
            'aidecode.exe', 'rtatag.exe', 'rtacapture.exe', 'rtacast.exe', 'filter_report.exe',
            'wasapi_ex_probe.exe', 'gpubench_conv.exe',
@@ -258,6 +299,16 @@ foreach ($f in $tools) {
 $multilevelReader = Join-Path $here 'review5_multilevel_decode.py'
 if (-not (Test-Path -LiteralPath $multilevelReader -PathType Leaf)) { Fail "required multilevel independent reader missing: $multilevelReader" }
 Copy-Item -LiteralPath $multilevelReader -Destination (Join-Path $out 'tools') -Force
+
+# The portable receiver is opt-in at runtime, and required in this FULL release.
+if ([version]$Version -ge [version]'3.5.2' -or $CastReceiverDirectory) {
+    if (-not $CastReceiverDirectory -or $CastReceiverEntrySha256 -notmatch '^[a-fA-F0-9]{64}$') {
+        Fail 'Build CastReceiver first and supply -CastReceiverDirectory and -CastReceiverEntrySha256'
+    }
+    Assert-ReleaseNoReparseAncestors $CastReceiverDirectory
+    & python (Join-Path $here 'package_cast_receiver.py') --input $CastReceiverDirectory --output (Join-Path $out 'CastReceiver') --entry-sha256 $CastReceiverEntrySha256
+    if ($LASTEXITCODE -ne 0) { Fail 'Portable CastReceiver inventory and startup gate failed' }
+}
 
 # 2026-10-24：模板改放 tools\（dist\ 被 .gitignore 忽略，模板不进仓库的话别人 clone 后打不了包）；
 # 旧位置 dist\README-template.txt 保留为兜底。
@@ -292,8 +343,17 @@ $imageSources=Copy-RequiredAudioImageSources -SourceRoot $root -OutputDirectory 
 $imageSources|ConvertTo-Json|Out-File -LiteralPath (Join-Path $B 'dist-audio-image-sources.json') -Encoding utf8
 
 # Include the exact modified player sources; upstream FFmpeg sources are above.
+$cloudNotices=Join-Path $out 'third-party\OpenList'
+New-Item -ItemType Directory -Path $cloudNotices -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'cloudcore\LICENSE') -Destination $cloudNotices
+Copy-Item -LiteralPath (Join-Path $root 'cloudcore\README-RLPlayer.md') -Destination $cloudNotices
+$rcloneNotices=Join-Path $out 'third-party\rclone'
+New-Item -ItemType Directory -Path $rcloneNotices -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'cloudcore\RCLONE-LICENSE.txt') -Destination (Join-Path $rcloneNotices 'COPYING')
 $sourceOut=Join-Path $out 'source'
 New-Item -ItemType Directory -Force -Path $sourceOut|Out-Null
+& python -B (Join-Path $here 'package_openlist.py') --resources $OpenListResourceDir --package $out
+if($LASTEXITCODE -ne 0){Fail 'Required OpenList executable or corresponding source failed verification'}
 $sourceArchive=Join-Path $sourceOut ('RLPlayer-'+$Version+'-source.zip')
 $sourceArchiveOutput=(& python (Join-Path $here 'make_source_archive.py') --source-root $root --output $sourceArchive 2>&1|Out-String)
 $sourceArchiveExit=$LASTEXITCODE
@@ -307,11 +367,7 @@ Write-Host '=== complete staged PE inventory (all application CLI and explicit v
 if($LASTEXITCODE -ne 0){Fail 'Recursive packaged PE gate failed'}
 
 Write-Host "=== GPU staging smoke (PATH = System32 only) ==="
-$stage = Join-Path $B '_gpustage_dist'
-if (Test-Path -LiteralPath $stage) {
-    $safeStage=Get-SafeCleanupDirectory $stage $B
-    Remove-Item -LiteralPath $safeStage -Recurse -Force
-}
+$stage = Join-Path $packageRun 'gpu-smoke'
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item (Join-Path $B 'test_gpu_bridge.exe') $stage
 Copy-Item (Join-Path $out 'rtagpu.dll') $stage
@@ -345,7 +401,7 @@ foreach ($d in $devStateDirs) {
     if (Test-Path -LiteralPath $p) {
         $safeState=Get-SafeCleanupDirectory $p $out
         Write-Host ("purge dev-state dir: " + $d)
-        Remove-Item -LiteralPath $safeState -Recurse -Force
+        Remove-ReleaseOwnedTree $safeState
     }
 }
 $devStateGlobs = @('rlplayer-*.conf', 'rlplayer-*.log', 'rlplayer-*.tsv', 'rlplayer-*.txt',
@@ -396,7 +452,7 @@ if ($privateMaterialExit -ne 0) { Fail "private key or administration credential
 
 $badLinks=@(Get-ChildItem -LiteralPath $out -Recurse -Force|Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0})
 if($badLinks.Count){Fail 'Staged package contains a reparse point; refusing ZIP/copy traversal'}
-$zip=Join-Path $packageStageRoot ($name+'-'+[guid]::NewGuid().ToString('N')+'.zip')
+$zip = Join-Path $packageRun ($name + '.zip')
 # Stream files with explicit UTF-8 entry names and portable '/' separators.
 # Windows tar can emit CP936 names without the ZIP UTF-8 flag, which corrupts
 # Chinese documentation names in standards-compliant readers on other systems.
@@ -425,22 +481,88 @@ try {
 Assert-ReleaseNoReparseAncestors $dist
 New-Item -ItemType Directory -Force -Path $dist|Out-Null
 $delivery=Assert-ReleasePublishChild (Join-Path $dist $name) $dist
-$deliveryTemporary=Assert-ReleasePublishChild (Join-Path $dist ($name+'.partial-'+[guid]::NewGuid().ToString('N'))) $dist
-Copy-Item -LiteralPath $out -Destination $deliveryTemporary -Recurse
-if(Test-Path -LiteralPath $delivery){
- $previous=Assert-ReleasePublishChild (Join-Path $dist ($name+'.previous-'+[guid]::NewGuid().ToString('N'))) $dist
- Move-Item -LiteralPath $delivery -Destination $previous
- Write-Host ('Previous unpacked package preserved: '+$previous)
+$publicationLock = Enter-ReleasePublicationLock $delivery
+$ownsDeliveryTemporary = $false
+$ownsDeliveryZipTemporary = $false
+try {
+    $deliveryZip=Assert-ReleasePublishChild (Join-Path $dist ($name+'.zip')) $dist
+    $deliveryZipTemporary=Assert-ReleasePublishChild (Join-Path $dist ($name+'.zip.partial-'+[guid]::NewGuid().ToString('N'))) $dist
+    $zipOutput = [IO.File]::Open($deliveryZipTemporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $ownsDeliveryZipTemporary = $true
+    try {
+        $zipInput = [IO.File]::OpenRead($zip)
+        try { $zipInput.CopyTo($zipOutput) }
+        finally { $zipInput.Dispose() }
+    } finally { $zipOutput.Dispose() }
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $deliveryZipTemporary -Algorithm SHA256).Hash) {
+        Fail 'Copied ZIP hash mismatch before publication'
+    }
+    $deliveryTemporary=Assert-ReleasePublishChild (Join-Path $dist ($name+'.partial-'+[guid]::NewGuid().ToString('N'))) $dist
+    New-Item -ItemType Directory -Path $deliveryTemporary | Out-Null
+    $ownsDeliveryTemporary = $true
+    foreach ($entry in (Get-ChildItem -LiteralPath $out -Force)) {
+        Copy-Item -LiteralPath $entry.FullName -Destination $deliveryTemporary -Recurse
+    }
+    $previous = $null
+    $previousZip = $null
+    $hadZip = Test-Path -LiteralPath $deliveryZip
+    $promoted = $false
+    try {
+        if (Test-Path -LiteralPath $delivery) {
+            $previous=Assert-ReleasePublishChild (Join-Path $dist ($name+'.previous-'+[guid]::NewGuid().ToString('N'))) $dist
+            [IO.Directory]::Move($delivery, $previous)
+        }
+        [IO.Directory]::Move($deliveryTemporary, $delivery)
+        $ownsDeliveryTemporary = $false
+        $promoted = $true
+        if ($hadZip) {
+            $previousZip=Assert-ReleasePublishChild (Join-Path $dist ($name+'.zip.previous-'+[guid]::NewGuid().ToString('N'))) $dist
+            [IO.File]::Replace($deliveryZipTemporary, $deliveryZip, $previousZip)
+        } else {
+            [IO.File]::Move($deliveryZipTemporary, $deliveryZip)
+        }
+        $ownsDeliveryZipTemporary = $false
+    } catch {
+        $publicationError = $_
+        $recoveryComplete = $false
+        try {
+            if ($hadZip -and -not (Test-Path -LiteralPath $deliveryZip)) {
+                if (-not $previousZip -or -not (Test-Path -LiteralPath $previousZip)) {
+                    throw "Previous ZIP is unavailable: $deliveryZip"
+                }
+                [IO.File]::Move($previousZip, $deliveryZip)
+            }
+            if ($promoted) {
+                [IO.Directory]::Move($delivery, $deliveryTemporary)
+                $ownsDeliveryTemporary = $true
+            }
+            if ($previous -and (Test-Path -LiteralPath $previous)) {
+                [IO.Directory]::Move($previous, $delivery)
+            }
+            $recoveryComplete = $true
+        } catch {
+            Write-Warning ("Package rollback failed. Preserving temporary files for recovery: " + $_) -WarningAction Continue
+        }
+        throw $publicationError
+    }
+    if ($previous) { Write-Host ('Previous unpacked package preserved: '+$previous) }
+} finally {
+    if ($recoveryComplete -and $ownsDeliveryTemporary) {
+        try { Remove-ReleaseOwnedTree (Assert-ReleasePublishChild $deliveryTemporary $dist) }
+        catch { Write-Warning ("Could not clean unpacked publication staging: " + $_) -WarningAction Continue }
+    }
+    if ($recoveryComplete -and $ownsDeliveryZipTemporary) {
+        try {
+            $safeZip = Assert-ReleasePublishChild $deliveryZipTemporary $dist
+            if (Test-Path -LiteralPath $safeZip -PathType Leaf) {
+                Remove-Item -LiteralPath $safeZip -Force -ErrorAction Stop
+            }
+        } catch { Write-Warning ("Could not clean ZIP publication staging: " + $_) -WarningAction Continue }
+    }
+    try { $publicationLock.ReleaseMutex() }
+    finally { $publicationLock.Dispose() }
 }
-Move-Item -LiteralPath $deliveryTemporary -Destination $delivery
-$deliveryZip=Assert-ReleasePublishChild (Join-Path $dist ($name+'.zip')) $dist
-$deliveryZipTemporary=Assert-ReleasePublishChild (Join-Path $dist ($name+'.zip.partial-'+[guid]::NewGuid().ToString('N'))) $dist
-Copy-Item -LiteralPath $zip -Destination $deliveryZipTemporary
-if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $deliveryZipTemporary -Algorithm SHA256).Hash){Fail 'Copied ZIP hash mismatch before publication'}
-if(Test-Path -LiteralPath $deliveryZip){
- $previousZip=Assert-ReleasePublishChild (Join-Path $dist ($name+'.zip.previous-'+[guid]::NewGuid().ToString('N'))) $dist
- [IO.File]::Replace($deliveryZipTemporary,$deliveryZip,$previousZip)
-}else{[IO.File]::Move($deliveryZipTemporary,$deliveryZip)}
 $out=$delivery;$zip=$deliveryZip
 
 Write-Host ''
@@ -458,4 +580,16 @@ if (-not (Test-Path $distNotice)) { Fail "包内缺失 OPRA-NOTICE.txt" }
 $distIndexSize = (Get-Item $distIndex).Length
 Write-Host ("OPRA 索引: $distIndex ($distIndexSize 字节, " + [math]::Round($distIndexSize / 1KB, 1) + " KB)")
 Write-Host ("OPRA 归属: $distNotice (已包含)")
-} finally { Exit-HostPowerShellModules $releaseModuleState }
+} finally {
+    try {
+        if ($packageRun -and $recoveryComplete) {
+            Remove-ReleaseStageDirectory $B $packageRun
+        } elseif ($packageRun) {
+            Write-Warning ("Keeping package staging for rollback recovery: " + $packageRun) -WarningAction Continue
+        }
+    } catch {
+        Write-Warning ("Could not clean package staging at " + $packageRun + ": " + $_) -WarningAction Continue
+    } finally {
+        Exit-HostPowerShellModules $releaseModuleState
+    }
+}

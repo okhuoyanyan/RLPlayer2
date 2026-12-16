@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from project_test_temp import historical_review, project_workspace, require_review_output
 import shutil
 import subprocess
 import sys
@@ -68,11 +69,11 @@ def compare_results(baseline, current):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-source", type=Path, default=Path(r"D:\RLPlayer-DSP-3.0.6-20261031\source"))
+    parser.add_argument("--baseline-source", type=Path, default=historical_review("RLPlayer-DSP-3.0.6-20261031") / "source")
     parser.add_argument("--current-source", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path)
     parser.add_argument("--compiler", type=Path, default=Path(r"C:\Program Files\AMD\ROCm\7.2\bin\clang++.exe"))
-    parser.add_argument("--gpu-dir", type=Path, default=Path(r"D:\RLPlayer-DSP-3.0.6-20261031\evidence\hqp-benchmark-20261101"),
+    parser.add_argument("--gpu-dir", type=Path, default=historical_review("RLPlayer-DSP-3.0.6-20261031") / "evidence" / "hqp-benchmark-20261101",
                         help="Shared fallback GPU directory; per-build options override this")
     parser.add_argument("--baseline-gpu-dir", type=Path)
     parser.add_argument("--current-gpu-dir", type=Path)
@@ -82,7 +83,7 @@ def main():
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("case", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    root = (args.output or args.current_source.parent / "evidence" / "acceptance-tools").resolve()
+    root = require_review_output(args.output or project_workspace() / "build-test-evidence" / "dsp-efficiency")
     root.mkdir(parents=True, exist_ok=True)
     receipt_path = root / "receipt.json"
     tool = args.current_source / "tools" / "dsp_efficiency_benchmark.cpp"

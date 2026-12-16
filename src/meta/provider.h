@@ -358,9 +358,96 @@ inline std::vector<Candidate> search_qq(const std::string& query, std::string& e
     return parse_qq_search(text, err);
 }
 
+inline std::string pv_upgrade_qq_pic(std::string url, const char* targetSize = "R500x500") {
+    if (url.rfind("http://", 0) == 0) url = "https://" + url.substr(7);
+    for (const char* sz : { "R150x150", "R180x180", "R300x300" }) {
+        const size_t p = url.find(sz);
+        if (p != std::string::npos) {
+            url.replace(p, std::strlen(sz), targetSize);
+            break;
+        }
+    }
+    return url;
+}
+
+// Parse QQ album/song results from smartbox_new.fcg, client_search_cp, or DoSearchForQQMusicDesktop album/song responses.
+inline std::vector<Candidate> parse_qq_fallback_albums(const std::string& text, std::string& err) {
+    err.clear();
+    const rta::net::Json j = rta::net::json_parse(text);
+    if (j.type != rta::net::Json::Obj) { err = "qq fallback: invalid json"; return {}; }
+    std::vector<Candidate> out;
+
+    const rta::net::Json& sbAlbums = j["data"]["album"]["itemlist"];
+    if (sbAlbums.type == rta::net::Json::Arr) {
+        for (size_t i = 0; i < sbAlbums.size() && out.size() < 12; ++i) {
+            const auto& c = sbAlbums.at(i);
+            Candidate d;
+            d.source = "qq";
+            d.album = c["name"].s();
+            d.title = d.album;
+            d.artist = c["singer"].s();
+            d.albumId = c["mid"].s();
+            d.coverUrl = pv_upgrade_qq_pic(c["pic"].s(), "R500x500");
+            if (d.coverUrl.empty() && !d.albumId.empty())
+                d.coverUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000" + d.albumId + ".jpg";
+            if (!d.album.empty() && !d.coverUrl.empty()) out.push_back(std::move(d));
+        }
+    }
+    const rta::net::Json& deskAlbums = j["req_1"]["data"]["body"]["album"]["list"];
+    if (deskAlbums.type == rta::net::Json::Arr) {
+        for (size_t i = 0; i < deskAlbums.size() && out.size() < 20; ++i) {
+            const auto& c = deskAlbums.at(i);
+            Candidate d;
+            d.source = "qq";
+            d.album = !c["albumName"].s().empty() ? c["albumName"].s() : c["album_name"].s();
+            if (d.album.empty()) d.album = c["name"].s();
+            d.title = d.album;
+            d.albumId = !c["albumMID"].s().empty() ? c["albumMID"].s() : c["album_mid"].s();
+            if (d.albumId.empty()) d.albumId = c["mid"].s();
+            d.artist = !c["singerName"].s().empty() ? c["singerName"].s() : c["singer_name"].s();
+            if (d.artist.empty()) d.artist = pv_join_names(c["singer_list"]);
+            if (d.artist.empty()) d.artist = pv_join_names(c["singer"]);
+            d.year = pv_year4(!c["publicTime"].s().empty() ? c["publicTime"].s() : c["pub_time"].s());
+            d.coverUrl = pv_upgrade_qq_pic(c["albumPic"].s(), "R500x500");
+            if (d.coverUrl.empty() && !d.albumId.empty())
+                d.coverUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000" + d.albumId + ".jpg";
+            if (!d.album.empty() && !d.coverUrl.empty()) out.push_back(std::move(d));
+        }
+    }
+    const rta::net::Json& cpSongs = j["data"]["song"]["list"];
+    if (cpSongs.type == rta::net::Json::Arr) {
+        for (size_t i = 0; i < cpSongs.size() && out.size() < 20; ++i) {
+            const auto& c = cpSongs.at(i);
+            Candidate d;
+            d.source = "qq";
+            d.title = c["songname"].s();
+            if (d.title.empty()) d.title = c["name"].s();
+            d.artist = pv_join_names(c["singer"]);
+            d.album = c["albumname"].s();
+            d.albumId = c["albummid"].s();
+            d.songId = c["songmid"].s();
+            const double interval = c["interval"].n();
+            d.durationMs = interval > 0.0 ? (int)(interval * 1000.0) : 0;
+            if (!d.albumId.empty())
+                d.coverUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000" + d.albumId + ".jpg";
+            if (!d.album.empty() && !d.coverUrl.empty()) out.push_back(std::move(d));
+        }
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // 网易云搜索
 // ---------------------------------------------------------------------------
+inline std::string pv_cover_host_url(const std::string& url) {
+    const char* value = std::getenv("RLPLAYER_COVER_HOST");
+    if (!value || !*value) return url;
+    std::string host = value;
+    while (!host.empty() && host.back() == '/') host.pop_back();
+    const size_t scheme = url.find("://");
+    const size_t path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
+    return host + (path == std::string::npos ? std::string() : url.substr(path));
+}
 
 // 表单体(UTF-8 百分号编码自己做;body 不经 http_client 的 path 编码,无双重编码问题)。
 inline std::string netease_build_search_body(const std::string& query) {
@@ -399,7 +486,7 @@ inline std::vector<Candidate> parse_netease_search(const std::string& text, std:
 inline std::vector<Candidate> search_netease(const std::string& query, std::string& err) {
     err.clear();
     const rta::net::HttpResponse resp = rta::net::http_post(
-        "https://music.163.com/api/search/get", netease_build_search_body(query),
+        pv_cover_host_url("https://music.163.com/api/search/get"), netease_build_search_body(query),
         { "User-Agent: Mozilla/5.0" },
         "application/x-www-form-urlencoded", 15000);
     if (resp.status == 0) { err = "netease search: 网络请求失败: " + resp.error; return {}; }
@@ -1303,7 +1390,7 @@ inline std::vector<Candidate> search_dizzylab_query(const ProviderQuery& pq, std
 // GET https://lrclib.net/api/get?track_name=&artist_name=&album_name=&duration=(秒)
 inline std::string lrclib_build_get_url(const std::string& title, const std::string& artist,
                                         const std::string& album, int durationSec) {
-    return "https://lrclib.net/api/get?track_name=" + percent_enc_utf8(title) +
+    return pv_cover_host_url("https://lrclib.net/api/get") + "?track_name=" + percent_enc_utf8(title) +
            "&artist_name=" + percent_enc_utf8(artist) +
            "&album_name=" + percent_enc_utf8(album) +
            "&duration=" + std::to_string(durationSec < 0 ? 0 : durationSec);
@@ -1311,13 +1398,13 @@ inline std::string lrclib_build_get_url(const std::string& title, const std::str
 
 // GET https://lrclib.net/api/search?track_name=&artist_name=
 inline std::string lrclib_build_search_url(const std::string& title, const std::string& artist) {
-    return "https://lrclib.net/api/search?track_name=" + percent_enc_utf8(title) +
+    return pv_cover_host_url("https://lrclib.net/api/search") + "?track_name=" + percent_enc_utf8(title) +
            "&artist_name=" + percent_enc_utf8(artist);
 }
 
 // GET https://music.163.com/api/song/lyric?id=<id>&lv=-1&kv=-1&tv=-1
 inline std::string netease_build_lyric_url(long long songId) {
-    return "https://music.163.com/api/song/lyric?id=" + std::to_string(songId) + "&lv=-1&kv=-1&tv=-1";
+    return pv_cover_host_url("https://music.163.com/api/song/lyric") + "?id=" + std::to_string(songId) + "&lv=-1&kv=-1&tv=-1";
 }
 
 // QQ 歌词信封。✅ 已验证(2026-10-21 晚,probe_qq_lyric.js):param {"songMID":<歌曲级 mid>}

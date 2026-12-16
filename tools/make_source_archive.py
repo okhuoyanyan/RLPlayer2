@@ -22,7 +22,7 @@ import sys
 import tempfile
 import zipfile
 
-ROOTS = ('src', 'tests', 'tools', 'res', 'data', 'third_party/webview2',
+ROOTS = ('src', 'tests', 'tools', 'res', 'data', 'cloudcore', 'third_party/webview2',
          'third_party/sacd-reference')
 ROOT_FILES = ('CMakeLists.txt', 'LICENSE', 'README.md', 'README.txt',
               'THIRD-PARTY-NOTICES.txt', 'OPRA-NOTICE.txt', 'verify.ps1',
@@ -39,8 +39,15 @@ SACD_FILES = tuple('third_party/sacd-reference/' + name for name in (
 DATA_FILES = ('data/opra_index.json', 'data/webview2-runtime-pin.json') + tuple('data/i18n/' + lang + '.json'
                                              for lang in ('ar','en','es','fr','ja','ru'))
 TEST_FIXTURE_FILES = ('tests/fixtures/waveform336.flac',)
+CLOUDCORE_CACHE_SOURCES = tuple('cloudcore/internal/cache/' + name + '.go' for name in (
+    'keyed_cache', 'type', 'typed_cache', 'utils', 'weak_cache'))
 REQUIRED = ROOT_FILES[:8] + ('src/version.h', 'res/rlplayer.ico', 'res/rlplayer.rc.in') + \
-           WEBVIEW_FILES + SACD_FILES + DATA_FILES + TEST_FIXTURE_FILES
+           WEBVIEW_FILES + SACD_FILES + DATA_FILES + TEST_FIXTURE_FILES + CLOUDCORE_CACHE_SOURCES + (
+               'cloudcore/LICENSE', 'cloudcore/go.mod', 'cloudcore/go.sum',
+               'cloudcore/rlcloud/api.go', 'cloudcore/rlcloud/range.go',
+               'cloudcore/rlcloud/storage.go', 'cloudcore/rlcloud/drivers.go',
+               'cloudcore/rlcloud/rclone_read.go', 'cloudcore/rlcloud/rclone_oauth.go',
+               'cloudcore/RCLONE-LICENSE.txt')
 CODE_EXTENSIONS = {'.h','.hpp','.hh','.hxx','.c','.cc','.cpp','.cxx','.cu','.cuh',
                    '.inc','.inl','.ipp','.tcc','.in','.cmake','.def','.rc','.manifest',
                    '.ps1','.py','.js','.mjs','.cjs','.ts','.sh','.bat','.cmd',
@@ -99,10 +106,14 @@ def excluded_reason(rel: str) -> str | None:
     p = Path(rel)
     parts = tuple(x.lower() for x in p.parts)
     name = parts[-1]
+    if rel == 'cloudcore/public/dist/README.md':
+        return None  # upstream go:embed all:dist requires this source asset
     if name == '.env' or name.startswith('.env.') or name in SECRET_BASENAMES or \
        name.endswith('.key') or (name.startswith('private') and name.endswith('.pem')):
         return 'secret-name'
-    if any(x in SKIP_DIRS or x.startswith('build-') or x.startswith('build_') for x in parts[:-1]):
+    if rel not in CLOUDCORE_CACHE_SOURCES and any(
+        x in SKIP_DIRS or x.startswith('build-') or x.startswith('build_') for x in parts[:-1]
+    ):
         return 'state/cache/build/secret-directory'
     if '.bak' in name or name.endswith(('~','.orig','.rej','.tmp','.temp')):
         return 'backup/temporary-file'
@@ -115,6 +126,11 @@ def excluded_reason(rel: str) -> str | None:
         return None if p.suffix.lower() in {'.ico','.png','.rc','.in','.manifest'} else 'unreviewed-resource'
     if rel.startswith('data/'):
         return None if rel in DATA_FILES else 'unreviewed-data/runtime-state'
+    if rel.startswith('cloudcore/'):
+        if rel in ('cloudcore/go.mod', 'cloudcore/go.sum', 'cloudcore/README-RLPlayer.md',
+                   'cloudcore/RCLONE-LICENSE.txt') or name == 'license':
+            return None
+        return None if p.suffix == '.go' else 'unreviewed-cloudcore-resource'
     if rel.startswith('third_party/webview2/'):
         return None if rel in WEBVIEW_FILES else 'unreviewed-vendor-resource'
     if rel.startswith('third_party/sacd-reference/'):

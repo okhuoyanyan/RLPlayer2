@@ -121,6 +121,7 @@ struct ArtworkOpts {
     // 全名四源都落空时，退回「主艺人」(A & B / A feat. B 里的 A)再跑一遍同一条链。
     // 真实库实测：245 位里 106 位无头像，其中 43 位靠这条救回来(见 art_primary_artist)。
     bool splitPrimary = true;
+    bool allowCloudMasterFallback = false;
     const char* onlySource = nullptr;        // 调试/实测：只跑一个源
     // 域名兜底(自动化测试用不可达地址验证「断网不崩、不写脏负缓存」)。
     // neteaseHost 与 rtaweb.cpp 既有环境变量 RLPLAYER_ARTISTIMG_HOST 同义。
@@ -209,8 +210,31 @@ inline const char* art_fold_latin(unsigned long cp) {
 //   * 首尾与内部连续空白折叠成单个空格；
 //   * ASCII 大写 → 小写；
 //   * 全角 ASCII(!..~、U+3000)折成半角(日文艺人名里全角括号常见)；
+inline unsigned long art_fold_confusable_cp(unsigned long cp, bool hasLatin) {
+    if (cp == 0x2018u || cp == 0x2019u || cp == 0x02BCu || cp == 0xFF07u) return '\'';
+    if (cp == 0x201Cu || cp == 0x201Du) return '"';
+    if (cp == 0x2013u || cp == 0x2014u) return '-';
+    if (!hasLatin) return cp;
+    switch (cp) {
+        case 0x0410u: return 'A'; case 0x0430u: return 'a';
+        case 0x0412u: return 'B'; case 0x0421u: return 'C'; case 0x0441u: return 'c';
+        case 0x0415u: return 'E'; case 0x0435u: return 'e';
+        case 0x041Du: return 'H'; case 0x0406u: return 'I'; case 0x0456u: return 'i';
+        case 0x041Au: return 'K'; case 0x043Au: return 'k';
+        case 0x041Cu: return 'M';
+        case 0x041Eu: return 'O'; case 0x043Eu: return 'o';
+        case 0x0420u: return 'P'; case 0x0440u: return 'p';
+        case 0x0422u: return 'T';
+        case 0x0425u: return 'X'; case 0x0445u: return 'x';
+        case 0x0443u: return 'y';
+        default: return cp;
+    }
+}
+
 //   * **不去标点** —— 「周杰伦.」(网易云粉丝号)归一化后仍 != 「周杰伦」，正是我们要的。
 inline std::string art_norm_name(const std::string& s) {
+    bool hasLatin = false;
+    for (unsigned char c : s) if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { hasLatin = true; break; }
     std::string o;
     o.reserve(s.size());
     bool lastSpace = true;                    // 连首部空白一起吃掉
@@ -232,6 +256,7 @@ inline std::string art_norm_name(const std::string& s) {
         }
         if (cp == 0x3000u) cp = ' ';                       // 全角空格
         if (cp >= 0xFF01u && cp <= 0xFF5Eu) cp -= 0xFEE0u; // 全角 ASCII
+        cp = art_fold_confusable_cp(cp, hasLatin);
         // 拉丁重音折成无音标字母：实测 "Orquesta de Camara Promusica de Malaga"(标签) 与
         // QQ 的 "Orquesta de Cámara Promúsica de Málaga" 是同一个人，只差音标 ——
         // 不做这一步就会「宁可留空」。折叠只影响比较，不改显示名。
@@ -373,22 +398,37 @@ struct ArtArtistCandidate {
     std::string pageUrl;
     std::string bio;
     bool fanAccount = false; // 网易云的粉丝号(有 accountId 字段) —— 精确匹配后仍优先排除
+    int recordings = 0;
 };
 
-// 精确匹配挑选(核心防错位规则)：
-//   ① 名字归一化后完全相等；若有多条，优先 fanAccount=false 的第一条；
-//   ② allowFuzzy 时才退化为包含匹配；
-//   ③ 都没有 → nullptr(宁可留空，不贴别人的脸)。
+// 精确重名时需要正式艺人账户或明显更完整的录音目录作为额外证据。
+// allowFuzzy 只用于显式开启的调试场景。
 inline const ArtArtistCandidate* art_pick_artist(const std::vector<ArtArtistCandidate>& list,
                                                  const std::string& query, bool allowFuzzy) {
-    const ArtArtistCandidate* exact = nullptr;
+    std::vector<const ArtArtistCandidate*> exact;
+    std::set<std::string> ids;
     for (const ArtArtistCandidate& c : list) {
         if (!art_name_equal(c.name, query)) continue;
         if (c.imageUrl.empty() && c.bio.empty()) continue;
-        if (!c.fanAccount) return &c;
-        if (!exact) exact = &c;
+        if (!c.id.empty() && !ids.insert(c.id).second) continue;
+        exact.push_back(&c);
     }
-    if (exact) return exact;
+    if (exact.size() > 1) {
+        const auto raw = art_trim_name(query);
+        if (std::any_of(exact.begin(), exact.end(), [&](const auto* c) {return art_trim_name(c->name) == raw;}))
+            std::erase_if(exact, [&](const auto* c) {return art_trim_name(c->name) != raw;});
+    }
+    if (exact.size() == 1) return exact.front();
+    if (!exact.empty()) {
+        std::sort(exact.begin(), exact.end(), [](const auto* a, const auto* b) { return a->recordings > b->recordings; });
+        if (exact[0]->recordings >= 20 && exact[1]->recordings > 0 &&
+            static_cast<long long>(exact[0]->recordings) >= 4LL * exact[1]->recordings)
+            return exact.front();
+        const auto real = std::find_if(exact.begin(), exact.end(), [](const auto* c) {return !c->fanAccount;});
+        if (real != exact.end() && std::none_of(real + 1, exact.end(), [](const auto* c) {return !c->fanAccount;}))
+            return *real;
+        return nullptr;
+    }
     if (!allowFuzzy) return nullptr;
     for (const ArtArtistCandidate& c : list) {
         if (c.fanAccount) continue;
@@ -413,6 +453,7 @@ inline std::vector<ArtArtistCandidate> art_parse_netease_artists(const std::stri
         c.imageUrl = a["picUrl"].s();
         if (c.id.empty() || c.name.empty()) continue;
         c.fanAccount = a.has("accountId") && a["accountId"].type != rta::net::Json::Null;
+        c.recordings = static_cast<int>(std::clamp(a["musicSize"].n(), 0.0, 1000000.0));
         c.pageUrl = "https://music.163.com/#/artist?id=" + c.id;
         out.push_back(std::move(c));
     }
@@ -434,6 +475,8 @@ inline std::vector<ArtArtistCandidate> art_parse_qq_singers(const std::string& t
         c.name = s["singerName"].s();
         c.imageUrl = s["singerPic"].s();
         if (c.id.empty() || c.name.empty()) continue;
+        c.recordings = static_cast<int>(std::clamp(s["songNum"].n(), 0.0, 1000000.0));
+        if (c.imageUrl.starts_with("http://y.gtimg.cn/")) c.imageUrl.insert(4, "s");
         if (c.imageUrl.empty())
             c.imageUrl = "https://y.qq.com/music/photo_new/T001R300x300M000" + c.id + ".jpg";
         c.pageUrl = "https://y.qq.com/n/ryqq/singer/" + c.id;
@@ -744,18 +787,20 @@ struct ArtNegCache {
     bool present = false;
     bool fresh = false;
     long long ts = 0;
+    int revision = 0;
     std::vector<ArtNegEntry> entries;
 };
 
-inline ArtNegCache art_neg_read(const std::string& path, long long ttlSec, long long nowSec) {
+inline constexpr int art_artist_neg_revision() { return 3; }
+
+inline ArtNegCache art_neg_parse(const std::string& text, long long ttlSec, long long nowSec) {
     ArtNegCache n;
-    std::string text;
-    if (!art_read_file(path, text, 64u * 1024u)) return n;
     n.present = true;
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
         if (line.rfind("ts=", 0) == 0) { n.ts = std::atoll(line.c_str() + 3); continue; }
+        if (line.rfind("revision=", 0) == 0) { n.revision = std::atoi(line.c_str() + 9); continue; }
         if (line.rfind("src=", 0) != 0) continue;
         ArtNegEntry e;
         const size_t sp = line.find(' ');
@@ -766,13 +811,19 @@ inline ArtNegCache art_neg_read(const std::string& path, long long ttlSec, long 
         if (r != std::string::npos) e.reason = line.substr(r + 7);
         n.entries.push_back(std::move(e));
     }
-    n.fresh = (nowSec - n.ts) <= ttlSec;
+    n.fresh = n.revision == art_artist_neg_revision() && n.ts > 0 && n.ts <= nowSec &&
+        nowSec - n.ts <= ttlSec && !n.entries.empty();
     return n;
+}
+
+inline ArtNegCache art_neg_read(const std::string& path, long long ttlSec, long long nowSec) {
+    std::string text;
+    return art_read_file(path, text, 64u * 1024u) ? art_neg_parse(text, ttlSec, nowSec) : ArtNegCache{};
 }
 
 inline std::string art_neg_render(long long nowSec, const std::vector<ArtSourceTry>& tried) {
     std::ostringstream o;
-    o << "ts=" << nowSec << "\n";
+    o << "ts=" << nowSec << "\nrevision=" << art_artist_neg_revision() << "\n";
     for (const ArtSourceTry& t : tried)
         o << "src=" << t.source << " kind=" << (t.transient ? "fail" : "miss")
           << " reason=" << art_oneline(t.reason) << "\n";
@@ -832,7 +883,13 @@ struct ArtFetchOut {
     bool ok = false;
     bool transient = false;
     std::string bytes, url, reason;
+    std::string matchedArtist, artistId, evidence;
 };
+
+inline bool art_search_denied(int status);
+inline std::string art_artist_credit(const std::string& rawName);
+inline std::string art_netease_art_size(std::string url, int edge = 640);
+inline std::string art_cover_host_url(const std::string& url, const std::string& host);
 
 inline std::string art_env(const char* name) {
     const char* v = std::getenv(name);
@@ -890,16 +947,21 @@ inline ArtFetchOut art_src_netease_artist(const std::string& name, const Artwork
     q.body = "s=" + percent_enc_utf8(name) + "&type=100&limit=5&offset=0";
     q.headers = { "User-Agent: Mozilla/5.0", "Referer: " + base + "/" };
     q.contentType = "application/x-www-form-urlencoded";
-    q.timeoutMs = std::max(500, std::min(opts.perSourceMs, budgetMs));
+    q.timeoutMs = std::min(opts.perSourceMs, budgetMs);
+    rta::net::HttpBudgetScope providerBudget(q.timeoutMs);
     const rta::net::HttpResponse resp = art_http(q);
     if (resp.status != 200) {
-        out.transient = (resp.status == 0 || resp.status >= 500);
+        out.transient = art_search_denied(resp.status);
         out.reason = "搜索 HTTP " + std::to_string(resp.status) +
                      (resp.error.empty() ? "" : (" " + resp.error));
         return out;
     }
-    const std::vector<ArtArtistCandidate> list =
-        art_parse_netease_artists(std::string(resp.body.begin(), resp.body.end()));
+    const std::string body(resp.body.begin(), resp.body.end());
+    const auto payload = rta::net::json_parse(body);
+    if (payload.type != rta::net::Json::Obj || (payload.has("code") && payload["code"].n() != 200)) {
+        out.transient = true; out.reason = "网易艺人查询未返回有效结果"; return out;
+    }
+    const auto list = art_parse_netease_artists(body);
     if (list.empty()) { out.reason = "搜索 0 条艺人"; return out; }
     const ArtArtistCandidate* hit = art_pick_artist(list, name, opts.allowFuzzy);
     if (!hit) {
@@ -907,10 +969,13 @@ inline ArtFetchOut art_src_netease_artist(const std::string& name, const Artwork
                      art_oneline(list.front().name) + ")";
         return out;
     }
-    ArtFetchOut dl = art_download_image(hit->imageUrl,
+    ArtFetchOut dl = art_download_image(art_netease_art_size(hit->imageUrl, 400),
                                         { "User-Agent: Mozilla/5.0", "Referer: " + base + "/" },
                                         opts, budgetMs);
     if (!dl.ok) { dl.reason = "候选「" + art_oneline(hit->name) + "」" + dl.reason; return dl; }
+    dl.matchedArtist = hit->name;
+    dl.artistId = hit->id;
+    dl.evidence = "artist-name+provider-catalog";
     return dl;
 }
 
@@ -927,6 +992,13 @@ inline std::string art_qq_search_body(const std::string& name) {
     return o.str();
 }
 
+inline bool art_qq_search_refused(const std::string& body, const char* request) {
+    const auto payload = rta::net::json_parse(body);
+    const auto& service = payload[request];
+    return payload.type != rta::net::Json::Obj || (payload.has("code") && payload["code"].n() != 0) ||
+        (service.has("code") && service["code"].n() != 0);
+}
+
 inline ArtFetchOut art_src_qq_artist(const std::string& name, const ArtworkOpts& opts, int budgetMs) {
     ArtFetchOut out;
     const std::string base = art_trim_host(opts.qqHost.empty()
@@ -938,25 +1010,63 @@ inline ArtFetchOut art_src_qq_artist(const std::string& name, const ArtworkOpts&
     q.body = art_qq_search_body(name);
     q.headers = { "User-Agent: Mozilla/5.0", "Referer: https://y.qq.com/" };
     q.contentType = "application/json";
-    q.timeoutMs = std::max(500, std::min(opts.perSourceMs, budgetMs));
+    q.timeoutMs = std::min(opts.perSourceMs, budgetMs);
+    rta::net::HttpBudgetScope providerBudget(q.timeoutMs);
     const rta::net::HttpResponse resp = art_http(q);
     if (resp.status != 200) {
-        out.transient = (resp.status == 0 || resp.status >= 500);
+        out.transient = art_search_denied(resp.status);
         out.reason = "搜索 HTTP " + std::to_string(resp.status) +
                      (resp.error.empty() ? "" : (" " + resp.error));
         return out;
     }
-    const std::vector<ArtArtistCandidate> list =
-        art_parse_qq_singers(std::string(resp.body.begin(), resp.body.end()));
+    const std::string body(resp.body.begin(), resp.body.end());
+    std::vector<ArtArtistCandidate> list = art_qq_search_refused(body, "req")
+        ? std::vector<ArtArtistCandidate>{}
+        : art_parse_qq_singers(body);
+    bool fromSmartbox = false;
+    if (list.empty() && base.empty() && opts.qqImageHost.empty() &&
+        !art_http_hook() && art_env("RLPLAYER_NET_TESTS") != "0") {
+        ArtHttpRequest sb;
+        sb.method = "GET";
+        sb.url = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?is_xml=0&format=json&key=" + percent_enc_utf8(name);
+        sb.headers = { "User-Agent: Mozilla/5.0", "Referer: https://y.qq.com/" };
+        sb.timeoutMs = std::min(opts.perSourceMs, budgetMs);
+        rta::net::HttpBudgetScope sbBudget(sb.timeoutMs);
+        const rta::net::HttpResponse sbResp = art_http(sb);
+        if (sbResp.status == 200) {
+            const auto sj = rta::net::json_parse(std::string(sbResp.body.begin(), sbResp.body.end()));
+            const auto& items = sj["data"]["singer"]["itemlist"];
+            if (items.type == rta::net::Json::Arr) {
+                for (size_t i = 0; i < items.size(); ++i) {
+                    const auto& it = items.at(i);
+                    ArtArtistCandidate c;
+                    c.id = it["mid"].s();
+                    c.name = it["name"].s();
+                    c.imageUrl = pv_upgrade_qq_pic(it["pic"].s(), "R500x500");
+                    if (c.imageUrl.empty() && !c.id.empty())
+                        c.imageUrl = "https://y.gtimg.cn/music/photo_new/T001R500x500M000" + c.id + ".jpg";
+                    if (!c.name.empty() && !c.imageUrl.empty()) list.push_back(std::move(c));
+                }
+                fromSmartbox = !list.empty();
+            }
+        }
+    }
+    if (!fromSmartbox && art_qq_search_refused(body, "req")) {
+        out.transient = true; out.reason = "QQ 歌手查询未返回有效结果"; return out;
+    }
     if (list.empty()) { out.reason = "搜索 0 条歌手"; return out; }
     const ArtArtistCandidate* hit = art_pick_artist(list, name, opts.allowFuzzy);
     if (!hit) { out.reason = "无同名歌手(首个=" + art_oneline(list.front().name) + ")"; return out; }
     std::string img = hit->imageUrl;                  // singerPic 是 T001R150x150…
-    const size_t p = img.find("150x150");             // 换成 300x300 同 id 取更大图(实测 200)
-    if (p != std::string::npos) img.replace(p, 7, "300x300");
+    const size_t p = img.find("150x150");             // 换成更大尺寸同 id 取大图
+    if (p != std::string::npos) img.replace(p, 7, base.empty() ? "500x500" : "300x300");
+    img = art_cover_host_url(img, opts.qqImageHost);
     ArtFetchOut dl = art_download_image(img, { "User-Agent: Mozilla/5.0", "Referer: https://y.qq.com/" },
                                         opts, budgetMs);
     if (!dl.ok) { dl.reason = "候选「" + art_oneline(hit->name) + "」" + dl.reason; return dl; }
+    dl.matchedArtist = hit->name;
+    dl.artistId = hit->id;
+    dl.evidence = "artist-name+provider-catalog";
     return dl;
 }
 
@@ -1007,22 +1117,34 @@ inline std::atomic<long long>& art_discogs_cool_until() {
     static std::atomic<long long> t{0};
     return t;
 }
-inline std::mutex& art_discogs_mtx() { static std::mutex m; return m; }
+inline std::timed_mutex& art_discogs_mtx() { static std::timed_mutex m; return m; }
 inline std::chrono::steady_clock::time_point& art_discogs_last() {
     static std::chrono::steady_clock::time_point t{};
     return t;
 }
-inline void art_discogs_throttle() {
-    if (art_http_hook()) return;                  // 离线测试不真睡
-    std::unique_lock<std::mutex> lk(art_discogs_mtx(), std::defer_lock);
-    if (!rta::net::http_budget_lock(lk)) return;
-    auto& last = art_discogs_last();
+inline bool art_discogs_throttle_budget(int budgetMs) {
+    if (art_http_hook()) return true;            // 离线测试不真睡
+    if ((long long)std::time(nullptr) < art_discogs_cool_until().load()) return false;
     const auto now = std::chrono::steady_clock::now();
+    const auto capMs = std::max(100, std::min(budgetMs, 3000));
+    const auto deadline = now + std::chrono::milliseconds(capMs);
+    std::unique_lock<std::timed_mutex> lk(art_discogs_mtx(), std::defer_lock);
+    if (!lk.try_lock_until(deadline)) return false;
+    if ((long long)std::time(nullptr) < art_discogs_cool_until().load()) return false;
+    auto& last = art_discogs_last();
     if (last.time_since_epoch().count() != 0) {
-        const auto wait = std::chrono::milliseconds(2500) - (now - last);
-        if (wait.count() > 0 && !rta::net::http_budget_sleep(wait)) return;
+        const auto wait = std::chrono::milliseconds(2500) - (std::chrono::steady_clock::now() - last);
+        if (wait.count() > 0) {
+            if (std::chrono::steady_clock::now() + wait >= deadline) return false;
+            if (!rta::net::http_budget_sleep(wait)) return false;
+        }
     }
+    if (std::chrono::steady_clock::now() >= deadline) return false;
     last = std::chrono::steady_clock::now();
+    return true;
+}
+inline void art_discogs_throttle() {
+    art_discogs_throttle_budget(3000);
 }
 
 // Discogs 搜索 + 详情两步的公共实现(头像与简介都用它，避免两套节流/解析)。
@@ -1048,7 +1170,11 @@ inline ArtDiscogsLookup art_discogs_lookup(const std::string& name, const Artwor
     const std::string root = base.empty() ? "https://api.discogs.com" : base;
     const std::vector<std::string> hdr = { std::string("User-Agent: ") + pv_user_agent() };
 
-    art_discogs_throttle();
+    if (!art_discogs_throttle_budget(std::min(budgetMs, 3000))) {
+        out.transient = true;
+        out.reason = "Discogs 限频等待超出预算";
+        return out;
+    }
     ArtHttpRequest q;
     q.method = "GET";
     q.url = root + "/database/search?q=" + percent_enc_utf8(name) + "&type=artist&per_page=5";
@@ -1073,7 +1199,11 @@ inline ArtDiscogsLookup art_discogs_lookup(const std::string& name, const Artwor
     const ArtArtistCandidate* hit = art_pick_artist(list, name, opts.allowFuzzy);
     if (!hit) { out.reason = "无同名艺人(首个=" + art_oneline(list.front().name) + ")"; return out; }
 
-    art_discogs_throttle();
+    if (!art_discogs_throttle_budget(std::min(budgetMs, 3000))) {
+        out.transient = true;
+        out.reason = "Discogs 限频等待超出预算";
+        return out;
+    }
     ArtHttpRequest dq;
     dq.method = "GET";
     dq.url = root + "/artists/" + hit->id;
@@ -1142,7 +1272,7 @@ inline std::vector<const ArtArtistSource*> art_artist_image_plan(const ArtworkOp
 inline ArtistImageResult artwork_fetch_artist_image(const std::string& rawName,
                                                     const ArtworkOpts& opts) {
     ArtistImageResult res;
-    const std::string name = art_trim_name(rawName);
+    const std::string name = art_artist_credit(rawName);
     if (name.empty()) {
         ArtSourceTry t;
         t.source = "-";
@@ -1890,6 +2020,8 @@ inline unsigned long art_fold_cjk_t2s(unsigned long cp) {
         case 0x6A02: return 0x4E50;   // 樂→乐
         case 0x7121: return 0x65E0;   // 無→无
         case 0x70BA: return 0x4E3A;   // 為→为
+        case 0x842C: return 0x4E07;   // 萬→万
+        case 0x9EBC: return 0x4E48;   // 麼→么
         case 0x5CF6: return 0x5C9B;   // 島→岛
         case 0x6FA4: return 0x6CFD;   // 澤→泽
         case 0x5BAE: return 0x5BAB;   // 宮→宫
@@ -2024,6 +2156,10 @@ inline std::string art_name_key(const std::string& raw) {
         noParen.append(raw, i, n);
         i += n;
     }
+    bool hasLatin = false;
+    for (unsigned char ch : noParen) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) { hasLatin = true; break; }
+    }
     std::string o;
     o.reserve(noParen.size());
     for (size_t i = 0; i < noParen.size();) {
@@ -2050,9 +2186,13 @@ inline std::string art_name_key(const std::string& raw) {
                                     : (unsigned long)(c & 0x07u);
         for (size_t k = 1; k < n; ++k)
             cp = (cp << 6) | (unsigned long)((unsigned char)noParen[i + k] & 0x3Fu);
-        if (cp == 0x3000u) { ++i; i += 0; continue; }                 // 全角空格丢掉
+        if (cp == 0x3000u) { i += n; continue; }                       // 全角空格丢掉
         if (cp == 0x30FBu || cp == 0x00B7u || cp == 0x2027u) { i += n; continue; }  // ・ · ‧
+        if (cp == 0x2018u || cp == 0x2019u || cp == 0x02BCu || cp == 0xFF07u ||
+            cp == 0x201Cu || cp == 0x201Du || cp == 0x2013u || cp == 0x2014u) { i += n; continue; }
         if (cp >= 0xFF01u && cp <= 0xFF5Eu) cp -= 0xFEE0u;             // 全角 ASCII
+        cp = art_fold_confusable_cp(cp, hasLatin);
+        if (cp >= 'A' && cp <= 'Z') cp = (unsigned long)(cp - 'A' + 'a');
         cp = art_fold_cjk_t2s(cp);
         if (cp < 0x80u) { o += (char)cp; i += n; continue; }
         if (cp < 0x800u) {
@@ -2903,11 +3043,26 @@ inline ArtPageVerdict art_page_gate(const std::string& pageUrl, const std::strin
 // 这正是它漏掉的真实缺口。
 //
 // 落盘不在这里做（单一写者仍是 rtaweb 的 apifill_write_blob），这里只返回**校验通过的字节**。
+#include "music_art_identity.h"
+
+inline std::string art_artist_credit(const std::string& rawName) {
+    auto name = art_music_identity({}, rawName).artist;
+    const auto parts = art_dash_parts(name);
+    if (parts.size() == 3 && art_release_year(parts[1])) {
+        const auto marker = parts[2].find(" (");
+        if (marker != std::string::npos && art_release_key(parts[0]) == art_release_key(parts[2].substr(0, marker)))
+            return parts[0];
+    }
+    return name;
+}
+
 struct ArtMultiResult {
     bool ok = false;
     std::string source, url, page, reason;
     // 仅封面成功时，从实际命中图片所属的核验候选取证；头像路径为空。
-    std::string matchedAlbum, matchedArtist, releaseId;
+    std::string matchedAlbum, matchedArtist, releaseId, matchedYear;
+    std::string recordingId, artistId, evidence, mime;
+    int matchedTrackCount = 0;
     std::string bytes;
     int w = 0, h = 0;
     std::vector<ArtSourceTry> tried;      // 逐源留痕（source/ok/reason/ms）
@@ -2926,7 +3081,7 @@ struct ArtMultiResult {
 };
 
 // A changed chain must be allowed to retry misses recorded by older versions.
-inline constexpr int art_cover_chain_revision() { return 2; }
+inline constexpr int art_cover_chain_revision() { return 4; }
 
 // MusicBrainz's public service requires at most one request per second. Pace
 // actual dispatch, not future reservations: worker wake-up jitter must not turn
@@ -2973,6 +3128,8 @@ inline std::string art_cover_host_url(const std::string& url, const std::string&
 struct ArtCoverSearch {
     std::vector<std::string> urls;
     std::map<std::string, Candidate> verifiedByUrl;
+    std::map<std::string, std::string> evidenceByUrl;
+    std::map<std::string, int> trackCountById;
     std::string why;
     bool transient = false;
     int cands = 0;          // 该源返回的原始候选条数（调试用）
@@ -2981,7 +3138,67 @@ struct ArtCoverSearch {
 // 可信发行凭证必须同时核对专辑与完整艺人。保留括号里的发行版本，
 // 不拿歌曲标题冒充专辑，不把缺艺人当作同一艺人，不截取主艺人猜合作版。
 inline bool art_cover_cand_ok(const Candidate& c, const std::string& album, const std::string& artist) {
-    return !c.coverUrl.empty() && art_name_equal(c.album, album) && art_name_equal(c.artist, artist);
+    return !art_trim_name(album).empty() && !c.coverUrl.empty() && art_name_same_loose(c.artist, artist) &&
+        art_release_matches(art_music_identity(album, artist), c.album);
+}
+
+inline bool art_search_denied(int status) {
+    return status == 0 || status == 401 || status == 403 || status == 429 || status >= 500;
+}
+
+inline std::string art_cover_format(const std::string& bytes) {
+    if (bytes.starts_with("\x89PNG")) return "image/png";
+    if (bytes.starts_with("\xFF\xD8")) return "image/jpeg";
+    if (bytes.starts_with("GIF")) return "image/gif";
+    if (bytes.size() > 12 && bytes.starts_with("RIFF") && bytes.compare(8, 4, "WEBP") == 0) return "image/webp";
+    return {};
+}
+
+inline std::string art_netease_art_size(std::string url, int edge) {
+    const auto parts = art_url_parts(url);
+    if (!parts.valid || (!parts.host.ends_with(".music.126.net") && !parts.host.ends_with(".music.127.net")))
+        return url;
+    if (parts.scheme == "http") url.replace(0, 4, "https");
+    const auto fragment = url.find('#');
+    const auto query = url.find('?');
+    const std::string size = "param=" + std::to_string(edge) + "y" + std::to_string(edge);
+    const auto item = url.find("param=", query);
+    if (item == std::string::npos || (url[item - 1] != '?' && url[item - 1] != '&'))
+        url.insert(fragment == std::string::npos ? url.size() : fragment,
+            (query == std::string::npos ? "?" : "&") + size);
+    else {
+        const auto end = url.find_first_of("&#", item);
+        url.replace(item, end == std::string::npos ? url.size() - item : end - item, size);
+    }
+    return url;
+}
+
+inline std::string art_itunes_cover_size(std::string url) {
+    if (const auto size = url.find("/1200x1200bb."); size != std::string::npos)
+        url.replace(size, sizeof("/1200x1200bb")-1, "/640x640bb");
+    return url;
+}
+
+inline std::string art_netease_release_year(const rta::net::Json& value) {
+    if (value.type != rta::net::Json::Num || value.n() < -62135596800000.0 || value.n() > 4102444800000.0) return {};
+    using namespace std::chrono;
+    const auto date = year_month_day(floor<days>(sys_time<milliseconds>(milliseconds(static_cast<long long>(value.n())))));
+    const int y = static_cast<int>(date.year());
+    return y >= 1800 && y <= 2100 ? std::to_string(y) : std::string();
+}
+
+inline Candidate art_netease_release(const rta::net::Json& item) {
+    Candidate candidate;
+    candidate.source = "netease";
+    candidate.albumId = item["id"].s();
+    if (candidate.albumId.empty() || candidate.albumId.find_first_not_of("0123456789") != std::string::npos) return {};
+    candidate.album = item["name"].s();
+    const auto& artists = item["artists"];
+    candidate.artist = artists.type == rta::net::Json::Arr && artists.size()
+        ? pv_join_names(artists) : item["artist"]["name"].s();
+    candidate.coverUrl = art_netease_art_size(item["picUrl"].s());
+    candidate.year = art_netease_release_year(item["publishTime"]);
+    return candidate;
 }
 
 // 按注册表 Cover 顺序取候选：dizzylab → qq → netease → itunes。
@@ -2991,15 +3208,21 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
                                               const ArtworkOpts& opts, int budgetMs) {
     ArtCoverSearch out;
     if (art_trim_name(album).empty() || art_trim_name(artist).empty()) { out.why = "缺少可信专辑名或完整艺人"; return out; }
+    const ArtMusicIdentity wanted = art_music_identity(album, artist);
+    if (wanted.artist.empty()) { out.why = "缺少可信发行艺人"; return out; }
     const int to = std::min(opts.perSourceMs, budgetMs);
     const std::string host = src == "qq" ? opts.qqHost : src == "netease" ? opts.neteaseHost :
         src == "dizzylab" ? opts.dizzylabHost : src == "discogs" ? opts.discogsHost :
         src == "musicbrainz" ? opts.musicbrainzHost : std::string();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, budgetMs));
     auto fetch = [&](ArtHttpRequest request) {
-        if (src == "discogs") art_discogs_throttle();
         const int left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        request.timeoutMs = std::min(to, left);
+        if (left <= 0) { rta::net::HttpResponse r; r.error = "封面搜索预算耗尽"; return r; }
+        if (src == "discogs" && !art_discogs_throttle_budget(left)) {
+            rta::net::HttpResponse r; r.status = 429; r.error = "Discogs 限频等待超出预算"; return r;
+        }
+        const int postLeft = (int)std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        request.timeoutMs = std::min(to, postLeft);
         request.url = art_cover_host_url(request.url, host);
         if (request.timeoutMs <= 0) { rta::net::HttpResponse r; r.error = "封面搜索预算耗尽"; return r; }
         return art_http(request);
@@ -3008,6 +3231,9 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
     q.timeoutMs = to;
     std::string err;
     std::vector<Candidate> cands;
+    auto& albumCounts = out.trackCountById;
+    std::map<std::string, std::string> releaseProofs;
+    const auto sameArtist = [&](const std::string& name) { return art_release_credit_matches(wanted.artist, name); };
     if (src == "dizzylab") {
         std::string gerr;
         if (!dl_gate_acquire(gerr)) { out.why = gerr; out.transient = true; return out; }
@@ -3019,49 +3245,148 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
         if (r.status != 200) {
             dl_gate_fail();
             out.why = "搜索 HTTP " + std::to_string(r.status);
-            out.transient = (r.status >= 500 || r.status == 429);
+            out.transient = art_search_denied(r.status);
             return out;
         }
         dl_gate_success();
         cands = parse_dizzylab_search(std::string(r.body.begin(), r.body.end()), err);
         if (!err.empty()) { out.why = err; return out; }
     } else if (src == "qq") {
-        q.method = "POST";
-        q.url = "https://u.y.qq.com/cgi-bin/musicu.fcg";
-        q.body = qq_build_search_body(query);
-        q.contentType = "application/json";
-        q.headers = { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" };
-        const rta::net::HttpResponse r = fetch(q);
-        if (r.status == 0) { out.why = "搜索请求失败: " + r.error; out.transient = true; return out; }
-        if (r.status != 200) {
-            out.why = "搜索 HTTP " + std::to_string(r.status);
-            out.transient = (r.status >= 500 || r.status == 429);
-            return out;
+        const bool liveUnmocked = host.empty() && opts.qqImageHost.empty() &&
+            !art_http_hook() && art_env("RLPLAYER_NET_TESTS") != "0";
+        static std::atomic<long long> s_qqMusicuRefusedUntil{0};
+        const long long nowSec = static_cast<long long>(std::time(nullptr));
+        bool refused = liveUnmocked && nowSec < s_qqMusicuRefusedUntil.load();
+        if (!refused) {
+            q.method = "POST";
+            q.url = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+            q.body = qq_build_search_body(query);
+            q.contentType = "application/json";
+            q.headers = { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" };
+            const rta::net::HttpResponse r = fetch(q);
+            if (r.status == 0) { out.why = "搜索请求失败: " + r.error; out.transient = true; return out; }
+            if (r.status != 200) {
+                out.why = "搜索 HTTP " + std::to_string(r.status);
+                out.transient = art_search_denied(r.status);
+                return out;
+            }
+            const std::string body(r.body.begin(), r.body.end());
+            refused = art_qq_search_refused(body, "req_1");
+            if (refused && liveUnmocked) {
+                s_qqMusicuRefusedUntil.store(nowSec + 300);
+            } else if (!refused) {
+                cands = parse_qq_search(body, err);
+                if (!err.empty()) { out.why = err; out.transient = true; return out; }
+            }
         }
-        cands = parse_qq_search(std::string(r.body.begin(), r.body.end()), err);
-        if (!err.empty()) { out.why = err; return out; }
+        if (cands.empty() && liveUnmocked) {
+            auto appendFallback = [&](const std::string& url) {
+                ArtHttpRequest fb;
+                fb.method = "GET";
+                fb.url = url;
+                fb.headers = { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" };
+                const rta::net::HttpResponse fr = fetch(fb);
+                if (fr.status == 200) {
+                    std::string fbErr;
+                    auto extra = parse_qq_fallback_albums(std::string(fr.body.begin(), fr.body.end()), fbErr);
+                    for (auto& item : extra) cands.push_back(std::move(item));
+                }
+            };
+            appendFallback("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?is_xml=0&format=json&key=" +
+                           percent_enc_utf8(query));
+            appendFallback("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=20&w=" +
+                           percent_enc_utf8(query) + "&format=json");
+        }
+        if (cands.empty() && refused) {
+            out.why = "QQ 专辑查询未返回有效结果"; out.transient = true; return out;
+        }
     } else if (src == "netease") {
         q.method = "POST";
         q.url = "https://music.163.com/api/search/get";
-        q.body = netease_build_search_body(query);
+        q.body = "s=" + percent_enc_utf8(query) + "&type=10&limit=20&offset=0";
         q.contentType = "application/x-www-form-urlencoded";
         q.headers = { "User-Agent: Mozilla/5.0", "Referer: https://music.163.com/" };
         const rta::net::HttpResponse r = fetch(q);
         if (r.status == 0) { out.why = "搜索请求失败: " + r.error; out.transient = true; return out; }
         if (r.status != 200) {
             out.why = "搜索 HTTP " + std::to_string(r.status);
-            out.transient = (r.status >= 500 || r.status == 429);
+            out.transient = art_search_denied(r.status);
             return out;
         }
-        cands = parse_netease_search(std::string(r.body.begin(), r.body.end()), err);
-        if (!err.empty()) { out.why = err; return out; }
+        const std::string searchBody(r.body.begin(), r.body.end());
+        const auto search = rta::net::json_parse(searchBody);
+        const auto& typed = search["result"]["albums"];
+        if (search.has("code") && search["code"].n() != 200) {
+            out.why = "网易专辑查询被拒(code=" + std::to_string((int)search["code"].n()) + ")";
+            out.transient = true; return out;
+        }
+        auto appendAlbums = [&](const rta::net::Json& albums) {
+            if (albums.type != rta::net::Json::Arr) return;
+            for (const auto& item : albums.arr) {
+                auto c = art_netease_release(item);
+                if (c.albumId.empty()) continue;
+                albumCounts[c.albumId] = static_cast<int>(item["size"].n());
+                cands.push_back(std::move(c));
+            }
+        };
+        if (typed.type == rta::net::Json::Arr) appendAlbums(typed);
+        if (cands.empty() && search["result"]["songs"].type == rta::net::Json::Arr) {
+            // Old responses, transport fixtures, and album rows without numeric IDs can still supply song rows.
+            cands = parse_netease_search(searchBody, err);
+            if (!err.empty()) { out.why = err; out.transient = true; return out; }
+        } else if (typed.type != rta::net::Json::Arr &&
+                   (search["result"]["albumCount"].type != rta::net::Json::Num ||
+                    search["result"]["albumCount"].n() != 0)) {
+            // Old responses and transport fixtures can still supply song rows.
+            cands = parse_netease_search(searchBody, err);
+            if (!err.empty()) { out.why = err; out.transient = true; return out; }
+        }
+        // Some publishers omit the word Expanded on a numbered mix. Require
+        // another independent catalog row for the standard release, plus a
+        // strictly larger track count, before treating this as an alias.
+        auto withoutExpanded = wanted;
+        withoutExpanded.editions.erase("expanded");
+        const bool numberedMix = std::any_of(withoutExpanded.editions.begin(), withoutExpanded.editions.end(),
+            [](const auto& s) { return s.find("anniversarymix") != std::string::npos &&
+                !s.empty() && s.front() >= '0' && s.front() <= '9'; });
+        const bool expansionAlias = wanted.editions.count("expanded") && numberedMix && wanted.catalog.empty();
+        if (expansionAlias && std::any_of(cands.begin(), cands.end(), [&](const auto& c) {
+                return sameArtist(c.artist) && art_release_matches(withoutExpanded, c.album);
+            })) {
+            const auto base = art_music_identity(wanted.searchTitle, wanted.artist);
+            auto normalTrackCount = [&]() {
+                int count = 0;
+                for (const auto& c : cands) if (sameArtist(c.artist) && art_release_matches(base, c.album))
+                    count = std::max(count, albumCounts[c.albumId]);
+                return count;
+            };
+            if (!normalTrackCount()) {
+                const auto baseQuery = art_name_same_loose(wanted.searchTitle, wanted.artist) ? wanted.searchTitle
+                    : wanted.artist + " " + wanted.searchTitle;
+                ArtHttpRequest baseline = q;
+                baseline.body = "s=" + percent_enc_utf8(baseQuery) + "&type=10&limit=20&offset=0";
+                const auto extra = fetch(baseline);
+                if (extra.status == 200) {
+                    const auto parsed = rta::net::json_parse(std::string(extra.body.begin(), extra.body.end()));
+                    if (parsed["code"].n() == 200) appendAlbums(parsed["result"]["albums"]);
+                    else out.transient = true;
+                } else out.transient = art_search_denied(extra.status);
+            }
+            const int standard = normalTrackCount();
+            if (standard > 0) for (auto& c : cands) if (sameArtist(c.artist) &&
+                    art_release_matches(withoutExpanded, c.album) && albumCounts[c.albumId] > standard) {
+                releaseProofs[c.albumId] = "numbered-anniversary-mix+expanded-track-count";
+                // The catalog's timestamp for this mix is inherited from the original album.
+                c.year.clear();
+            }
+        }
         // Current public song-search responses can identify the correct album
         // but omit picUrl. Resolve that known ID, never construct an image URL
         // from picId or let a different album/artist lend it a picture.
         std::set<std::string> visited;
         std::map<std::string,std::string> verifiedImages;
         for (auto& c : cands) {
-            if (!c.coverUrl.empty() || !art_name_equal(c.album, album) || !art_name_equal(c.artist, artist) ||
+            if (!c.coverUrl.empty() || !art_release_matches(wanted, c.album) || !sameArtist(c.artist) ||
                 c.albumId.empty() || c.albumId.find_first_not_of("0123456789") != std::string::npos) continue;
             const auto cached = verifiedImages.find(c.albumId);
             if (cached != verifiedImages.end()) { c.coverUrl = cached->second; continue; }
@@ -3083,28 +3408,33 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
             const auto& credits = release["artists"];
             const std::string completeArtist = credits.type == rta::net::Json::Arr && credits.size() > 0
                 ? pv_join_names(credits) : release["artist"]["name"].s();
-            if (release["id"].s() != c.albumId || !art_name_equal(release["name"].s(), album) ||
-                !art_name_equal(completeArtist, artist)) { out.why = "网易专辑详情发行身份不一致"; continue; }
-            c.coverUrl = release["picUrl"].s();
+            if (release["id"].s() != c.albumId || !art_release_matches(wanted, release["name"].s()) ||
+                !sameArtist(completeArtist)) { out.why = "网易专辑详情发行身份不一致"; continue; }
+            c.coverUrl = art_netease_art_size(release["picUrl"].s());
+            c.year = art_netease_release_year(release["publishTime"]);
             if (!c.coverUrl.empty()) verifiedImages.emplace(c.albumId, c.coverUrl);
         }
     } else if (src == "itunes") {
         q.method = "GET";
-        q.url = itunes_build_search_url(query);
+        q.url = "https://itunes.apple.com/search?term=" + percent_enc_utf8(query)
+            + "&entity=album&country=us&limit=20";
         q.headers = { std::string("User-Agent: ") + pv_user_agent() };
         const rta::net::HttpResponse r = fetch(q);
         if (r.status == 0) { out.why = "搜索请求失败: " + r.error; out.transient = true; return out; }
         if (r.status != 200) {
             out.why = "搜索 HTTP " + std::to_string(r.status);
-            out.transient = (r.status >= 500 || r.status == 429);
+            out.transient = art_search_denied(r.status);
             return out;
         }
         cands = parse_itunes_search(std::string(r.body.begin(), r.body.end()), err);
-        if (!err.empty()) { out.why = err; return out; }
+        if (!err.empty()) { out.why = err; out.transient = true; return out; }
+        for (auto& c : cands) c.coverUrl = art_itunes_cover_size(c.coverUrl);
     } else if (src == "musicbrainz") {
         q.method = "GET";
-        q.url = "https://musicbrainz.org/ws/2/release/?query=" +
-                percent_enc_utf8("release:" + art_mb_quoted(album) + " AND artist:" + art_mb_quoted(artist)) + "&fmt=json&limit=5";
+        const std::string searchTerm = wanted.catalog.empty()
+            ? "release:" + art_mb_quoted(wanted.searchTitle) + " AND artist:" + art_mb_quoted(wanted.artist)
+            : "catno:" + art_mb_quoted(wanted.catalog);
+        q.url = "https://musicbrainz.org/ws/2/release/?query=" + percent_enc_utf8(searchTerm) + "&fmt=json&limit=15";
         q.headers = {std::string("User-Agent: ") + pv_user_agent(), "Accept: application/json"};
         const auto r = art_musicbrainz_request(budgetMs,[&] { return fetch(q); });
         if (r.status != 200) {
@@ -3114,22 +3444,31 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
             return out;
         }
         const auto result = rta::net::json_parse(std::string(r.body.begin(), r.body.end()));
-        if (result["releases"].type != rta::net::Json::Arr) { out.why = "MusicBrainz 响应缺少 releases"; return out; }
+        if (result["releases"].type != rta::net::Json::Arr) {
+            out.why = "MusicBrainz 响应缺少 releases"; out.transient = true; return out;
+        }
         for (const auto& release : result["releases"].arr) {
             Candidate c; c.source = "musicbrainz"; c.albumId = release["id"].s(); c.album = release["title"].s();
             if (!art_release_mbid(c.albumId)) continue;
+            c.year = pv_year4(release["date"].s());
             if (release["artist-credit"].type == rta::net::Json::Arr) for (const auto& credit : release["artist-credit"].arr) {
                 const std::string name = credit["name"].s().empty() ? credit["artist"]["name"].s() : credit["name"].s();
                 c.artist += name + credit["joinphrase"].s();
             }
+            if (!wanted.catalog.empty() && sameArtist(c.artist) && art_release_key(wanted.searchTitle) == art_release_key(c.album) &&
+                release["label-info"].type == rta::net::Json::Arr &&
+                std::any_of(release["label-info"].arr.begin(), release["label-info"].arr.end(),
+                    [&](const auto& label) { return label["catalog-number"].s() == wanted.catalog; }))
+                releaseProofs[c.albumId] = "catalog+title+artist";
             c.coverUrl = art_cover_host_url("https://coverartarchive.org/release/" + c.albumId + "/front-1200", opts.coverArtHost);
             cands.push_back(std::move(c));
         }
     } else if (src == "discogs") {
         if ((long long)std::time(nullptr) < art_discogs_cool_until().load()) { out.why = "Discogs 429 冷却中"; out.transient = true; return out; }
         q.method = "GET";
-        q.url = "https://api.discogs.com/database/search?release_title=" + percent_enc_utf8(album) +
-                "&artist=" + percent_enc_utf8(artist) + "&type=release&per_page=3";
+        q.url = "https://api.discogs.com/database/search?release_title=" + percent_enc_utf8(wanted.searchTitle) +
+                "&artist=" + percent_enc_utf8(wanted.artist) + "&type=release&per_page=3" +
+                (wanted.catalog.empty() ? std::string() : "&catno=" + percent_enc_utf8(wanted.catalog));
         q.headers = {std::string("User-Agent: ") + pv_user_agent()};
         const auto r = fetch(q);
         if (r.status != 200) {
@@ -3158,12 +3497,18 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
             const auto release = rta::net::json_parse(std::string(dr.body.begin(), dr.body.end()));
             if (release["id"].s() != id) { out.why = "发行详情 ID 与搜索结果不一致"; continue; }
             Candidate c; c.source = "discogs"; c.albumId = id; c.album = release["title"].s();
+            c.year = pv_year4(release["year"].s());
             const auto& credits = release["artists"];
             if (credits.type == rta::net::Json::Arr) for (size_t n = 0; n < credits.size(); ++n) {
                 const auto& credit = credits.at(n);
                 c.artist += credit["name"].s();
                 if (n + 1 < credits.size()) c.artist += credit["join"].s().empty() ? " / " : " " + credit["join"].s() + " ";
             }
+            if (!wanted.catalog.empty() && sameArtist(c.artist) && art_release_key(wanted.searchTitle) == art_release_key(c.album) &&
+                release["labels"].type == rta::net::Json::Arr &&
+                std::any_of(release["labels"].arr.begin(), release["labels"].arr.end(),
+                    [&](const auto& label) { return label["catno"].s() == wanted.catalog; }))
+                releaseProofs[c.albumId] = "catalog+title+artist";
             if (release["images"].type == rta::net::Json::Arr) for (const auto& im : release["images"].arr) {
                 if (c.coverUrl.empty() || im["type"].s() == "primary") c.coverUrl = im["uri"].s();
                 if (im["type"].s() == "primary" && !c.coverUrl.empty()) break;
@@ -3175,18 +3520,30 @@ inline ArtCoverSearch art_cover_search_source(const std::string& src, const std:
         return out;
     }
     out.cands = (int)cands.size();
-    for (Candidate c : cands) {
-        if (out.urls.size() >= 3) break;
-        if (src == "qq") c.coverUrl = art_cover_host_url(c.coverUrl, opts.qqImageHost.empty() ? opts.qqHost : opts.qqImageHost);
-        if (src == "dizzylab") c.coverUrl = art_cover_host_url(c.coverUrl, opts.dizzylabImageHost.empty() ? opts.dizzylabHost : opts.dizzylabImageHost);
-        if (!art_cover_cand_ok(c, album, artist)) continue;
-        bool dup = false;
-        for (const std::string& u : out.urls) if (u == c.coverUrl) { dup = true; break; }
-        if (!dup) {
-            out.urls.push_back(c.coverUrl);
-            out.verifiedByUrl.emplace(c.coverUrl, c);
+    auto collectMatches = [&](bool cloudFallbackPass) {
+        for (Candidate c : cands) {
+            if (out.urls.size() >= 3) break;
+            if (src == "qq") c.coverUrl = art_cover_host_url(c.coverUrl, opts.qqImageHost.empty() ? opts.qqHost : opts.qqImageHost);
+            if (src == "dizzylab") c.coverUrl = art_cover_host_url(c.coverUrl, opts.dizzylabImageHost.empty() ? opts.dizzylabHost : opts.dizzylabImageHost);
+            const auto supported = releaseProofs.find(c.albumId);
+            if (c.coverUrl.empty() || !sameArtist(c.artist)) continue;
+            const bool matched = cloudFallbackPass
+                ? art_cloud_release_matches(wanted, c.album)
+                : (art_release_matches(wanted, c.album) || supported != releaseProofs.end());
+            if (!matched) continue;
+            bool dup = false;
+            for (const std::string& u : out.urls) if (u == c.coverUrl) { dup = true; break; }
+            if (!dup) {
+                out.urls.push_back(c.coverUrl);
+                out.verifiedByUrl.emplace(c.coverUrl, c);
+                out.evidenceByUrl.emplace(c.coverUrl,
+                    cloudFallbackPass ? "title+artist+cloud-master"
+                    : (supported != releaseProofs.end() ? supported->second : "title+artist+edition"));
+            }
         }
-    }
+    };
+    collectMatches(false);
+    if (out.urls.empty() && opts.allowCloudMasterFallback) collectMatches(true);
     if (out.urls.empty() && out.why.empty())
         out.why = "无同名候选(" + std::to_string(cands.size()) + " 条)";
     return out;
@@ -3204,6 +3561,161 @@ inline std::string art_source_referer(const std::string& src) {
     return std::string();
 }
 
+inline ArtMultiResult art_recording_cover_search(const ProviderQuery& request, const ArtworkOpts& opts,
+                                               int durationSec = 0, const std::string& version = {},
+                                               bool allowMasteringGroup = false) {
+    ArtMultiResult result;
+    const auto identity = art_music_identity(request.album, request.artist);
+    if (identity.artist.empty() || art_name_key(request.title).empty()) {
+        result.reason = "缺少可信录音身份";
+        return result;
+    }
+    using Clock = std::chrono::steady_clock;
+    const int budget = opts.totalBudgetMs > 0 ? opts.totalBudgetMs : 10000;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(budget);
+    rta::net::HttpBudgetScope scope(budget);
+    const auto left = [&]() {
+        return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count());
+    };
+    const std::string query = request.query.empty() ? identity.artist + " " + request.title : request.query;
+    for (const std::string source : {"qq", "netease", "itunes"}) {
+        if (!opts.enabled(source) || (opts.onlySource && source != opts.onlySource)) continue;
+        ArtSourceTry trace;
+        trace.source = source;
+        const auto start = Clock::now();
+        const auto record = [&]() {
+            trace.ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());
+            result.tried.push_back(trace);
+        };
+        if (left() <= 0) {
+            trace.transient = true; trace.reason = "总预算耗尽"; record(); break;
+        }
+        ArtHttpRequest req;
+        req.headers = {std::string("User-Agent: ") + pv_user_agent(), art_source_referer(source)};
+        req.timeoutMs = std::min(opts.perSourceMs, left());
+        if (source == "qq") {
+            req.method = "POST";
+            req.url = art_cover_host_url("https://u.y.qq.com/cgi-bin/musicu.fcg", opts.qqHost);
+            req.body = qq_build_search_body(query);
+            req.contentType = "application/json";
+        } else if (source == "netease") {
+            req.method = "POST";
+            req.url = art_cover_host_url("https://music.163.com/api/search/get", opts.neteaseHost);
+            req.body = netease_build_search_body(query);
+            req.contentType = "application/x-www-form-urlencoded";
+        } else {
+            req.method = "GET";
+            req.url = itunes_build_search_url(query);
+        }
+        const auto response = art_http(req);
+        if (response.status != 200) {
+            trace.transient = art_search_denied(response.status);
+            trace.reason = "录音搜索 HTTP " + std::to_string(response.status);
+            record(); continue;
+        }
+        std::string error;
+        const std::string payload(response.body.begin(), response.body.end());
+        std::vector<Candidate> candidates;
+        if (source == "qq") {
+            const bool refused = art_qq_search_refused(payload, "req_1");
+            if (!refused) {
+                candidates = parse_qq_search(payload, error);
+                if (!error.empty()) { trace.transient = true; trace.reason = error; record(); continue; }
+            }
+            if (candidates.empty() && opts.qqHost.empty() && opts.qqImageHost.empty() &&
+                !art_http_hook() && art_env("RLPLAYER_NET_TESTS") != "0" && left() > 0) {
+                ArtHttpRequest fb;
+                fb.method = "GET";
+                fb.url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=20&w=" +
+                    percent_enc_utf8(query) + "&format=json";
+                fb.headers = { std::string("User-Agent: ") + pv_user_agent(), "Referer: https://y.qq.com/" };
+                fb.timeoutMs = std::min(opts.perSourceMs, left());
+                const auto fr = art_http(fb);
+                if (fr.status == 200) {
+                    std::string fbErr;
+                    candidates = parse_qq_fallback_albums(std::string(fr.body.begin(), fr.body.end()), fbErr);
+                }
+            }
+            if (candidates.empty() && refused) {
+                trace.transient = true; trace.reason = "QQ 录音查询未返回有效结果"; record(); continue;
+            }
+        } else {
+            candidates = source == "netease" ? parse_netease_search(payload, error) : parse_itunes_search(payload, error);
+            if (!error.empty()) {
+                trace.transient = true; trace.reason = error; record(); continue;
+            }
+        }
+        std::vector<size_t> eligible, mastering;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            auto& c = candidates[i];
+            if (c.songId.empty() || c.albumId.empty() || c.coverUrl.empty() || art_release_key(c.album).empty() ||
+                    !art_release_credit_matches(identity.artist, c.artist)) continue;
+            const bool exact = identity.album.empty() ||
+                (opts.allowCloudMasterFallback ? art_cloud_release_matches(identity, c.album)
+                                               : art_release_matches(identity, c.album));
+            if (!exact && !(allowMasteringGroup && art_recording_mastering_alias(identity, c.album))) continue;
+            if (source == "qq") c.coverUrl = art_cover_host_url(c.coverUrl,
+                opts.qqImageHost.empty() ? opts.qqHost : opts.qqImageHost);
+            if (source == "netease") c.coverUrl = art_netease_art_size(c.coverUrl);
+            if (source == "itunes") c.coverUrl = art_itunes_cover_size(c.coverUrl);
+            if (allowMasteringGroup && version.empty() && !art_album_graphic_base(art_music_identity(c.album,c.artist)).empty())
+                c.title = art_recording_without_mastering(c.title);
+            if (art_recording_cover_urls({{i, 1.0}}, candidates, request.title, c.artist,
+                    {}, durationSec, version).empty()) continue;
+            (exact ? eligible : mastering).push_back(i);
+        }
+        const bool useMastering = eligible.empty() && !mastering.empty();
+        if (useMastering) eligible.swap(mastering);
+        if (opts.allowCloudMasterFallback && !identity.album.empty() && !eligible.empty()) {
+            std::vector<size_t> strictOnly;
+            for (const auto idx : eligible) {
+                if (art_release_matches(identity, candidates[idx].album)) strictOnly.push_back(idx);
+            }
+            if (!strictOnly.empty()) eligible.swap(strictOnly);
+            else {
+                // Keep only candidates sharing the first best-matching canonical album key when multiple remaster editions match
+                const std::string chosenAlbumKey = art_release_key(candidates[eligible.front()].album);
+                std::vector<size_t> sameRelease;
+                for (const auto idx : eligible) {
+                    if (art_release_key(candidates[idx].album) == chosenAlbumKey) sameRelease.push_back(idx);
+                }
+                if (!sameRelease.empty()) eligible.swap(sameRelease);
+            }
+        }
+        std::set<std::string> albums;
+        for (const auto i : eligible) albums.insert(art_release_key(candidates[i].album));
+        if (albums.size() != 1) {
+            trace.reason = albums.empty() ? "无同录音候选" : "同录音对应多个发行，无法确认图片";
+            record(); continue;
+        }
+        std::set<std::string> seen;
+        for (const auto index : eligible) {
+            const auto& c = candidates[index];
+            if (!seen.insert(c.coverUrl).second) continue;
+            if (left() <= 0 || seen.size() > 3) break;
+            const auto image = art_download_image(c.coverUrl, req.headers, opts, left());
+            trace.transient = trace.transient || image.transient;
+            trace.reason = image.reason;
+            if (!image.ok) continue;
+            trace.ok = true; trace.bytes = static_cast<long long>(image.bytes.size());
+            trace.url = image.url; trace.reason = "匹配录音与发行";
+            record();
+            result.ok = true; result.bytes = image.bytes; result.mime = art_cover_format(image.bytes);
+            result.source = source; result.url = image.url; result.matchedAlbum = c.album;
+            result.matchedArtist = c.artist; result.recordingId = c.songId; result.releaseId = c.albumId;
+            result.matchedYear = c.year;
+            result.evidence = durationSec > 0 && c.durationMs > 0 ? "recording+artist+version+duration"
+                : "recording+artist+version";
+            if (useMastering) result.evidence += "+mastering-group";
+            return result;
+        }
+        record();
+    }
+    result.reason = std::any_of(result.tried.begin(), result.tried.end(),
+        [](const auto& t) { return t.transient; }) ? "部分来源暂不可用，可稍后重试" : "未找到可信录音图片";
+    return result;
+}
+
 // 全信源确定性阶梯入口。
 //   isArtist=false → 封面：dizzylab / qq / netease / itunes
 //   isArtist=true  → 头像：qq / netease / bgm / anilist / apple / dizzylab / discogs
@@ -3213,13 +3725,18 @@ inline std::string art_source_referer(const std::string& src) {
 inline ArtMultiResult art_multi_source_image(bool isArtist, const std::string& rawName,
                                              const std::string& rawArtist, const ArtworkOpts& opts) {
     ArtMultiResult res;
-    const std::string name = art_trim_name(rawName);
+    const auto identity = art_music_identity(rawName, rawArtist);
+    const std::string name = isArtist ? art_artist_credit(rawName) : identity.album;
     if (name.empty()) { res.reason = "空名字"; return res; }
-    if (!isArtist && art_trim_name(rawArtist).empty()) { res.reason = "缺少可信发行艺人"; return res; }
+    if ((!isArtist && identity.artist.empty()) || (isArtist && art_generic_credit(name))) {
+        res.reason = "缺少可信发行艺人"; return res;
+    }
     int remaining = opts.totalBudgetMs > 0 ? opts.totalBudgetMs : 15000;
     rta::net::HttpBudgetScope totalBudget(remaining);
     std::vector<std::string> variants = art_name_variants(name);
     if (variants.empty()) variants.push_back(name);
+    if (!isArtist && !identity.searchTitle.empty() && identity.searchTitle != name)
+        variants.insert(variants.begin() + 1, identity.searchTitle);
     if (variants.size() > 2) variants.resize(2);        // 每源最多两遍：别把预算烧在写法上
     auto took = [](const std::chrono::steady_clock::time_point& t0) {
         return (int)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3245,7 +3762,7 @@ inline ArtMultiResult art_multi_source_image(bool isArtist, const std::string& r
             { "discogs",  art_src_discogs_artist   },
         };
         for (const ASrc& s : kA) {
-            if (!opts.enabled(s.id)) continue;
+            if (!opts.enabled(s.id) || (opts.onlySource && std::string(opts.onlySource) != s.id)) continue;
             for (const std::string& v : variants) {
                 if (remaining <= 600) return budget_out(s.id);
                 const auto t0 = std::chrono::steady_clock::now();
@@ -3276,22 +3793,29 @@ inline ArtMultiResult art_multi_source_image(bool isArtist, const std::string& r
                     res.ok = true;
                     res.bytes = fo.bytes;
                     res.url = fo.url;
+                    res.mime = art_cover_format(fo.bytes);
+                    res.matchedArtist = fo.matchedArtist.empty() ? name : fo.matchedArtist;
+                    res.artistId = fo.artistId;
+                    res.evidence = fo.evidence;
                     res.source = std::string(s.id) + (v == name ? std::string() : ("@" + v));
                     return res;
                 }
                 if (fo.transient) break;        // 瞬态(断网/429)：这一源不再换写法重试
             }
         }
-        if (res.reason.empty()) res.reason = "全源无同名";
+        if (res.reason.empty()) res.reason = std::any_of(res.tried.begin(), res.tried.end(),
+            [](const auto& t) { return t.transient; }) ? "部分来源暂不可用，可稍后重试" : "全源无同名";
         return res;
     }
     // 封面
-    const std::string artist = art_trim_name(rawArtist);
+    const std::string& artist = identity.artist;
     for (const ProviderDesc* provider : art_cover_sources(opts.srcOn)) {
         const char* sid = provider->id;
+        if (opts.onlySource && std::string(opts.onlySource) != sid) continue;
         for (const std::string& v : variants) {
             if (remaining <= 600) return budget_out(sid);
-            const std::string query = (std::string(sid) == "dizzylab" || artist.empty() || artist == name) ? v : (v + " " + artist);
+            const bool titleOnly = std::string(sid) == "dizzylab" || art_name_same_loose(v, artist);
+            const std::string query = titleOnly ? v : (std::string(sid) == "netease" ? artist + " " + v : v + " " + artist);
             const auto t0 = std::chrono::steady_clock::now();
             const ArtCoverSearch cs = art_cover_search_source(sid, query, name, artist, opts, remaining);
             const int ms0 = took(t0);
@@ -3324,16 +3848,21 @@ inline ArtMultiResult art_multi_source_image(bool isArtist, const std::string& r
                         res.stats.hit(sid);
                         res.ok = true;
                         res.bytes = dl.bytes;
+                        res.mime = art_cover_format(dl.bytes);
                         res.url = u;
                         res.source = std::string(sid) + (v == name ? std::string() : ("@" + v));
                         const auto proof = cs.verifiedByUrl.find(u);
-                        if (proof == cs.verifiedByUrl.end() || !art_cover_cand_ok(proof->second, name, artist)) {
+                        if (proof == cs.verifiedByUrl.end() || !cs.evidenceByUrl.count(u)) {
                             res.ok = false; res.bytes.clear(); res.reason = "缺少图片对应发行凭证";
                             return res;
                         }
                         res.matchedAlbum = proof->second.album;
                         res.matchedArtist = proof->second.artist;
                         res.releaseId = proof->second.albumId;
+                        res.matchedYear = proof->second.year;
+                        if (const auto count = cs.trackCountById.find(res.releaseId); count != cs.trackCountById.end())
+                            res.matchedTrackCount = count->second;
+                        res.evidence = cs.evidenceByUrl.at(u);
                         return res;
                     }
                     res.stats.rej(sid);
@@ -3344,7 +3873,8 @@ inline ArtMultiResult art_multi_source_image(bool isArtist, const std::string& r
             if (cs.transient) break;
         }
     }
-    if (res.reason.empty()) res.reason = "全源无同名候选";
+    if (res.reason.empty()) res.reason = std::any_of(res.tried.begin(), res.tried.end(),
+        [](const auto& t) { return t.transient; }) ? "部分来源暂不可用，可稍后重试" : "全源无同名候选";
     return res;
 }
 

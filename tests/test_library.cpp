@@ -1375,13 +1375,13 @@ int main() {
             f << "#libIndexV\t6\n";
             f << "#path\tmtime\tsize\talbum\talbumArtist\tartist\ttitle\ttrack\tdisc\tyear\tsr\tbits\tch\tdur\thasCover\tgenre"
                  "\tcue\tcueN\tcueOff\tcueLen\talbumSource\n";
-            auto row = [&](const fs::path& p, const char* alb, const char* ttl, int trk, int cov) {
+            auto row = [&](const fs::path& p, const char* alb, const char* ttl, int trk, int cov, int year=0) {
                 f << p2u(p) << "\t111\t222\t" << alb << "\t" << alb << "\t" << alb << "\t" << ttl
-                  << "\t" << trk << "\t1\t0\t44100\t16\t2\t60.0\t" << cov << "\tRock\t\t0\t0\t0\ttagged\n";
+                  << "\t" << trk << "\t1\t" << year << "\t44100\t16\t2\t60.0\t" << cov << "\tRock\t\t0\t0\t0\ttagged\n";
             };
             if (ffOk) { row(flacEmb, "甲", "a1", 1, 1); row(flacNoPic, "甲", "a2", 2, 1); }
             row(dirMix / U("幽灵.flac"), "乙", "b1", 1, 1);          // 不存在 + hasCover=1（只有目录文件）
-            row(dirOne / U("单曲.flac"), "单", "c1", 1, 1);
+            row(dirOne / U("单曲.flac"), "单", "c1", 1, 1, 2024);
         }
         for (auto r : lib.roots()) lib.removeRoot(r);
         _putenv_s("RLPLAYER_LIBRARY_DIR", p2u(libJ).c_str());
@@ -1447,6 +1447,61 @@ int main() {
             std::vector<unsigned char> b; std::string m;
             const bool known = lib.trackCover(p2u(dirMix / U("幽灵.flac")), b, m);
             ck(known && b.empty(), "重新载入索引后 ③ 的结论不变");
+        }
+        {
+            const auto localCount = lib.trackCount();
+            std::string localKey;
+            ck(lib.trackAlbumKey(p2u(dirOne / U("单曲.flac")),localKey), "云盘回归夹具：本地专辑键已存在");
+            rta::net::LibTrack first, second;
+            first.path = "rlcloud://"+std::string(32,'a')+"/Artist/Album/Shared.wav";
+            first.title="Shared"; first.album="单"; first.artist="单";
+            first.origin={"cloud","account-a","盘甲","webdav"};
+            first.albumFromDir=true;
+            first.albumIdentitySource=rta::net::LibAlbumIdentitySource::DirectoryInferred;
+            second=first;
+            second.path="rlcloud://"+std::string(32,'b')+"/Artist/Album/Shared.wav";
+            second.origin={"cloud","account-b","盘乙","webdav"};
+            lib.replaceCloudTracks({first,second});
+            ck(lib.trackCount()==localCount+2,"既有曲库增加两个同名、不同账号的曲目");
+            rta::net::LibAlbum mixed;
+            std::vector<rta::net::LibTrack> members;
+            ck(lib.albumTracksSnapshot(localKey,mixed,members) && members.size()==3 && mixed.origins.size()==3,
+               "混合专辑保留原键、原本地曲，两账号分别保留来源");
+            auto cloud=lib.searchTracks("Shared",300,"cloud");
+            ck(cloud.size()==2 && cloud[0].path!=cloud[1].path && lib.searchTracks("Shared",300,"local").empty(),
+               "搜索按源筛选，同名的两账号 URI 不合并");
+            ck(rta::net::lib_default_source("\\\\server\\share\\track.wav")=="remote" &&
+               rta::net::lib_default_source("D:/Music/track.wav")=="local", "区分 UNC 与本地曲目");
+            const auto fakeRemoteDrive = [](char letter){ return letter=='Z' || letter=='z'; };
+            ck(rta::net::lib_default_source("Z:\\Music\\track.wav",fakeRemoteDrive)=="remote" &&
+               rta::net::lib_default_source("\\\\?\\z:/Music/track.wav",fakeRemoteDrive)=="remote" &&
+               rta::net::lib_default_source("D:/Music/track.wav",fakeRemoteDrive)=="local",
+               "按系统盘符类型区分映射网络盘与物理盘");
+            lib.load();
+            ck(lib.searchTracks("Shared",300,"cloud").size()==2, "重载本地索引不丢独立云盘视图");
+            lib.replaceCloudTracks({second});
+            ck(lib.searchTracks("Shared",300,"cloud").size()==1 && lib.trackCount()==localCount+1,
+               "取消勾选一个来源不误删另一个");
+            auto differentRelease = first;
+            differentRelease.year = 1999;
+            differentRelease.albumFromDir = false;
+            differentRelease.albumIdentitySource = rta::net::LibAlbumIdentitySource::Tagged;
+            lib.replaceCloudTracks({differentRelease});
+            std::string differentKey;
+            ck(lib.trackAlbumKey(differentRelease.path,differentKey) && differentKey != localKey,
+               "明确发行年份不同的同名专辑继续各自显示");
+            auto synced = second;
+            synced.path = p2u(dirOne / U("单曲.flac"));
+            synced.origin = {"cloud","official:quark","官网同步","quark"};
+            lib.replaceCloudTracks({synced});
+            ck(lib.trackCount()==localCount && lib.albumTracksSnapshot(localKey,mixed,members) &&
+               members.size()==1 && members.front().effectiveOrigin().id=="official:quark",
+               "官网同步引用已索引的物理文件时仍只有一条，并保留网盘来源");
+            lib.replaceCloudTracks({});
+            ck(lib.trackCount()==localCount && lib.albumTracksSnapshot(localKey,mixed,members) && members.size()==1 && mixed.origins.size()==1,
+               "移除云盘视图后恢复本地专辑原成员");
+            ck(members.size()==1 && members.front().effectiveOrigin().source=="local",
+               "撤销同步选择后本地曲目仍然可播放");
         }
         fs::remove_all(tmp9, ec);
     }

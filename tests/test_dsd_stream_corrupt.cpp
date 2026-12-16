@@ -79,6 +79,40 @@ static bool spoof_dsf_sample_count(const std::string& p, uint64_t newCount) {
     return w == 8;
 }
 
+static void check_fractional_tail() {
+    const std::string path = temp_path("rta_dsf_fractional_tail.dsf");
+    const auto fixture = make_stream(5644800, 2, 2 * 4096 * 8 + 113 * 16 + 8, 718);
+    write_dsf(path, fixture);
+    const auto whole = read_dsd_native(path, nullptr);
+    const size_t total = fixture.bits / 16;
+    check(whole.frames() == total + 1, "whole decode preserves its fractional terminal frame");
+
+    DsdPcmStream stream;
+    std::string error;
+    if (stream.open(path, dsd_pcm_settings(), &error)) {
+        check(stream.totalFrames() == total, "stream declares only complete PCM frames");
+        AudioBuffer chunk;
+        const size_t first = stream.read(0, total + 1, chunk);
+        check(first == total && whole.frames() >= total &&
+              std::equal(chunk.raw.begin(), chunk.raw.end(), whole.raw.begin()),
+              "fractional DSF tail does not shift a full stream read");
+
+        AudioBuffer prefix, tail;
+        const size_t split = total - 17;
+        const bool complete = stream.read(0, split, prefix) == split &&
+                              stream.read(split, 64, tail) == 17;
+        check(complete && whole.frames() >= total &&
+              std::equal(prefix.raw.begin(), prefix.raw.end(), whole.raw.begin()) &&
+              std::equal(tail.raw.begin(), tail.raw.end(), whole.raw.begin() + split * 2),
+              "repositioned and split reads match the first and last complete PCM frames");
+        check(stream.read(total, 1, chunk) == 0 && !stream.error(), "fractional tail reaches clean EOF");
+        stream.close();
+    } else {
+        check(false, "open DSF with fractional PCM terminal frame", error);
+    }
+    DeleteFileA(path.c_str());
+}
+
 int main() {
     SetConsoleOutputCP(CP_UTF8);
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -202,6 +236,7 @@ int main() {
         DeleteFileA(pCut.c_str());
     }
 
+    check_fractional_tail();
     DeleteFileA(pDsf.c_str());
     DeleteFileA(pDff.c_str());
     printf("\n%s (失败项 %d)\n", fails == 0 ? "全部通过" : "存在失败", fails);

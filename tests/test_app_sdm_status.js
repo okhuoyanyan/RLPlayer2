@@ -24,4 +24,9 @@ async function render(lang,p){const dict=JSON.parse(fs.readFileSync(path.join(ro
  r=await render(lang,{modOrderRequested:5,modOrder:5,modFamily:'ahm'});check(r.html.includes('1-bit')&&!r.html.includes('6~8 bit'),lang+' AHM signal output remains explicitly one bit');
  r=await render(lang,{modOrderRequested:7,modOrder:5,outRate:2822400,carrier:176400});
  check(r.html.includes('176400 Hz / 24 bit')&&!r.html.includes('2822400 Hz / 24 bit'),lang+' output endpoint rate is the DoP carrier, not the internal one-bit rate');
-}console.log(JSON.stringify({checks,failed}));process.exitCode=failed?1:0;})();
+}
+ const fallback=await render('en',{bitPerfect:'lossy',codec:'mp3'});
+ check(fallback.html.includes('有损解码（MP3）')&&fallback.html.includes('cnode lossy'),'lossy bit-perfect verdict still marks the decoder when srcLossy is absent');
+ const lossless=await render('en',{bitPerfect:'yes',srcLossy:false,codec:'flac'});
+ check(lossless.html.includes('FLAC')&&!lossless.html.includes('cnode lossy'),'lossless playback renders the complete chain without a lossy marker');
+ console.log(JSON.stringify({checks,failed}));process.exitCode=failed?1:0;})();

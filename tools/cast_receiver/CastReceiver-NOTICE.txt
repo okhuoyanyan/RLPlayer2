@@ -1,0 +1,26 @@
+RLPlayer Windows 投放接收器（Windows x64）
+
+先启动电脑版 RLPlayer，再双击 RLPlayerCastReceiver.exe。
+保留 exe、_internal 与 licenses 在同一目录。电脑不需要另装 Python。
+电脑和手机须连接同一个可信私有 IPv4 局域网，多个网卡时按窗口中的编号选择。
+在手机选择 UPnP 投放，接收器名称默认为「RLPlayer 电脑投放接收器」。
+窗口显示设备描述地址。如果手机无法自动扫描，可在手机输入该地址。
+接收器从电脑本机的 127.0.0.1:8899 读取播放设置，默认监听所选网卡的 TCP 8756。
+如果电脑版使用了其他端口，在命令提示符中运行 RLPlayerCastReceiver.exe --player-port 18999。
+在接收器窗口按 Ctrl+C 停止接收，并清理这次投放会话。
+缓存保存在当前 Windows 用户的 %LOCALAPPDATA%\RLPlayerCast\cache，已收齐的原文件可供桌面队列复播。
+接收器通过 UPnP AVTransport 拉取并缓存原始 WAV、FLAC、DSF、MP3、ADTS AAC，以及包含 AAC 或 ALAC 的音频 M4A。
+压缩音频验证使用完整电脑包提供的 ffprobe.exe。整首收齐后由桌面 RLPlayer 播放，原文件不会被转换。
+如果单独移动接收器目录，请用 --ffprobe 指定该电脑包的 ffprobe.exe，或保留其和接收器的相对位置。
+
+源码为 RLPlayer Android 项目的 desktop/rlplayer_cast_receiver.py。
+构建包括 Build-RLPlayerCast.ps1、cast-build-requirements.txt 和本说明，可用 Windows x64
+Python 3.13 及临时虚拟环境重建。便携目录需完整分发。
+
+第三方组件
+CPython 3.13。保留相应 Python Software Foundation 及随附组件许可，参见 licenses/CPython-LICENSE.txt。
+https://docs.python.org/3.13/license.html
+PyInstaller 6.16.0。启动引导程序按 PyInstaller 打包例外分发，参见 licenses/PyInstaller-COPYING.txt。
+https://pyinstaller.org/en/v6.16.0/license.html
+Microsoft Visual C++ Runtime。Python Windows 运行库所用的 Microsoft 可再分发运行时文件。
+https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files

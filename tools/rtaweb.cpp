@@ -27,8 +27,10 @@
 #include "net/update.h"             // 在线更新（261027-02 #5）：清单检查 / 增量计划 / 下载 / 校验
 #include "net/update_apply.h"       // 替换与回滚台账（真正换文件在启动器启动那一刻做）
 #include "net/profile_artwork_migration.h" // Missing artwork/user metadata from explicit sibling release profiles.
+#include "net/mobile_image.h"
 #include "net/i18n.h"               // 界面多语言（261029-03）：语种表 / 系统语言探测 / 语言包加载
 #include "meta/lyrics_ai.h"         // 歌词 AI（261029-03 #4/#5）：翻译 / 音译 / 假名 / 繁体 + 缓存
+#include "meta/cloud_path_identity.h" // 网盘目录/文件名洁净识别（艺人/专辑/分碟/异形字符）
 #include "analysis/track_health.h"  // 曲目体检（含 quality 19 项）：/api/health 的数据源
 #include "analysis/version_compare.h"  // 版本对比（B3）：/api/compare 的数据源
 using rta::net::Library;
@@ -53,12 +55,29 @@ extern "C" __declspec(dllimport) unsigned int __stdcall timeEndPeriod(unsigned i
 #include "audio/wasapi_out.h"
 #include "audio/wasapi_shared.h"   // WASAPI 共享后端(VM/独占不可用兜底,2026-10-22 事故热修)
 #include "audio/cda_mci.h"
+#include "audio/cda_pcm.h"
+#include "audio/cda_offline_fixture.h"
 #include "audio/wasapi_capture.h"  // WASAPI 采集核心 (ROADMAP P4b)
 #include "audio/render_loop.h"     // 渲染主循环(含 RENDERFAIL 遥测;测试与 rtaweb 共用同一份)
+#include "audio/render_log.h"
 #include "analysis/waveform.h"
 #include "audio/buffer_policy.h"   // C1 独占缓冲策略(尊重设置/学习缓存/L1 预检;测试与生产同一份)
 #include "audio/rate_pick.h"       // 输出采样率选择的纯逻辑(可离线单测;2026-10-22 第二首按 44100 开流事故)
 #include "audio/asio_out.h"
+#include "platform/cpu_topology.h"
+#include "platform/perf_power.h"
+#include "platform/perf_isolation.h"
+#include "platform/cloudcore.h"
+#include "platform/cloud_library.h"
+#include "platform/cloud_artwork.h"
+#include "platform/cloud_library.h"
+#include "platform/cloud_auth.h"
+#include "platform/cloud_connect.h"
+#include "platform/openlist_local.h"
+#include "platform/openlist_stock.h"
+#include "platform/cloud_tag_cache.h"
+#include "platform/cloud_tag_worker.h"
+#include "audio/cloud_wav_stream.h"
 
 // 渲染主循环迁到 rta::render 后，本文件的各后端实现继续用短名（历史上就是全局名）
 using rta::render::OutSink;
@@ -169,6 +188,15 @@ static std::string ringing_json(const char* name, double fs) {
     return o.str();
 }
 
+// ---- 性能与核心（3.5.9）----
+static std::atomic<int> g_perfAudioCore{-1};
+static std::atomic<uint64_t> g_perfMask{0};
+static std::mutex g_perfMx;
+static std::string g_perfPowerMode = "off";
+static std::string perf_status_json();
+static std::string perf_apply_api(const std::string& body);
+static std::string perf_restore_api();
+
 struct PlayParams {
     std::string file;
     size_t queueIndex = std::string::npos;  // Optional hint for repeated identical queue entries.
@@ -203,6 +231,7 @@ struct PlayParams {
     double oobGain = 5.0;              // Chebyshev 带外增益 dB
     int    ahmBits = 8;                // AHM 多电平位深 (6~8 bit)
     std::string gpuVendor = "auto";   // auto | amd | nvidia | off
+    bool gpuVendorSpecified = false;
     // true = 走 ASIO 原生 DSD（ASIO 2.3 IoFormat，1-bit 直送驱动，不经 PCM / DoP）。
     // 前提由 native_dsd_precheck() 统一把关：后端必须是 ASIO、源必须是 DSD、音量 0 dB、无 PCM 处理、不升频。
     // 前提不满足 ⟹ 明确报错（不静默退回 DoP）；驱动拒绝 DSD ⟹ 显式回落 DoP 并在信号链写原因。
@@ -213,6 +242,7 @@ struct PlayParams {
     // ---- 输出后端 / 多声道 / 每声道微调 ----
     std::string sdmFilter;            // SDM（DSD 输出）用的 1x 滤波器；空 = 沿用 filter
     std::string sdmFilterNx;          // SDM 用的 Nx 滤波器；空 = 沿用 filterNx
+    bool deviceSpecified = false;    // CD: an explicit empty value selects the system endpoint.
     std::string backend = "wasapi";   // wasapi | wasapi-shared | asio | upnp | null（naa 已于 261024-05 删除）
     bool upnpUpsample = false, upnpForceRate = false;
     uint32_t upnpRateCeiling = 192000;
@@ -268,6 +298,7 @@ struct PlayParams {
     double workbenchResume = -1.0;
     bool workbenchPaused = false;
     bool workbenchStrict = false;
+    std::string mobileHandoffId;
     std::string remoteId;        // 远程曲目 id（Subsonic）
     std::string remoteSuffix;    // 远程文件后缀，决定缓存文件名
     std::string remoteTitle;
@@ -309,6 +340,11 @@ struct PlayerState {
     std::atomic<bool> paused{false};     // 实际是否处于暂停
     std::atomic<bool> playing{false};
     std::atomic<bool> workbenchReady{false};
+    std::atomic<uint64_t> mobileHandoffEpoch{1};
+    std::atomic<uint64_t> sessionStopEpoch{1}; // Invalidates queued ownership changes.
+    // Under mtx. A ticket is valid only for the current handoff epoch.
+    std::string mobileHandoffId, mobileHandoffTrack;
+    uint64_t mobileHandoffStarted = 0;
     // Protected by mtx, together with the volume handed to a raw 1-bit owner.
     // Set before preparation so a late slider request cannot be silently lost.
     bool rawVolumeLocked = false;
@@ -323,7 +359,16 @@ struct PlayerState {
     size_t activeQueueIndex=std::string::npos;
     std::string error;
     std::string info;
+    uint64_t cloudBytes = 0, cloudTotal = 0; // Protected by mtx with current.
+    bool cloudCacheReused = false;
+    // Guarded with signal/current by mtx. Only a successfully started sink
+    // publishes an output backend or endpoint name.
+    std::string actualOutBackend, actualOutDevice;
+    bool rlnetOutput = false;
+    int rlnetChannels = 0, rlnetContainerBits = 0;
+    uint32_t actualInRate = 0;
     std::string signal;       // 本次播放的信号链快照（JSON），供界面画"每一环"
+    rta::dsp::GpuVendor playbackGpuVendor = rta::dsp::GpuVendor::Off;  // guarded by mtx
     std::atomic<bool> cleanupObserved{false}, cleanupUsed{false};
     std::atomic<double> cleanupMeanDb{0.}, cleanupModifiedFraction{0.};
     // One coherent estimate snapshot; copy under lock, format JSON after release.
@@ -377,7 +422,9 @@ struct PlayerState {
     //   而 **正常播放路径从不复位它** —— 于是一旦本进程里有一首走过 GPU 升频，后面所有曲目
     //   （包括不重采样的 bit-perfect 直通）都显示"在用 GPU"。现在：每次播放开始都复位，
     //   并且 /api/status 的 gpu 改成"可用性"、另加 gpuUsed 表达"本次真的参与了"。
-    bool   gpu = false;        // 本次播放是否由 GPU 升频（render_loop 写，PLAY 入口复位）
+    alignas(std::atomic_ref<bool>::required_alignment) bool gpu = false;
+    bool gpu_resampled() { return std::atomic_ref<bool>(gpu).load(std::memory_order_relaxed); }
+    void reset_gpu_resampled() { std::atomic_ref<bool>(gpu).store(false, std::memory_order_relaxed); }
     // 本次播放 IR 卷积是否真的跑在 GPU 上（PipelineStats::usedGpuConvolution 写；DLL 缺失/失败= false）
     std::atomic<bool> gpuConvUsed{false};
     std::atomic<long long> dbgPad{0}, dbgSkips{0};   // 诊断：设备侧水位与欠载跳过次数
@@ -413,13 +460,26 @@ struct PlayerState {
     // 只是把"停→join→清标志"做成一个不可分割的动作。
     void session_stop_join_locked() {
         stop.store(true);
+        mobileHandoffEpoch.fetch_add(1);
+        sessionStopEpoch.fetch_add(1);
         if (th.joinable()) th.join();
         stop.store(false);
         std::lock_guard<std::mutex> lock(mtx);
         rawVolumeLocked = false;
+        actualOutBackend.clear();
+        actualOutDevice.clear();
+        rlnetOutput = false;
+        actualInRate = 0;
+        cloudBytes = cloudTotal = 0;
+        cloudCacheReused = false;
+        signal.clear();
     }
 };
 static PlayerState g_ps;
+// 手机模式（RLNet 接收开启）下手机投放优先：投放启动可抢占本地文件播放，
+// 本地播放请求在投放期间返回 409。两个标志由 mobile_rtanet / mobile_remote 维护。
+static std::atomic<bool> g_phoneMode{false};
+static std::atomic<bool> g_mobileCastActive{false};
 static rta::audio::PlaybackSegmentState g_segment;
 namespace workbench { inline bool sync_saved_locked(); inline bool sync_peq_locked(); }
 
@@ -746,7 +806,7 @@ static PlayParams parseForm(const std::string& body) {
         else if (k == "modfamily") p.modFamily = v;
         else if (k == "oobgain")   p.oobGain = atof(v.c_str());
         else if (k == "ahmbits")   p.ahmBits = atoi(v.c_str());
-        else if (k == "gpuvendor") p.gpuVendor = v;
+        else if (k == "gpuvendor") { p.gpuVendor = v; p.gpuVendorSpecified = true; }
         else if (k == "dsdnative") p.dsdNative = (v == "1");
         else if (k == "directsdm") p.directSdm = (v == "1");
         else if (k == "dsdkind")  p.dsdKind = v;
@@ -764,7 +824,7 @@ static PlayParams parseForm(const std::string& body) {
         else if (k == "rgmode")   p.rgMode = v;
         else if (k == "rgclip")   p.rgClip = (v == "1" || v == "true");
         else if (k == "buffer")   p.bufferMs = std::max(10, atoi(v.c_str()));
-        else if (k == "device")   p.device = v;
+        else if (k == "device") { p.device = v; p.deviceSpecified = true; }
         else if (k == "bits")     p.bits = atoi(v.c_str());
         else if (k == "taps")     p.taps = atoi(v.c_str());
         else if (k == "atten")    p.atten = atof(v.c_str());
@@ -853,6 +913,15 @@ static SinkOpenOpts sink_opts(const PlayParams& p) {
 static std::string path_in_exe_dir(const char* name);
 
 static void play_log(const std::string& s);   // 前向声明：下面的 CLK 诊断要用（定义在文件后段）
+static void append_play_log(const std::string* lines, size_t count);
+static void write_render_log(const rta::render::RenderLog::Batch& lines, size_t count) {
+    append_play_log(lines.data(), count);
+}
+static void finish_render_log(rta::render::RenderLog& log) {
+    log.finish();
+    if (const size_t dropped = log.dropped())
+        play_log("RENDER_LOG_DROPPED count=" + std::to_string(dropped));
+}
 
 // 2026-11-13（反馈 FB-20261113-A916DFDBD3「CD无法拖入播放」）：
 // 拖入一个文件夹时浏览器会把 desktop.ini / 封面 jpg / 说明 txt 一起传上来，旧实现不筛选，
@@ -928,6 +997,7 @@ public:
     // 2026-10-23：成功时驱动实际接受的独占格式（"独占格式=EXT24/24 紧凑(3字节)"）。
     // 以前这个信息只有失败时才带出，成功就丢 —— 用户看到 note 写"32-bit"却不知道驱动到底认了什么。
     const std::string& fmt_note() const { return ao_.fmt_note(); }
+    const std::string& active_device_name() const { return ao_.active_device_name(); }
     bool start() override {
         if (!ok_) return false;
         if (!ao_.start()) { err_ = ao_.last_error(); return false; }
@@ -957,11 +1027,13 @@ public:
                   << " devpos=" << (ok ? (long long)pos : -1LL)
                   << " backlog=" << (ok ? ((long long)ao_.frames_written() - (long long)pos) : -1LL)
                   << " rate=" << ao_.rate();
-                play_log(s.str());
+                if (renderLog_) renderLog_->submit(s.str());
+                else play_log(s.str());
             }
         }
         return got;
     }
+    void set_render_log(rta::render::RenderLog& log) { renderLog_ = &log; }
     void pause() override { ao_.pause(); }
     void resume() override { ao_.resume(); }
     bool keep_clock_on_pause() const override { return true; }
@@ -1041,6 +1113,7 @@ private:
     bool ok_ = false;
     // CLK 诊断（RLPLAYER_CLK_LOG=1 才开）：每秒一行「设备时钟 vs 已写帧数」。
     bool clkLog_ = (std::getenv("RLPLAYER_CLK_LOG") != nullptr);
+    rta::render::RenderLog* renderLog_ = nullptr;
     double lastClkLog_ = -1.0;
     bool opened_ = false;
     OpenFail fail_;
@@ -1104,6 +1177,7 @@ public:
     const std::string& last_error() const override { return err_.empty() ? so_.last_error() : err_; }
     long long last_gb_hr() const override { return so_.last_gb_hr(); }
     uint32_t mix_rate() const { return so_.mix_rate(); }
+    const std::string& active_device_name() const { return so_.active_device_name(); }
     int mix_channels() const { return so_.mix_channels(); }
     bool is_float() const { return so_.is_float(); }
 private:
@@ -1125,6 +1199,8 @@ public:
     }
     bool start() override { return true; }
     size_t buffer_frames() const override { return period_; }
+    void pause() override { pausedAt_ = now(); }
+    void resume() override { t0_ += now() - pausedAt_; }
     size_t write_one_period(const int32_t* /*pcm*/, size_t frames) override {
         written_ += frames;
         pace(written_ / (double)rate_);
@@ -1149,7 +1225,7 @@ private:
     int ch_ = 2;
     size_t period_ = 4410;
     size_t written_ = 0;
-    double t0_ = 0.0;
+    double t0_ = 0.0, pausedAt_ = 0.0;
     std::string err_;
 };
 
@@ -1163,6 +1239,7 @@ private:
 static std::string path_in_exe_dir(const char* name);   // 定义在后面
 static std::string artist_avatar_cached(const std::string& name, bool* from_cache);   // 定义在后面(艺术家头像·只读缓存)
 static bool artistimg_bg_start(std::vector<std::string> names);                     // 定义在后面(后台预热)
+static std::string public_avatar_name(const std::string& label);
 static std::vector<std::string> artistimg_parse_names(const std::string& raw);      // 定义在后面
 
 static void play_log(const std::string& s);              // 定义在后面
@@ -1298,9 +1375,28 @@ static bool meta_enriched(const rta::meta::TrackMeta& tm) {
 // F1 兜底：播放线程里 recent_add 要的文件名主干。队列项理论上都来自已校验端点，
 // 但 rlplayer-queue.txt 可被旧版本/手工编辑写坏 —— 非法字节绝不能进 fs::u8path
 //（播放线程里抛异常 = 整进程终止），此时直接用原串当标题兜底。
+static std::string strip_upload_display_prefix(const std::string& file, const std::string& nameOrStem) {
+    if (!valid_utf8(file)) return nameOrStem;
+    std::string parent = pathToUtf8(fs::u8path(file).parent_path().filename());
+    for (char& c : parent) c = (char)std::tolower((unsigned char)c);
+    if (parent != "uploads") return nameOrStem;
+    const size_t d1 = nameOrStem.find('-');
+    if (d1 != 16) return nameOrStem;
+    for (size_t i = 0; i < 16; ++i) {
+        const unsigned char c = (unsigned char)nameOrStem[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return nameOrStem;
+    }
+    const size_t d2 = nameOrStem.find('-', d1 + 1);
+    if (d2 == std::string::npos || d2 == d1 + 1 || d2 + 1 >= nameOrStem.size()) return nameOrStem;
+    for (size_t i = d1 + 1; i < d2; ++i) {
+        const unsigned char c = (unsigned char)nameOrStem[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return nameOrStem;
+    }
+    return nameOrStem.substr(d2 + 1);
+}
 static std::string stem_or_self(const std::string& file) {
     if (!valid_utf8(file)) return file;
-    return pathToUtf8(fs::u8path(file).stem());
+    return strip_upload_display_prefix(file, pathToUtf8(fs::u8path(file).stem()));
 }
 
 // ASIO 驱动预检：第三方驱动的 start() 之后可能在它自己的流线程里访问冲突，
@@ -1445,6 +1541,7 @@ public:
         return true;
     }
     bool start() override { return stream_.start(); }
+    const std::string& active_device_name() const { return drv_.name(); }
     size_t buffer_frames() const override { return period_ ? period_ : 1024; }
     // ★ 2026-10-29（F24）：旧实现没覆盖这个虚函数 ⟹ 基类空实现 ⟹ ASIO 后端上
     //   "播放中拖动音量"被静默忽略（返回成功、声音不变）。现在转发到驱动装箱阶段。
@@ -1520,6 +1617,7 @@ public:
         return true;
     }
     bool start() override { return stream_.start(); }
+    const std::string& active_device_name() const { return drv_.name(); }
     size_t buffer_frames() const override { return period_ ? period_ : 1024; }
     void pause() override {}
     void resume() override {}
@@ -1606,6 +1704,27 @@ static std::unique_ptr<OutSink> make_sink(const PlayParams& p, bool allowNativeP
     return std::make_unique<WasapiSink>();
 }
 
+static void observed_output(PlayerState& state, OutSink& sink, uint32_t inputRate) {
+    std::string backend, device;
+    if (auto* shared = dynamic_cast<WasapiSharedSink*>(&sink)) {
+        backend = "wasapi-shared";
+        device = shared->active_device_name();
+    } else if (auto* exclusive = dynamic_cast<WasapiSink*>(&sink)) {
+        backend = "wasapi-exclusive";
+        device = exclusive->active_device_name();
+    } else if (auto* asio = dynamic_cast<AsioSink*>(&sink)) {
+        backend = "asio";
+        device = asio->active_device_name();
+    } else if (auto* asioNative = dynamic_cast<NativeDsdSink*>(&sink)) {
+        backend = "asio";
+        device = asioNative->active_device_name();
+    } else if (dynamic_cast<NullSink*>(&sink)) backend = "null";
+    std::lock_guard lock(state.mtx);
+    state.actualOutBackend = std::move(backend);
+    state.actualOutDevice = std::move(device);
+    state.actualInRate = inputRate;
+}
+
 // ---------------- UPnP / DLNA 输出后端（261024-01 #9）----------------
 // 用户原话：「输出，后端没有 UPNP 选项，那你是怎么测试连接我的数播的？漏了就给我加上」。
 //
@@ -1625,6 +1744,8 @@ static bool upnp_is_dsd_file(const std::string& file) {
 
 // 把一条曲目交给投放会话。切歌 / 重播都走这里：先停旧会话再起新会话
 //（CastManager 同一时刻只允许一条会话）。失败原因原样返回，界面直接显示，不假装成功。
+static std::string conf_get(const std::string& key, const std::string& def);
+
 static bool upnp_start_track(const PlayParams& p, const std::string& file, std::string& err) {
     if (p.crossfeed || p.dacBits > 0) {err="UPnP 投放暂不支持耳机交叉馈送或 DAC 有效位深；请关闭这两项后投放";return false;}
     if (rta_net_tests_disabled() && !cast_dev_is_loopback(p.upnpDev)) {err="测试模式已禁用非回环网络投放（RTA_NET_TESTS=0）";return false;}
@@ -1637,6 +1758,11 @@ static bool upnp_start_track(const PlayParams& p, const std::string& file, std::
     rta::net::CastStartParams cp;
     cp.dev = p.upnpDev;
     cp.file = file;
+    if (rta::platform::CloudCore::isSource(file)) {
+        const auto cached = rta::net::json_parse(rta::platform::CloudCore::instance().fetchJson(file));
+        cp.file = cached["path"].s();
+        if (!cached["ok"].b || cp.file.empty()) { err = cached["error"].s(); return false; }
+    }
     cp.port = 8912;
     cp.cueStart=p.cueStart;cp.cueEnd=p.cueEnd;
     cp.upsample=p.upnpUpsample;cp.forceRate=p.upnpForceRate;cp.rateCeiling=p.upnpRateCeiling;
@@ -1644,7 +1770,9 @@ static bool upnp_start_track(const PlayParams& p, const std::string& file, std::
     cp.cleanup=p.cleanup;cp.cleanupAuto=p.cleanupAuto;cp.cleanupStrength=p.cleanupStrength;cp.cleanupNoiseDb=p.cleanupNoiseDb;
     cp.filter=(p.filter.empty()||p.filter=="auto")?"poly-sinc-tight-lp":p.filter;cp.filterNx=p.filterNx;cp.twoStage=p.twoStage;
     if(p.upnpUpsample)cp.bits=p.bits;
-    // DSD 源必须 DoP 打包（cast_service 对未开 DoP 的 DSD 会明确拒绝 —— 铁律 3：不悄悄转码降质）
+    cp.allowNativeDsd = p.dsd < 64 || p.dsdNative;
+    // 网络投放偏好适用于每一首，包括自动接播和手动切歌。
+    cp.dsdToPcm = conf_get("upnpDsdToPcm", "0") == "1";
     cp.dop = upnp_is_dsd_file(file) || p.dsd >= 64;
     rta::net::CastManager::instance().stop();
     const auto r = rta::net::CastManager::instance().start(cp);
@@ -1658,6 +1786,10 @@ static void upnp_mark_player_state(const std::string& file, bool ok, const std::
     std::lock_guard<std::mutex> lk(ps.mtx);
     if (ok) {
         ps.current = file;
+        ps.signal.clear();
+        ps.actualOutBackend.clear();
+        ps.actualOutDevice.clear();
+        ps.actualInRate = 0;
         ps.error.clear();
         // 2026-10-29（261029-01 #11）：旧实现硬编码 "no"，无论实情都判非 bit-perfect。
         // 现取 cast_service 的真探测结果（yes/no/unknown），探测不到就是 unknown（界面不显示）。
@@ -1915,7 +2047,7 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
     play_log_rotate();
     g_dbgPeak.store(0.0);
     g_dbgClip.store(0);
-    RtTune rt = rta::audio::apply_playback_tuning();
+    RtTune rt = rta::audio::apply_playback_tuning(g_perfAudioCore.load());
     struct RtGuard { RtTune* t; ~RtGuard() { rta::audio::release_playback_tuning(*t); } } rtg{ &rt };
     try {
         ps.decodeMs.store(0);
@@ -2020,7 +2152,7 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
         ps.total.store(frameCount);   // CUE 分轨：本区间的 DoP 帧数（不是整轨）
         ps.played.store(0);
         ps.startDb.store(0.0);
-        ps.gpu = false;
+        ps.reset_gpu_resampled();
         ps.gpuConvUsed.store(false);   // 直通路径不会有卷积，显式归零（#8）
 
         // 信号链快照：DirectSDM 只有"源 → DoP → 设备"三环，如实写出来
@@ -2076,6 +2208,9 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
             meta_on_play(file);   // 播放触发元数据补全(设置可关;inFlight 去重,后台线程)
             std::lock_guard<std::mutex> lk(ps.mtx);
             ps.signal = sig.str();
+            ps.actualOutBackend.clear();
+            ps.actualOutDevice.clear();
+            ps.actualInRate = srcRate;
             // 输出自证（261025-02 #2）：DirectSDM 与"原生失败⟹DoP 回落"都是 **DoP 封装**
             // （24-bit 载波里装 1-bit 流）：outRate=载波率、dsdRate=1-bit 位率。
             // 只看 outRate 会被误读成 PCM，所以必须同时给出 outMode/modOrder=0（无调制）。
@@ -2098,12 +2233,14 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
                 : ("原生 DSD 不可用，已回落 DoP（1-bit 直通，逐位一致）：" + opts.fallbackNote);
         }
 
+        rta::render::RenderLog renderLog(write_render_log);
         auto sink = make_sink(p);
         if (!sink->open(sink_opts(p), carrier, ch, 24)) {
             std::lock_guard<std::mutex> lk(ps.mtx);
             ps.error = "打开输出后端失败: " + sink->last_error();
             return false;
         }
+        if (auto* w = dynamic_cast<WasapiSink*>(sink.get())) w->set_render_log(renderLog);
         if (!sink->start()) {
             std::lock_guard<std::mutex> lk(ps.mtx);
             ps.error = "启动输出失败: " + sink->last_error();
@@ -2111,6 +2248,7 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
             return false;
         }
 
+        observed_output(ps, *sink, srcRate);
         const size_t period = sink->buffer_frames() ? sink->buffer_frames() : 4096;
         std::vector<int32_t> pend;
         size_t pendFrames = 0, posFrames = frameBase, played = 0;
@@ -2125,6 +2263,7 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
         bool dopNextMarkerA=true, segmentEnded=false;
         std::vector<int32_t> pausePcm;
         auto pauseWriteProgress=std::chrono::steady_clock::now();
+        std::string terminalFailure;
         int  timeouts = 0;
         auto lastLog = std::chrono::steady_clock::now();
         rta::dsp::DopPackState packSt;      // 标记相位跨块保持；跳转时也不重置（避免出现 A,A）
@@ -2172,10 +2311,27 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
                 }else {
                     if(!sink->keep_clock_on_pause())sink->resume();
                     ps.paused.store(false); timeouts = 0;lastLog=std::chrono::steady_clock::now();
-                    if(segmentEnded){const auto s=g_segment.for_track(file,p.cueStart,p.cueEnd,p.queueIndex);if(s.enabled&&frameCount)ps.seekReq.store(s.start*carrier/(double)frameCount);segmentEnded=false;}
                 }
-                play_log(std::string(pausedNow?"PAUSE":"RESUME")+" strategy="+
+                renderLog.submit(std::string(pausedNow?"PAUSE":"RESUME")+" strategy="+
                     (sink->keep_clock_on_pause()?"clock-silence":"backend")+" raw_dop=1 content_frame="+std::to_string(played));
+            }
+            double sk = ps.seekReq.exchange(-1.0);
+            if (!pausedNow && segmentEnded) {
+                if (sk < 0.0 && frameCount) {
+                    const auto segment = g_segment.for_track(file,p.cueStart,p.cueEnd,p.queueIndex);
+                    if (segment.enabled) sk = segment.start * carrier / static_cast<double>(frameCount);
+                }
+                segmentEnded = false;
+            }
+            if (sk >= 0.0) {
+                segmentEnded = false;
+                // 跳转比例相对于本 CUE 分轨，DoP 标记相位继续由已提交的载波帧决定。
+                const size_t rel = std::min(frameCount, (size_t)(sk * (double)frameCount + 0.5));
+                posFrames = frameBase + rel;
+                pend.clear(); pendFrames = 0; eos = false; timeouts = 0;
+                played = rel;
+                ps.played.store(played);
+                if (!pausedNow) continue;
             }
             if (pausedNow) {
                 if(!sink->keep_clock_on_pause()){Sleep(30);continue;}
@@ -2185,21 +2341,12 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
                 else {
                     if(std::chrono::steady_clock::now()-pauseWriteProgress>std::chrono::seconds(2)){
                         std::lock_guard<std::mutex> lock(ps.mtx);
-                        ps.error="PAUSE_WRITE_FAILED 暂停期间DoP输出流持续2秒不接受合法静音；已停止";break;
+                        terminalFailure = "PAUSE_WRITE_FAILED 暂停期间DoP输出流持续2秒不接受合法静音；已停止";
+                        ps.error = terminalFailure;
+                        break;
                     }
                     sink->wait_event(5);
                 }
-                continue;
-            }
-
-            const double sk = ps.seekReq.exchange(-1.0);
-            if (sk >= 0.0) {
-                // CUE 分轨：seek 比例是**区间内**的（0 = 本轨开头）⟹ 先算区间内偏移再加 frameBase
-                const size_t rel = std::min(frameCount, (size_t)(sk * (double)frameCount + 0.5));
-                posFrames = frameBase + rel;
-                pend.clear(); pendFrames = 0; eos = false; timeouts = 0;
-                played = rel;
-                ps.played.store(played);
                 continue;
             }
 
@@ -2243,7 +2390,7 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
                        << " peak=" << g_dbgPeak.load() << " clip=" << g_dbgClip.load()
                        << " fpeak=" << sink->out_peak()   // 后端实际写出峰值（float 域）
                        << " w0=" << g_dbgW0.load() << " wr=" << g_dbgWr.load();
-                    play_log(ls.str());
+                    renderLog.submit(ls.str());
                 }
             }
             sink->wait_event(20);
@@ -2276,8 +2423,8 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
                        << " device=\"" << devL << "\""
                        << " id=" << (devId.empty() ? "(默认)" : devId)
                        << "。DoP/DSD 不能回退共享模式(共享会重采样破坏 DoP 载波),请改用独占可用的设备或 ASIO。";
-                    play_log(fs.str());
-                    { std::lock_guard<std::mutex> lk(ps.mtx); ps.error = fs.str(); }
+                    terminalFailure = fs.str();
+                    { std::lock_guard<std::mutex> lk(ps.mtx); ps.error = terminalFailure; }
                     break;
                 }
             }
@@ -2286,6 +2433,8 @@ static bool play_one_direct(const std::string& file, const PlayParams& p,
         ps.paused.store(false);
         Sleep((DWORD)std::max(10, p.bufferMs));   // 让设备把缓冲里最后一点放完
         sink->close();
+        finish_render_log(renderLog);
+        if (!terminalFailure.empty()) play_log(terminalFailure);
         // error 非空 = 上面的 RENDERFAIL/渲染失败路径，绝不能当"正常播完"返回 true
         //（否则队列线程会自动续播下一曲，把设备故障掩盖成正常切歌）。
         return !ps.stop.load() && ps.error.empty();
@@ -2350,6 +2499,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
         if (src.rate == 0 || src.bits == 0 || src.channels <= 0 || src.bytesPerChannel() == 0) {
             return setErr("DSD 解码结果为空（Native DSD 需要非空 .dsf/.dff）：" + file);
         }
+        const uint32_t originalDsdRate = src.rate;
         // ---------------- DSD→DSD 速率转换（2026-10-27；DSD 调制专线并入主线后接线）----------------
         // 什么时候转：设置里的 DSD 档位 ≠ 源位率。判据全在 pipeline.h 的 dsd_rate_branch()：
         //   同族（44.1k 族 ↔ 44.1k 族）+ 整数倍（×2/÷2…）+ 中间 PCM 率能整除目标位率。
@@ -2593,7 +2743,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
         ps.total.store(bitsCount);   // 无 cue = bitsTotal（与旧实现逐位一致）；cue = 本区间样点数
         ps.played.store(0);
         ps.startDb.store(0.0);
-        ps.gpu = false;
+        ps.reset_gpu_resampled();
         ps.gpuConvUsed.store(false);   // 直通路径没有卷积，显式归零
 
         // ★ 先灌满环**再** start（比 rtaplay 的原顺序更稳）：驱动一 start() 就立刻开始回调，
@@ -2642,7 +2792,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
             std::ostringstream sig;
             sig << "{\"src\":\"" << jesc(file) << "\""
                 << ",\"codec\":\"dsd\""
-                << ",\"inRate\":" << srcRate
+                << ",\"inRate\":" << originalDsdRate
                 << ",\"inBits\":1"
                 << ",\"inCh\":" << ch
                 // CUE 分轨：dur 是**本区间**的时长（fileDur 才是整个文件）
@@ -2689,6 +2839,9 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
             meta_on_play(file);
             std::lock_guard<std::mutex> lk(ps.mtx);
             ps.signal = sig.str();
+            ps.actualOutBackend.clear();
+            ps.actualOutDevice.clear();
+            ps.actualInRate = originalDsdRate;
             char ib[256];
             std::snprintf(ib, sizeof(ib), "Native DSD：ASIO 原生 1-bit 直通（%s / %.0f Hz / type=%ld %s）",
                           drvName.c_str(), (double)srcRate, (long)di.type, typeShort.c_str());
@@ -2713,6 +2866,12 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
             }
         }
         if (!started) return dop_fallback("原生 DSD 启动失败（重试 3 次：" + serr + "）", drv.name());
+        {
+            std::lock_guard lock(ps.mtx);
+            ps.actualOutBackend = "asio";
+            ps.actualOutDevice = drvName;
+            ps.actualInRate = originalDsdRate;
+        }
         dlog("NATIVE_DSD START driver=" + drvName + " type=" + std::to_string((long)di.type) +
              " dsdRate=" + std::to_string(srcRate) + " writeBytes=" + std::to_string(di.writeBytes));
 
@@ -2726,43 +2885,52 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
             : byteEnd;
         auto lastProgress = std::chrono::steady_clock::now();
         const auto tPlay0 = std::chrono::steady_clock::now();
+        std::string nativeStall;
 
         while (!ps.stop.load()) {
             const bool wantPause=ps.pauseReq.load();
             if (wantPause != pausedNow) {
                 pausedNow = wantPause;
                 ps.paused.store(pausedNow);
-                if(!pausedNow&&segmentEnded){const auto s=g_segment.for_track(file,p.cueStart,p.cueEnd,p.queueIndex);if(s.enabled&&byteEnd>byteBegin)ps.seekReq.store(s.start*(srcRate/8.0)/(double)(byteEnd-byteBegin));segmentEnded=false;}
             }
-            if (pausedNow) {
-                // 暂停时不写数据会让驱动反复欠载，把"0 欠载"的证据变脏。
-                // Balanced 0x69 keeps the DSD clock running at zero mean;
-                // all-zero bytes would represent full-scale negative DC.
-                const size_t freeNow = drv.free_frames();
-                if (freeNow) padPushed += drv.push_dsd(zeros.data(), std::min<size_t>((size_t)period, freeNow));
-                lastProgress = std::chrono::steady_clock::now();
-                Sleep(2);
-                continue;
+            double sk = ps.seekReq.exchange(-1.0);
+            if (!pausedNow && segmentEnded) {
+                if (sk < 0.0 && byteEnd > byteBegin) {
+                    const auto currentSegment = g_segment.for_track(file,p.cueStart,p.cueEnd,p.queueIndex);
+                    if (currentSegment.enabled)
+                        sk = currentSegment.start * (srcRate / 8.0) / static_cast<double>(byteEnd - byteBegin);
+                }
+                segmentEnded = false;
             }
-            const double sk = ps.seekReq.exchange(-1.0);
             if (sk >= 0.0) {
+                segmentEnded = false;
                 // CUE 分轨：seek 比例是**区间内**的（0 = 本轨开头）⟹ 先算区间内偏移再加 byteBegin
                 const size_t segBytes = byteEnd - byteBegin;
                 const size_t rel = std::min<size_t>(segBytes, (size_t)(sk * (double)segBytes + 0.5));
                 cursor = byteBegin + rel;
-                // 环里还压着旧位置的数据：用静音顶出去，否则跳转后会先响约 0.1 秒旧音频
-                size_t ahead = drv.buffered();
-                while (ahead > 0 && !ps.stop.load()) {
-                    if (drv.free_frames() < (size_t)period) { Sleep(1); continue; }
-                    const size_t n = std::min<size_t>((size_t)period, ahead);
-                    const size_t w = drv.push_dsd(zeros.data(), n);
-                    if (!w) { Sleep(1); continue; }
-                    ahead -= std::min(ahead, w);
-                    padPushed += w;
-                }
                 pushed = cursor;
                 ps.played.store((cursor - byteBegin) * 8);
                 lastProgress = std::chrono::steady_clock::now();
+                if (!pausedNow) {
+                    // Drain old ring content with DSD silence before writing the new position.
+                    size_t ahead = drv.buffered();
+                    while (ahead > 0 && !ps.stop.load() && !ps.pauseReq.load()) {
+                        if (drv.free_frames() < (size_t)period) { Sleep(1); continue; }
+                        const size_t n = std::min<size_t>((size_t)period, ahead);
+                        const size_t w = drv.push_dsd(zeros.data(), n);
+                        if (!w) { Sleep(1); continue; }
+                        ahead -= std::min(ahead, w);
+                        padPushed += w;
+                    }
+                    continue;
+                }
+            }
+            if (pausedNow) {
+                // Balanced 0x69 keeps the DSD clock running at zero mean.
+                const size_t freeNow = drv.free_frames();
+                if (freeNow) padPushed += drv.push_dsd(zeros.data(), std::min<size_t>((size_t)period, freeNow));
+                lastProgress = std::chrono::steady_clock::now();
+                Sleep(2);
                 continue;
             }
             if(segment.enabled&&cursor>=segmentEnd){
@@ -2792,7 +2960,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
                     "Native DSD 设备流 4 秒未接受数据（cursor=%zu/%zu 字节，欠载 %llu 次，驱动「%s」）"
                     "—— 驱动可能已掉线，请检查 ASIO 控制面板或改用 DoP。",
                     cursor, byteEnd, (unsigned long long)drv.underruns(), drvName.c_str());
-                play_log(std::string("NATIVE_DSD_STALL ") + b);
+                nativeStall = std::string("NATIVE_DSD_STALL ") + b;
                 { std::lock_guard<std::mutex> lk(ps.mtx); ps.error = b; }
                 break;
             }
@@ -2821,6 +2989,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - tPlay0).count();
         drv.close();
         ps.paused.store(false);
+        if (!nativeStall.empty()) play_log(nativeStall);
 
         const double nominal = (double)srcRate;
         const double measured = wall > 0.0 ? (double)pushed * 8.0 / wall : 0.0;
@@ -2884,16 +3053,18 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
 struct PlaySource {
     const AudioBuffer* mem = nullptr;                      // 非空 = 整曲在内存
     std::unique_ptr<rta::audio::DsdPcmStream> stream;      // 非空 = 流式解码
+    std::unique_ptr<rta::audio::CloudWavStream> cloud;
     uint32_t rate = 0;
     int      channels = 0;
     int      bits = 0;
     bool     isFloat = false;
     size_t   frames = 0;
 
-    bool streaming() const { return stream != nullptr; }
+    bool streaming() const { return stream || cloud; }
 
     // 读 [pos, pos+n) 帧。整曲路径与原实现逐字节相同；流式路径向 DsdPcmStream 要。
     size_t read(size_t pos, size_t n, AudioBuffer& out) const {
+        if (cloud) return cloud->read(pos, n, out);
         if (stream) return stream->read(pos, n, out);
         out.rate = mem->rate; out.channels = mem->channels; out.bits = mem->bits; out.isFloat = mem->isFloat;
         out.raw.clear();
@@ -2910,7 +3081,7 @@ struct PlaySource {
 static std::string conf_get(const std::string& key, const std::string& def = std::string()) {
     std::lock_guard<std::recursive_mutex> settingsReadLock(
         rta::meta::meta_file_mutex(fs::u8path(path_in_exe_dir("rlplayer-settings.conf"))));
-    std::ifstream f(path_in_exe_dir("rlplayer-settings.conf"));
+    std::ifstream f(fs::u8path(path_in_exe_dir("rlplayer-settings.conf")));
     if (!f) return def;
     std::string line;
     while (std::getline(f, line)) {
@@ -2920,6 +3091,22 @@ static std::string conf_get(const std::string& key, const std::string& def = std
         if (line.substr(0, e) == key) return line.substr(e + 1);
     }
     return def;
+}
+
+// Set once, before any worker starts. The recovery override survives every play request.
+static std::string g_gpuVendorOverride;
+
+static rta::dsp::GpuVendor resolve_gpu_preference(const std::string& saved, const std::string& requested = {}) {
+    if (saved == "off" || g_gpuVendorOverride == "off" || requested == "off")
+        return rta::dsp::GpuVendor::Off;
+    return rta::dsp::parse_gpu_vendor(!g_gpuVendorOverride.empty() ? g_gpuVendorOverride :
+                                     !requested.empty() ? requested : saved);
+}
+
+static void refresh_gpu_preference() {
+    std::lock_guard<std::recursive_mutex> lock(rta::meta::meta_file_mutex(
+        fs::u8path(path_in_exe_dir("rlplayer-settings.conf"))));
+    rta::dsp::gpu_vendor_preference().store(resolve_gpu_preference(conf_get("gpuvendor")));
 }
 
 // ---------------- ASIO 驱动列表的 JSON（字段名固定，前端按它写）----------------
@@ -3178,7 +3365,7 @@ static rta::engine::DeviceCaps preset_probe_caps(const PlayParams* requested = n
     // WASAPI（含 backend=null/upnp：这些后端没有本地独占设备可问，按默认端点如实报，
     // 并在 note 里写清"这是哪来的能力" —— 界面不能让用户以为 null 后端也有 ASIO 的能力）
     c.backend = "wasapi";
-    const auto rates = probe_rates_cached(devId, bits, ch, "PRESET_CAPS");
+    const auto rates = probe_rates_cached(devId, bits, ch, "PRESET_CAPS", 5);
     c.rates = rates;
     c.maxRate = rates.empty() ? 0u : rates.back();
     // ★ 2026-10-30：exclusive 必须反映**实际后端**，不是"设备能不能独占"。
@@ -3596,12 +3783,13 @@ static BigIspScan scan_isp_blocks(PlaySource& src, size_t fromFrame, size_t limi
     if (limitFrames == 0 || limitFrames > avail) limitFrames = avail;
     const size_t endFrame = fromFrame + limitFrames;
     for (size_t a = fromFrame; a < endFrame; a += BLK) {
+        if (g_ps.stop.load(std::memory_order_relaxed)) break;
         const size_t b = std::min(endFrame, a + BLK);
         const size_t lo = (a > (size_t)half) ? a - (size_t)half : 0;
         const size_t hi = std::min(total, b + (size_t)half);
         AudioBuffer chunk;
         const size_t got = src.read(lo, hi - lo, chunk);
-        if (got == 0) break;
+        if (got == 0 || g_ps.stop.load(std::memory_order_relaxed)) break;
         const int chn = chunk.channels;
         const size_t n = chunk.frames();
         std::vector<std::vector<double>> planes((size_t)chn, std::vector<double>(n));
@@ -3708,6 +3896,7 @@ static std::vector<std::vector<double>> roomcorr_manual_prepare(const std::strin
 // 定义在文件后部（roomcorr_* 一整套工具函数旁边）；此处只做前置声明。
 static RoomCorrAuto roomcorr_auto_prepare(int outCh, uint32_t inRate, bool settingOn,
                                           bool manualIrEmpty, bool useGpu);
+static std::string prepare_cloud_playback(PlayerState& ps, const std::string& uri, bool requireCache);
 
 // ---------------- 播放单曲 ----------------
 // buf 若已含数据则直接使用（预解码命中），否则现场解码。
@@ -3782,7 +3971,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         ps.rawVolumeLocked = false;
     }
     // 系统级时序调优：MMCSS Pro Audio + CPU 亲和 + 定时器 1ms
-    RtTune rt = rta::audio::apply_playback_tuning();
+    RtTune rt = rta::audio::apply_playback_tuning(g_perfAudioCore.load());
     struct RtGuard { RtTune* t; ~RtGuard() { rta::audio::release_playback_tuning(*t); } } rtg{ &rt };
     try {
         // 共享模式不支持 DoP/DSD 输出：共享经系统混音引擎重采样，DoP 载波（0x05/0xFA
@@ -3823,7 +4012,15 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // 判据是"解码后 PCM 字节数"（DSD64 的 271 MB 文件解出来是 517 MB），见 audio_loader.h。
         PlaySource src;
         double streamMb = 0.0;
-        {
+        const std::string cloudExt = rta::audio::lowerExt(file);
+        if (rta::platform::CloudCore::isSource(file) && (cloudExt == ".wav" || cloudExt == ".wave")) {
+            src.cloud = std::make_unique<rta::audio::CloudWavStream>(file);
+            const auto& fmt = src.cloud->format();
+            src.rate = fmt.rate; src.channels = fmt.channels; src.bits = fmt.bits;
+            src.isFloat = fmt.isFloat; src.frames = src.cloud->frames();
+            streamMb = double(src.frames) * src.channels * sizeof(int32_t) / (1024 * 1024);
+            note.text = "网盘 WAV 分段读取";
+        } else {
             std::string why;
             if (buf.raw.empty() && rta::audio::should_stream_decode(file, &streamMb, &why)) {
                 auto st = std::make_unique<rta::audio::DsdPcmStream>();
@@ -3848,8 +4045,13 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                 play_log("STREAM_NOT_USED " + why + " file=" + file);
             }
         }
-        if (!src.stream) {
-            if (buf.raw.empty()) buf = read_any(file, &note);
+        if (!src.streaming()) {
+            std::string readTarget = file;
+            if (buf.raw.empty() && rta::platform::CloudCore::isSource(readTarget)) {
+                readTarget = prepare_cloud_playback(ps, readTarget, true);
+                if (readTarget.empty()) return false;
+            }
+            if (buf.raw.empty()) buf = read_any(readTarget, &note);
             else note.text = "预解码命中（整曲已在内存）";
         }
         const auto t_dec_1 = std::chrono::steady_clock::now();
@@ -3861,7 +4063,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         ps.wavReadMs.store((long long)(note.wavReadMs + 0.5));
         // 流式时 buf 是空的：用只有元数据的 AudioBuffer 顶替 in 的元数据用途（raw 不参与）
         AudioBuffer inMeta;
-        if (src.stream) {
+        if (src.streaming()) {
             inMeta.rate = src.rate; inMeta.channels = src.channels;
             inMeta.bits = src.bits; inMeta.isFloat = src.isFloat;
         } else {
@@ -3869,7 +4071,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
             src.rate = buf.rate; src.channels = buf.channels; src.bits = buf.bits;
             src.isFloat = buf.isFloat; src.frames = buf.frames();
         }
-        const AudioBuffer& in = src.stream ? inMeta : buf;
+        const AudioBuffer& in = src.streaming() ? inMeta : buf;
         const size_t srcFrames = src.frames;
         {
             char b[240];
@@ -3996,11 +4198,9 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         }
 
         // GPU 后端偏好要在建管线之前生效（DLL 是懒加载的）
-        rta::dsp::set_gpu_vendor(p.gpuVendor.empty() ? "auto" : p.gpuVendor);
-        rta::dsp::GpuBridge::instance().reload();
-        dlog("stage gpu-ok");
-
         eng::PipelineConfig cfg;
+        cfg.gpuVendor = resolve_gpu_preference(conf_get("gpuvendor"),
+            p.gpuVendorSpecified ? p.gpuVendor : std::string{});
         cfg.crossfeed.enabled=p.crossfeed;cfg.crossfeed.cutoffHz=p.crossfeedFreq;cfg.crossfeed.levelDb=p.crossfeedLevelDb;
         cfg.pcmValidBits=p.dacBits;
         cfg.recordingCleanup.enabled=p.cleanup;cfg.recordingCleanup.strength=p.cleanupStrength;cfg.recordingCleanup.noiseFloorDbfs=p.cleanupNoiseDb;
@@ -4696,7 +4896,10 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
             // ★ 2026-10-30：第四态 lossy —— 链路逐位，但源本身有损（mp3/aac/…）。
             //   旧实现把它混进 "no"，于是用户看到"非 bit-perfect"，去调设置怎么调都不变，
             //   而真实原因跟设置毫无关系（MP3 解出来就是 float32，见 pipeline.h 的 sourceBits 注）。
-            if (pipeBP || pipePad) return srcLossy ? "lossy" : "yes";
+            // 有损源（ogg/mp3/aac…）无论是否发生 float→int 的必然转换，都不该显示成
+            // “非 bit-perfect”让用户去调设置：源本身就没有原始 PCM 可比。
+            if (srcLossy) return "lossy";
+            if (pipeBP || pipePad) return "yes";
             return "no";
         }();
         const std::string bpWhy = [&]() -> std::string {
@@ -4777,7 +4980,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         }();
         // 信号链快照：源文件 -> 解码 -> 重采样 -> 抖动 -> 音量 -> 设备
         {
-            const MediaInfo mi = probe_media(file);
+            const MediaInfo mi = src.cloud ? MediaInfo{} : probe_media(file);
             // HF-02：device/deviceId 反映【实际使用的端点】（含回退默认端点后的真实身份），
             // 不再无条件下写成默认设备 —— 1.log 那种"只有友好名没有 id"的日志无法区分端点失效。
             // DSD 源抽取设置（P0-5）：信号链里如实写出来，便于核对"选的是不是真生效"
@@ -4787,6 +4990,10 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
             std::ostringstream sig;
             sig << "{\"src\":\"" << jesc(file) << "\""
                 << ",\"codec\":\"" << jesc(mi.codec.empty() ? "wav" : mi.codec) << "\""
+                << ",\"srcLossy\":" << (srcLossy ? "true" : "false")
+                << ",\"inFloat\":" << (in.isFloat ? "true" : "false")
+                << ",\"pipeBitPerfect\":" << (pipeBP ? "true" : "false")
+                << ",\"pipeZeroPad\":" << (pipePad ? "true" : "false")
                 << ",\"inRate\":" << in.rate
                 << ",\"inBits\":" << in.bits
                 << ",\"inCh\":" << in.channels
@@ -4818,7 +5025,6 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                 << ",\"filter\":\"" << jesc(fname.empty() ? std::string("Kaiser sinc") : fname) << "\""
                 << ",\"phaseCode\":\"" << (cfg.filterPhase == rta::dsp::PhaseKind::Minimum ? "minimum"
                                             : (cfg.filterPhase == rta::dsp::PhaseKind::Intermediate ? "intermediate" : "linear")) << "\""
-                << ",\"gpuAvailable\":" << (rta::dsp::GpuBridge::instance().available() ? "true" : "false")
                 << ",\"phase\":\"" << (cfg.filterPhase == rta::dsp::PhaseKind::Minimum ? "最小相位"
                                   : (cfg.filterPhase == rta::dsp::PhaseKind::Intermediate ? "混合相位" : "线性相位")) << "\""
                 << ",\"shaperRequested\":\"" << jesc(p.shaper) << "\""
@@ -4883,8 +5089,6 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                 << ",\"subGainDb\":" << rcAuto.subGainDb
                 << ",\"why\":\"" << jesc(rcAuto.why) << "\"}"
                 << ",\"irGpu\":" << (p.convGpu ? "true" : "false")
-                << ",\"gpuVendor\":\"" << jesc(p.gpuVendor) << "\""
-                << ",\"gpuStatus\":\"" << jesc(rta::dsp::GpuBridge::instance().status()) << "\""
                 << ",\"volRamp\":" << cfg.volumeRampMs
                 // ReplayGain（261027-01 #2）：本次乘了多少 dB + 模式 + 是否被防削波改过。
                 // 信号链上必须看得见，否则"开了 RG 还是不是 bit-perfect"只能靠猜。
@@ -4927,12 +5131,16 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
             ps.gpuResamplerStageMask.store(0); ps.gpuCompactResamplerStageMask.store(0); ps.gpuAllResamplerStages.store(false);
             ps.resamplerCoefficientCount.store(0);
             ps.resamplerStage1T.store(0); ps.resamplerStage2T.store(0);
+            ps.playbackGpuVendor = *cfg.gpuVendor;
             ps.signal = sig.str();
+            ps.actualOutBackend.clear();
+            ps.actualOutDevice.clear();
+            ps.actualInRate = in.rate;
             // 2026-10-24（用户 261024-04 #8）：GPU 标志**每曲复位**。
             // 旧代码只有 DirectSDM 分支复位过 ps.gpu，普通路径一路沿用上一曲的值 ——
             // 这就是"bit-perfect 直通时右下角 GPU 图标还亮着"的直接根因。
             // 必须先复位再起生产者/渲染线程，否则它们会把上一曲的 true 当成本次的事实。
-            ps.gpu = false;
+            ps.reset_gpu_resampled();
             ps.gpuConvUsed.store(false);
             // 2026-10-26（261026-07 追问「信息链显示是否准确」）：RQ.gpu 也必须每曲复位。
             // 旧代码只复位了 ps.gpu，而 ps.gpu 是由 render_loop 在**RQ.gpu 为真时**写 true 的，
@@ -4949,6 +5157,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // Only the producer writes these. Read after join, once the sink is
         // stopped: a slow filesystem must never delay EOF publication/audio.
         std::string producerDrainLog,producerDopEofLog;
+        rta::render::RenderLog renderLog(write_render_log);
         std::thread prod([&]() {
             const size_t kChunk = dop ? 4096u : std::clamp<size_t>(in.rate/50u,256u,4096u);
             uint64_t myEpoch = RQ.epoch.load();
@@ -5018,8 +5227,13 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                 if (o.raw.empty()) return true;
                 {
                     std::unique_lock<std::mutex> lk(RQ.mtx);
-                    RQ.cv.wait(lk, [&] { return RQ.q.size() < RQ.cap || RQ.abort.load(); });
+                    RQ.cv.wait(lk, [&] {
+                        return RQ.q.size() < RQ.cap || RQ.abort.load() || RQ.epoch.load() != myEpoch;
+                    });
                     if (RQ.abort.load()) return false;
+                    // The paused renderer does not drain this queue. A seek
+                    // wakes the producer even when it was blocked on a full queue.
+                    if (RQ.epoch.load() != myEpoch) return true;
                     RQ.q.emplace_back(std::move(o), myEpoch);
                 }
                 RQ.cv.notify_all();
@@ -5184,12 +5398,16 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                         if(std::fabs(cfg.preAttenDb)>1e-9)reasons.push_back("峰值预衰减");
                         if(p.dacBits>0)reasons.push_back("DAC 有效位深 "+std::to_string(quantizationBits)+" bit");
                         if(srcBitsEff>quantizationBits)reasons.push_back("位深降低");
+                        if(srcLossy){
+                            reasons.push_back("源本身有损（."+extLower+"）");
+                            if(in.isFloat)reasons.push_back("有损解码为 float32 → 输出 "+std::to_string(outBits)+" bit");
+                        }
                         std::string reason;
                         for(const auto& item:reasons){if(!reason.empty())reason+="、";reason+=item;}
                         if(transparent)reason=srcLossy?"有损源，当前 PCM 链路未额外处理":pst.zeroPad?"整数 PCM 无损展宽":"整数 PCM 逐位一致";
                         else if(reason.empty())reason="PCM 数值格式转换";
                         std::lock_guard<std::mutex> lock(ps.mtx);
-                        ps.bpState=transparent?(srcLossy?"lossy":"yes"):"no";ps.bpWhy=reason;
+                        ps.bpState=srcLossy?"lossy":(transparent?"yes":"no");ps.bpWhy=reason;
                     }
                     ps.cleanupMeanDb.store(pst.cleanupMeanReductionDb);ps.cleanupModifiedFraction.store(pst.cleanupModifiedBinFraction);
                     {const auto snap=cleanup_auto_snapshot(pst,pst.usedRecordingCleanup);
@@ -5218,7 +5436,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                 RQ.producerStage.store("drain");
                 if (!RQ.abort.load() && drainTotal > 0) {
                     size_t drained = 0;
-                    while (drained < drainTotal && !RQ.abort.load()) {
+                    while (drained < drainTotal && !RQ.abort.load() && RQ.epoch.load() == myEpoch) {
                         const auto drainStart = std::chrono::steady_clock::now();
                         std::vector<std::vector<double>> dsdPlanes;
                         AudioBuffer z = pl->drain_chunk(kChunk, dop ? &dsdPlanes : nullptr);
@@ -5246,7 +5464,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
                     }
                 }
                 RQ.producerStage.store("dop-eof");
-                if (dop && !RQ.abort.load()) {
+                if (dop && !RQ.abort.load() && RQ.epoch.load() == myEpoch) {
                     if (!flushDop()) throw std::runtime_error("DoP EOF aborted");
                     const size_t pending = dopAsync.pending_bits();
                     if (!emit(AudioBuffer{}, {}, true) || !flushDop())
@@ -5263,6 +5481,17 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
               if(!RQ.wait_after_eof(myEpoch))break;
             }
         });
+
+        struct ProducerGuard {
+            rta::render::RenderQ& queue;
+            std::thread& thread;
+            ~ProducerGuard() {
+                if (!thread.joinable()) return;
+                queue.abort.store(true);
+                queue.cv.notify_all();
+                thread.join();
+            }
+        } producerGuard{RQ, prod};
 
         // 必须等第一块数据就绪再开流。实测踩到的坑：WASAPI 独占事件驱动在 Start 之后
         // 迟迟拿不到数据，驱动会判定欠载、此后【停止发事件】，GetBuffer 一直失败，
@@ -5317,6 +5546,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         if (auto* w = dynamic_cast<WasapiSink*>(sink.get())) {
             if (!w->fmt_note().empty()) appendNote(w->fmt_note());
         }
+        if (auto* w = dynamic_cast<WasapiSink*>(sink.get())) w->set_render_log(renderLog);
         if (!sink->start()) {
             RQ.abort.store(true); RQ.cv.notify_all(); prod.join();
             std::lock_guard<std::mutex> lk(ps.mtx);
@@ -5324,13 +5554,14 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
             return false;
         }
 
+        observed_output(ps, *sink, in.rate);
         // ---- C1/C2：缓冲策略落定后记录「请求 / 实际 / 配方」（方案 §5.4）----
         // 为什么不是塞进上面的 PLAY 行：PLAY 在 open 之前就写出去了（信号链要先落盘，
         // 而设备必须等首块数据就绪才打开），那时还不知道实际缓冲。这里单独一条 PLAYBUF，
         // 字段名与方案 §5.4 一致，日志检索方便。
         if (auto* w = dynamic_cast<WasapiSink*>(sink.get())) {
             const auto& bp = w->buffer_policy();
-            play_log(std::string("PLAYBUF ") +
+            renderLog.submit(std::string("PLAYBUF ") +
                      rta::audio::buffer_playbuf_json(bp, sink->buffer_frames(),
                                                      w->device_period_frames(),
                                                      w->init_recipe(), w->realigned()));
@@ -5360,10 +5591,13 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // 所以 0.8 秒零写入就重开 20ms（只对 WASAPI 独占有意义，其它后端不设这个钩子）。
         if (auto* w = dynamic_cast<WasapiSink*>(sink.get()))
             rl.l2Degrade = [w]() { return w->reopen_at_20ms(); };
-        rl.log = [](const std::string& s) { play_log(s); };
+        rl.log = [&renderLog](const std::string& s) { renderLog.submit(s); };
+        rl.logTerminalFailure = false;  // 设备关闭、后台日志排空后单独落盘
         rl.dlogFn = [](const std::string& s) { dlog(s); };
         rl.deviceLabel = dev;
         rl.deviceIdDesc = devId;
+        // NullSink accepts every frame and only paces playback with a software clock.
+        rl.starveEnabled = dynamic_cast<NullSink*>(sink.get()) == nullptr;
         rl.onShared = (p.backend == "wasapi-shared");
         // 只有「默认走 WASAPI 独占」的普通 PCM 播放才允许自动回退共享；
         // DoP/DSD 绝不回退（共享会重采样破坏 DoP 载波），ASIO/NAA/Null 与共享本身无关。
@@ -5379,7 +5613,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
             ps.seekReq.store(std::clamp(fraction, 0.0, 1.0));
             ps.played.store((size_t)(std::clamp(fraction, 0.0, 1.0) * totalOut));
             ps.pauseReq.store(p.workbenchPaused);
-            play_log("WORKBENCH_RESUME seconds=" + std::to_string(p.workbenchResume) +
+            renderLog.submit("WORKBENCH_RESUME seconds=" + std::to_string(p.workbenchResume) +
                      " paused=" + (p.workbenchPaused ? "1" : "0") + " beforeFirstWrite=1");
             ps.workbenchReady.store(true);
         }
@@ -5395,9 +5629,11 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         if(ps.stop.load())rl.normalEnd=false;
         sink->close();
         if (prod.joinable()) prod.join();
+        finish_render_log(renderLog);
         if(!producerDrainLog.empty())play_log(producerDrainLog);
         if(!producerDopEofLog.empty())play_log(producerDopEofLog);
         if (rl.renderFail) {
+            play_log(rl.failMsg);
             // 设备持续不接受数据：完整归因原样进 ps.error —— END 不再是 error="" 悬案
             // C3（N300 掉线）：端点已消失时绝不回退共享、也不从头重播 —— 用户要 bit-perfect，
             // 静默降级比报错更有害（方案 §7）。ps.error 已在 render_loop 里写成「输出设备已断开」。
@@ -5439,6 +5675,13 @@ static bool play_one(const std::string& file, const PlayParams& p, AudioBuffer& 
     g_outShared.store(p.backend == "wasapi-shared");
     auto& ps = g_ps;
     bool sharedFallback = false;
+    {
+        std::lock_guard lock(ps.mtx);
+        ps.actualOutBackend.clear();
+        ps.actualOutDevice.clear();
+        ps.actualInRate = 0;
+        ps.signal.clear();
+    }
     const bool ok = play_one_impl(file, p, buf, &sharedFallback, std::string());
     if (ok || !sharedFallback || p.workbenchStrict) return ok;
     if (ps.stop.load()) return false;   // 用户已停止：不要再重开一遍
@@ -5448,7 +5691,14 @@ static bool play_one(const std::string& file, const PlayParams& p, AudioBuffer& 
     p2.shaper = "none";                 // 共享模式不追求 bit-perfect，关掉抖动整形
     g_outShared.store(true);   // 独占失败回退共享 ⟹ 之后不可能 bit-perfect，结论/原因要跟着变
     play_log("FALLBACK_SHARED 独占流无响应,回退 WASAPI 共享(非 bit-perfect) file=" + file);
-    { std::lock_guard<std::mutex> lk(ps.mtx); ps.error.clear(); }
+    {
+        std::lock_guard lock(ps.mtx);
+        ps.error.clear();
+        ps.signal.clear();
+        ps.actualOutBackend.clear();
+        ps.actualOutDevice.clear();
+        ps.actualInRate = 0;
+    }
     ps.played.store(0);
     return play_one_impl(file, p2, buf, nullptr,
                          "独占流无响应,已回退 WASAPI 共享(非 bit-perfect)");
@@ -5481,6 +5731,334 @@ struct QItem {
 // 唯一口径来源是 library.h 的 lib_cue_range_sec（本文件不重算，避免两套算法漂移）。
 static bool lib_track_cue_sec(const rta::net::LibTrack& t, double& cs, double& ce) {
     return rta::net::lib_cue_range_sec(t, cs, ce);
+}
+
+static std::atomic<unsigned> libraryCloudGeneration{0};
+static std::atomic<unsigned> libraryCloudFailedGeneration{0};
+static std::mutex libraryCloudSignalMu;
+static std::condition_variable libraryCloudSignal;
+static std::thread libraryCloudWorker;
+static std::atomic<bool> libraryCloudStopping{false};
+static bool libraryCloudPending = false;
+
+// CloudLibrary may notify while holding its state mutex. Only signal here.
+static void library_cloud_request(bool invalidated) {
+    if (invalidated) Library::instance().invalidateCloudView();
+    {
+        std::lock_guard lock(libraryCloudSignalMu);
+        if (libraryCloudStopping.load()) return;
+        libraryCloudPending = true;
+    }
+    libraryCloudSignal.notify_all();
+}
+
+static void library_cloud_rebuild(unsigned& attempted) {
+    const auto expectedEpoch = Library::instance().cloudViewEpoch();
+    const auto generation = libraryCloudGeneration.load();
+    auto next = generation;
+    const auto snapshot = rta::platform::CloudLibrary::instance().snapshotSince(next);
+    attempted = next;
+    if (next == generation) return;
+    std::vector<rta::net::LibTrack> tracks;
+    std::set<std::string> paths;
+    std::set<std::string> activeMounts;
+    std::vector<rta::platform::CloudTrackInput> cloudInputs;
+    for (const auto& account : snapshot) {
+        auto collectInputs = [&](const rta::platform::CloudLibrary::Tracks& rows) {
+            for (const auto& row : rows) {
+                if (!rta::platform::CloudCore::isSource(row.path) || row.bytes <= 0.0) continue;
+                cloudInputs.push_back({
+                    account.id,
+                    row.path,
+                    rta::platform::CloudTagCache::normalizeRelative(row.relative),
+                    row.name,
+                    static_cast<long long>(row.bytes),
+                    {}
+                });
+            }
+        };
+        if (account.tracks) collectInputs(*account.tracks);
+        for (const auto& chunk : account.preview) if (chunk) collectInputs(*chunk);
+    }
+    const auto cloudDirPlan = rta::platform::CloudTagCache::instance().analyzeDirectories(cloudInputs);
+    for (const auto& account : snapshot) {
+        if (!account.sourceId.empty() && (!account.dirImages.empty() || !account.scannedScopes.empty())) {
+            activeMounts.insert(account.sourceId);
+            rta::platform::cloud_artwork::cache().seedAccountImages(
+                account.sourceId, account.scannedScopes, account.dirImages);
+        } else if (!account.sourceId.empty()) {
+            rta::platform::cloud_artwork::cache().clearAccountImages(account.sourceId);
+        }
+        const auto append = [&](const rta::platform::CloudLibrary::Tracks& rows) {
+        for (const auto& row : rows) {
+            if (libraryCloudStopping.load(std::memory_order_relaxed)) return;
+            rta::net::LibTrack t;
+            t.path = row.path;
+            if (t.path.empty() || !valid_utf8(t.path) || !paths.insert(rta::net::lib_path_key(t.path)).second) continue;
+            t.origin = {"cloud", account.id, account.label, account.provider};
+            t.title = row.title.empty() ? row.name : row.title;
+            t.artist = row.artist;
+            t.album = row.album;
+            t.albumArtist = row.albumArtist;
+            bool taggedAlbum = row.metadataSource == "tagged" && !t.album.empty();
+            const bool isCloudSource = rta::platform::CloudCore::isSource(t.path);
+            const std::string normRel = rta::platform::CloudTagCache::normalizeRelative(row.relative);
+            bool dirMixed = false;
+            bool haveCached = false;
+            rta::platform::CloudResolvedMetadata cached;
+            if (isCloudSource) {
+                const auto dit = cloudDirPlan.mixedDirs.find(
+                    rta::platform::CloudTagCache::dirKey(account.id, rta::platform::CloudTagCache::parentDir(normRel)));
+                dirMixed = (dit != cloudDirPlan.mixedDirs.end()) && dit->second;
+                haveCached = rta::platform::CloudTagCache::instance().resolve(
+                    account.id, normRel, static_cast<long long>(row.bytes), {}, dirMixed, cached);
+                if (haveCached) {
+                    if (!cached.title.empty()) t.title = cached.title;
+                    if (!cached.artist.empty()) t.artist = cached.artist;
+                    if (!cached.albumArtist.empty()) t.albumArtist = cached.albumArtist;
+                    if (cached.hasTaggedAlbum && !cached.album.empty()) {
+                        t.album = cached.album;
+                        taggedAlbum = true;
+                    }
+                    if (!cached.genre.empty()) t.genre = cached.genre;
+                    if (cached.year > 0) t.year = cached.year;
+                    if (cached.trackNo > 0) t.trackNo = cached.trackNo;
+                    if (cached.discNo > 0) t.discNo = cached.discNo;
+                    if (cached.sampleRate > 0) t.sampleRate = cached.sampleRate;
+                    if (cached.bits > 0) t.bits = cached.bits;
+                    if (cached.channels > 0) t.channels = cached.channels;
+                    if (!cached.codec.empty()) t.codec = cached.codec;
+                    if (cached.duration > 0.0) t.duration = cached.duration;
+                    if (cached.hasCover) t.hasCover = 1;
+                }
+            }
+            if (!rta::net::lib_cloud_uri(t.path) && rta::meta::native::enabled()) {
+                rta::meta::native::TagInfo tags;
+                if (rta::meta::native::probe_file(t.path,&tags,nullptr)) {
+                    if (!tags.title.empty()) t.title = tags.title;
+                    if (!tags.artist.empty()) t.artist = tags.artist;
+                    if (!tags.albumArtist.empty()) t.albumArtist = tags.albumArtist;
+                    if (!tags.album.empty()) { t.album = tags.album; taggedAlbum = true; }
+                    t.trackNo = tags.trackNo; t.discNo = tags.discNo; t.year = tags.year;
+                    t.sampleRate = tags.sampleRate; t.channels = tags.channels; t.bits = std::max(0,tags.bits);
+                    t.codec = tags.codec; t.duration = tags.duration;
+                }
+            }
+            auto relative = row.relative;
+            if (relative.rfind("@local/",0) == 0) {
+                const auto binding = relative.find('/',7);
+                relative = binding == std::string::npos ? std::string() : relative.substr(binding+1);
+            }
+            const auto last = relative.rfind('/');
+            if (t.title.empty()) t.title = relative.substr(last==std::string::npos?0:last+1);
+            bool legacyOfficialStorageName = false;
+            if (t.title == row.name) {
+                const auto dot = t.title.rfind('.');
+                if (dot != std::string::npos && dot > 0 && valid_utf8(t.title) && rta::net::lib_is_audio(fs::u8path(t.title)))
+                    t.title.resize(dot);
+                if (row.origin == "official" && last == std::string::npos &&
+                    t.title.size() == 36 && relative.starts_with(t.title)) {
+                    legacyOfficialStorageName = true;
+                    t.title.clear(); // Managed legacy files can have only their storage ID as a name.
+                }
+            }
+            const auto pathId = (row.origin == "official" && last == std::string::npos)
+                ? rta::meta::cloud_path::CloudPathIdentity{}
+                : rta::meta::cloud_path::infer_cloud_path_identity(relative);
+            if (t.title.empty()) t.title = (!legacyOfficialStorageName && !pathId.title.empty()) ? pathId.title : std::string("未知曲目");
+            if (!taggedAlbum && !relative.empty()) {
+                int discTmp = 0;
+                if (t.album.empty() || rta::meta::cloud_path::detail::parse_disc_folder(t.album, discTmp)) {
+                    if (!pathId.album.empty()) t.album = pathId.album;
+                }
+                if (t.artist.empty() || (row.origin != "official" &&
+                    (rta::meta::cloud_path::clean_avatar_label(t.artist) != t.artist || pathId.discNo > 0))) {
+                    if (!pathId.artist.empty()) t.artist = pathId.artist;
+                }
+                if (t.albumArtist.empty() && !pathId.albumArtist.empty() && pathId.albumArtist != "未知艺人")
+                    t.albumArtist = pathId.albumArtist;
+                if (t.trackNo <= 0 && pathId.trackNo > 0) t.trackNo = pathId.trackNo;
+                if (t.discNo <= 0 && pathId.discNo > 0) t.discNo = pathId.discNo;
+                if (t.year <= 0 && !pathId.year.empty()) t.year = std::atoi(pathId.year.c_str());
+            } else {
+                if (t.album.empty() && !pathId.album.empty()) t.album = pathId.album;
+                if (t.artist.empty() && !pathId.artist.empty()) t.artist = pathId.artist;
+                if (t.albumArtist.empty() && !dirMixed && !pathId.albumArtist.empty() && pathId.albumArtist != "未知艺人")
+                    t.albumArtist = pathId.albumArtist;
+            }
+            if (t.artist.empty()) t.artist = "未知艺人";
+            if (t.album.empty()) t.album = "未知专辑";
+            t.albumFromDir = !taggedAlbum;
+            t.albumIdentitySource = t.albumFromDir
+                ? rta::net::LibAlbumIdentitySource::DirectoryInferred
+                : (haveCached && cached.albumSource == "user"
+                    ? rta::net::LibAlbumIdentitySource::UserAssigned
+                    : rta::net::LibAlbumIdentitySource::Tagged);
+            if (!(t.duration>0)) t.duration = std::isfinite(row.duration) ? std::max(0.0,row.duration) : 0;
+            const auto bytes = row.bytes;
+            if (bytes >= 0 && bytes < static_cast<double>(std::numeric_limits<long long>::max())) t.size = static_cast<long long>(bytes);
+            tracks.push_back(std::move(t));
+        }
+        };
+        append(*account.tracks);
+        for (const auto& chunk : account.preview) append(*chunk);
+    }
+    if (libraryCloudStopping.load()) return;
+    {
+        auto foldAsciiKey = [](const std::string& s) {
+            std::string k = rta::meta::cloud_path::detail::trim(s);
+            for (char& ch : k) {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return k;
+        };
+        auto spellingScore = [](const std::string& s) -> int {
+            bool hasUpper = false, hasLower = false, hasNonAscii = false;
+            for (unsigned char ch : s) {
+                if (ch >= 'A' && ch <= 'Z') hasUpper = true;
+                else if (ch >= 'a' && ch <= 'z') hasLower = true;
+                else if (ch >= 0x80) hasNonAscii = true;
+            }
+            if (hasUpper && hasLower) return 3;
+            if (hasNonAscii && (hasUpper || !hasLower)) return 2;
+            if (hasLower) return 1;
+            return 0; // All-caps ASCII like "DAVID BOWIE" loses to "David Bowie"
+        };
+        std::unordered_map<std::string, std::pair<int, std::string>> canonicalArtists;
+        auto observeSpelling = [&](const std::string& name) {
+            if (name.empty() || name == "未知艺人" || name == "Various Artists") return;
+            const std::string key = foldAsciiKey(name);
+            if (key.empty()) return;
+            const int score = spellingScore(name);
+            auto it = canonicalArtists.find(key);
+            if (it == canonicalArtists.end() || score > it->second.first) {
+                canonicalArtists[key] = {score, name};
+            }
+        };
+        for (const auto& t : tracks) {
+            observeSpelling(t.artist);
+            observeSpelling(t.albumArtist);
+        }
+        auto resolveSpelling = [&](std::string& name) {
+            if (name.empty() || name == "未知艺人" || name == "Various Artists") return;
+            const auto it = canonicalArtists.find(foldAsciiKey(name));
+            if (it != canonicalArtists.end() && it->second.first > spellingScore(name)) {
+                name = it->second.second;
+            }
+        };
+        for (auto& t : tracks) {
+            resolveSpelling(t.artist);
+            resolveSpelling(t.albumArtist);
+        }
+    }
+    if (!Library::instance().replaceCloudTracks(std::move(tracks), expectedEpoch)) {
+        library_cloud_request(false);
+        return;
+    }
+    {
+        std::lock_guard lock(libraryCloudSignalMu);
+        libraryCloudGeneration.store(next);
+    }
+    libraryCloudSignal.notify_all();
+    rta::platform::CloudTagProbeService::instance().notifyCatalogUpdated();
+}
+
+static void library_cloud_work() {
+    std::unique_lock lock(libraryCloudSignalMu);
+    while (!libraryCloudStopping.load()) {
+        libraryCloudSignal.wait(lock, [] { return libraryCloudPending || libraryCloudStopping.load(); });
+        if (libraryCloudStopping.load()) break;
+        libraryCloudPending = false;
+        libraryCloudFailedGeneration.store(0);
+        lock.unlock();
+        unsigned attempted = rta::platform::CloudLibrary::instance().generation();
+        for (const auto delay : {100, 300, 0}) {
+            try {
+                library_cloud_rebuild(attempted);
+                break;
+            } catch (...) {
+                if (!delay) {
+                    {
+                        std::lock_guard failed(libraryCloudSignalMu);
+                        libraryCloudFailedGeneration.store(attempted);
+                    }
+                    libraryCloudSignal.notify_all();
+                    play_log("CLOUD_INDEX_REBUILD_FAILED");
+                    break;
+                }
+                std::unique_lock pause(libraryCloudSignalMu);
+                if (libraryCloudSignal.wait_for(pause, std::chrono::milliseconds(delay),
+                        [] { return libraryCloudStopping.load(); })) break;
+            }
+        }
+        lock.lock();
+    }
+}
+
+static bool library_cloud_wait(unsigned target, std::chrono::milliseconds timeout) {
+    if (libraryCloudGeneration.load() >= target) return true;
+    std::unique_lock lock(libraryCloudSignalMu);
+    libraryCloudSignal.wait_for(lock, timeout, [target] {
+        return libraryCloudStopping.load() || libraryCloudGeneration.load() >= target ||
+               libraryCloudFailedGeneration.load() >= target;
+    });
+    return libraryCloudGeneration.load() >= target;
+}
+
+static void library_cloud_stop() {
+    rta::platform::CloudTagProbeService::instance().stop();
+    rta::platform::CloudLibrary::instance().setIndexRefresh(nullptr);
+    {
+        std::lock_guard lock(libraryCloudSignalMu);
+        libraryCloudStopping.store(true);
+    }
+    libraryCloudSignal.notify_all();
+    if (libraryCloudWorker.joinable()) libraryCloudWorker.join();
+}
+
+static bool library_cloud_apply(unsigned generation, std::chrono::milliseconds timeout) {
+    if (libraryCloudGeneration.load() < generation) library_cloud_request(false);
+    return library_cloud_wait(generation, timeout);
+}
+
+static std::string library_cloud_mutation(std::string response) {
+    auto result = rta::net::json_parse(response);
+    if (!result["ok"].b) return response;
+    const auto generation = rta::platform::CloudLibrary::instance().generation();
+    if (library_cloud_apply(generation, std::chrono::seconds(5))) return response;
+    result.obj["indexPending"] = rta::platform::cloud_registry::boolean(true);
+    return rta::platform::cloud_registry::encode(result);
+}
+
+static void lib_write_origin(std::ostringstream& j, const rta::net::LibOrigin& o) {
+    j << "\"source\":\"" << jesc(o.source) << "\",\"sourceId\":\"" << jesc(o.id)
+      << "\",\"sourceLabel\":\"" << jesc(o.label) << "\",\"sourceProvider\":\"" << jesc(o.provider) << '"';
+}
+
+static void lib_write_track_origin(std::ostringstream& j, const rta::net::LibTrack& t) {
+    j << ',';
+    lib_write_origin(j,t.effectiveOrigin());
+    j << ",\"trackId\":\"" << rta::net::fnv_hex(rta::net::lib_path_key(t.path)+"\x1f"+std::to_string(t.cueNo)) << '"';
+}
+
+static void lib_write_album_origins(std::ostringstream& j, const rta::net::LibAlbum& a) {
+    std::set<std::string> types;
+    j << ",\"origins\":[";
+    bool first = true;
+    for (const auto& origin : a.origins) {
+        if (!first) j << ',';
+        first = false;
+        types.insert(origin.source);
+        j << '{'; lib_write_origin(j,origin); j << '}';
+    }
+    j << "],\"sourceTypes\":[";
+    first = true;
+    for (const auto& type : types) {
+        if (!first) j << ',';
+        first = false;
+        j << '"' << jesc(type) << '"';
+    }
+    j << ']';
 }
 
 struct QueueState {
@@ -5522,6 +6100,47 @@ static std::string path_in_exe_dir(const char* name) {
     WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, o.data(), n, nullptr, nullptr);
     if (!o.empty() && o.back() == 0) o.pop_back();
     return o;
+}
+
+// ---------------- 开机自动启动（HKCU Run，无需管理员）----------------
+static std::wstring autostart_launcher_path() {
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    std::wstring path(buf, n);
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return path;
+    const std::wstring dir = path.substr(0, slash);
+    const std::wstring launcher = dir + L"\\RLPlayer.exe";
+    return GetFileAttributesW(launcher.c_str()) != INVALID_FILE_ATTRIBUTES ? launcher : path;
+}
+static std::wstring autostart_command() {
+    return L"\"" + autostart_launcher_path() + L"\" --minimized";
+}
+static bool autostart_enabled() {
+    wchar_t value[2048]{};
+    DWORD bytes = sizeof(value);
+    const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"RLPlayer",
+        RRF_RT_REG_SZ, nullptr, value, &bytes);
+    return status == ERROR_SUCCESS && value[0] != 0;
+}
+static bool autostart_set(bool on) {
+    HKEY key{};
+    LSTATUS status = RegCreateKeyExW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr, 0,
+        KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (status != ERROR_SUCCESS) return false;
+    if (on) {
+        const std::wstring command = autostart_command();
+        status = RegSetValueExW(key, L"RLPlayer", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(command.c_str()),
+            DWORD((command.size() + 1) * sizeof(wchar_t)));
+    } else {
+        status = RegDeleteValueW(key, L"RLPlayer");
+        if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
 }
 
 // ---------------- 艺术家头像（外部来源；2026-10-25 用户钦定）----------------
@@ -5728,6 +6347,15 @@ static std::string artist_avatar_cached(const std::string& name, bool* from_cach
     }
     return std::string();
 }
+static bool artist_avatar_available(const std::string& name) {
+    if(name.empty())return false;
+    std::ifstream image(fs::u8path(artistimg_paths(name).jpg),std::ios::binary|std::ios::ate);
+    const auto size=image.tellg();
+    if(size<12||size>static_cast<std::streamoff>(kArtistImgMaxBytes))return false;
+    char header[12];
+    image.seekg(0);
+    return image.read(header,sizeof header)&&!rta::net::mobile_image::mime({header,sizeof header}).empty();
+}
 
 // ---------------- ② 后台专用：真正去网上取一张头像并落盘 ----------------
 // 返回值只用于统计：ok = 拿到并写盘；miss = 确实没有（写 .none）；fail = 瞬态失败（不写 .none）。
@@ -5782,7 +6410,7 @@ static MetaSettings meta_settings_load() {
 }
 
 static ArtistImgOutcome artist_avatar_fetch(const std::string& name, std::string* detail,
-                                            long long* bytesOut, bool allowDz) {
+                                            long long* bytesOut, bool allowDz,bool visible=false) {
     const auto t0 = std::chrono::steady_clock::now();
     auto elapsed_ms = [&]() {
         return (int)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -5803,6 +6431,11 @@ static ArtistImgOutcome artist_avatar_fetch(const std::string& name, std::string
     o.maxBytes      = kArtistImgMaxBytes;
     // 每轮 dizzylab 预算（见函数头注释）。关掉它只是本轮不试这一源，不写任何负缓存。
     if (!allowDz) o.srcOn["dizzylab"] = false;
+    if(visible&&rta_net_tests_disabled()) {
+        const auto local=[](const char* env){ return rta::meta::art_env(env).starts_with("http://127.0.0.1:"); };
+        for(auto& [source,on]:o.srcOn)on=on&&((source=="qq"&&local("RLPLAYER_ARTISTIMG_HOST_QQ"))||
+            (source=="netease"&&local("RLPLAYER_ARTISTIMG_HOST")));
+    }
     // 环境变量 RLPLAYER_ARTISTIMG_HOST（网易云）与 _QQ/_DZ/_DC 由 artwork.h 自己读，
     // 语义与旧版一致：把请求指到别处（自动化测试用不可达域名验证「不崩、不阻塞」）。
 
@@ -5904,6 +6537,9 @@ static void artistimg_bg_worker(std::shared_ptr<ArtistImgBg> bg) {
 // 名单在**入线程前**就拷进 shared_ptr，线程里不碰 Library / g_ps / 任何全局可变对象。
 static std::atomic<size_t> g_artistimg_active{0};     // 当前在跑的预热轮数（0 或 1）
 static bool artistimg_bg_start(std::vector<std::string> names) {
+    std::set<std::string> seen;
+    for(auto& name:names)name=public_avatar_name(name);
+    std::erase_if(names,[&](const auto& name){return name.empty()||name=="未知艺人"||!seen.insert(name).second;});
     if (names.empty()) return false;
     size_t expect = 0;
     if (!g_artistimg_active.compare_exchange_strong(expect, 1)) return false;
@@ -5989,7 +6625,7 @@ static bool coverwarm_bg_start() {
     std::vector<std::string> keys;
     try {
         for (const auto& a : Library::instance().albums()) {
-            if (!a.key.empty()) keys.push_back(a.key);
+            if (!a.key.empty() && a.coverSrc != rta::net::kCoverNone) keys.push_back(a.key);
         }
     } catch (...) { g_coverwarm_active.store(0); return false; }
     if (keys.empty()) { g_coverwarm_active.store(0); return false; }
@@ -6142,6 +6778,7 @@ static bool cover_looks_like_image(const std::vector<unsigned char>& b);
 // bytes first, then atomically replace the bounded source manifest. Old .jpg
 // files are never overwritten/deleted. A malformed present manifest fails closed.
 static std::mutex& cover_cache_mutex() { static std::mutex m; return m; }
+static std::atomic<unsigned long long> g_cover_edit_epoch{0};
 static bool cover_read_bounded(const std::string& path, size_t maximum, std::vector<unsigned char>& out) {
     out.clear(); std::error_code ec;
     const auto n=fs::file_size(fs::u8path(path),ec);
@@ -6162,6 +6799,11 @@ static bool cover_image_present(const std::vector<unsigned char>& b) {
     return b.size()>128 && b.size()<=kCoverMaxBytes && cover_looks_like_image(b);
 }
 struct CoverCacheRecord {std::string path,source,hash;uintmax_t bytes=0;};
+static std::string cover_edit_revision() {
+    static std::atomic<unsigned long long> serial{0};
+    return std::to_string(std::chrono::system_clock::now().time_since_epoch().count())+"-"+
+        std::to_string(GetCurrentProcessId())+"-"+std::to_string(serial.fetch_add(1));
+}
 // Shared bounded provenance validation. The caller holds cover_cache_mutex.
 // A present invalid/locked record never falls through to an older .jpg.
 static bool cover_cache_record(const std::string& key,CoverCacheRecord& out){
@@ -6278,9 +6920,12 @@ static bool cover_write_cached(const std::string& key,const std::vector<unsigned
     std::vector<unsigned char> existing;const bool haveBlob=cover_read_bounded(blob,(size_t)kCoverMaxBytes,existing)&&existing==b;
     if(!haveBlob && (used>128ull*1024*1024-b.size() || !cover_write_atomic_file(blob,b.data(),b.size())))return false;
     const std::string proof=source=="online"?",\"albumName\":\""+jesc(identity.name)+"\",\"albumArtist\":\""+jesc(identity.artist)+"\",\"matchUrl\":\""+jesc(evidenceUrl)+"\",\"matchProvider\":\""+jesc(evidenceProvider)+"\"":std::string();
-    const std::string manifest="{\"version\":"+std::string(source=="online"?"2":"1")+",\"key\":\""+jesc(key)+"\",\"source\":\""+source+"\",\"blob\":\""+leaf+"\",\"sha256\":\""+hash+"\",\"bytes\":"+std::to_string(b.size())+proof+"}";
+    const std::string edit=track?",\"edit\":\""+cover_edit_revision()+"\"":std::string();
+    const std::string manifest="{\"version\":"+std::string(source=="online"?"2":"1")+",\"key\":\""+jesc(key)+"\",\"source\":\""+source+"\",\"blob\":\""+leaf+"\",\"sha256\":\""+hash+"\",\"bytes\":"+std::to_string(b.size())+proof+edit+"}";
     if(!cover_write_atomic_file(paths.jpg+".source.json",manifest.data(),manifest.size()))return false;
-    fs::remove(fs::u8path(paths.none),ec);return true;
+    fs::remove(fs::u8path(paths.none),ec);
+    if(source=="manual")++g_cover_edit_epoch;
+    return true;
 }
 
 // 负缓存是否还在有效期内（存在且 mtime ≤ 7 天）
@@ -7086,7 +7731,100 @@ static std::string cover_url_escape(const std::string& s){
     static const char* hex="0123456789ABCDEF";std::string out;
     for(unsigned char c:s){if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~')out+=(char)c;else{out+='%';out+=hex[c>>4];out+=hex[c&15];}}return out;
 }
-struct CoverResolution {std::vector<unsigned char> bytes;std::string mime="image/png",source="none",hash;};
+struct CoverResolution {
+    std::vector<unsigned char> bytes;
+    std::string mime="image/png",source="none",hash;
+    bool trackOwned=false;
+};
+static std::string media_track_identity(const std::string& file,const rta::net::LibTrack* track=nullptr) {
+    auto identity=rta::net::lib_path_key(file);
+    if(track && track->isCueTrack())identity+="\n"+rta::net::lib_path_key(track->cuePath)+"\n"+
+        std::to_string(track->cueNo)+"\n"+std::to_string(track->cueOff);
+    return identity;
+}
+static std::string track_cover_key(const std::string& file,const rta::net::LibTrack* track=nullptr) {
+    return "track:"+rta::meta::MetaStore::hashOf(media_track_identity(file,track));
+}
+// One atomic record publishes the whole album edit. Store the exact set of
+// files and each file's edit state at that point. A later upload or reset
+// displaces this assignment for that file, even if it selects the same bytes.
+struct AlbumCoverAssignment {
+    std::vector<unsigned char> bytes;
+    std::string hash;
+    rta::net::Json members;
+};
+static constexpr size_t kAlbumAssignmentHeaderLimit=16u*1024u*1024u;
+static std::string album_assignment_path(const std::string& key) {
+    return cover_paths(key).jpg+".inherit";
+}
+static std::map<std::string,std::shared_ptr<AlbumCoverAssignment>>& album_assignment_cache() {
+    static std::map<std::string,std::shared_ptr<AlbumCoverAssignment>> records;
+    return records;
+}
+static bool track_cover_edit_locked(const std::string& key,std::string& edit) {
+    const auto path=cover_paths(key).jpg+".source.json";
+    std::vector<unsigned char> record;
+    edit.clear();
+    if(cover_read_bounded(path,8192,record)){
+        edit=rta::update::sha256_hex(record.data(),record.size());
+        return true;
+    }
+    std::error_code error;
+    return !fs::exists(fs::u8path(path),error) && !error;
+}
+static std::shared_ptr<AlbumCoverAssignment> album_assignment_for_track(const std::string& key,const std::string& file,
+                                                                      const rta::net::LibTrack* track=nullptr) {
+    std::lock_guard<std::mutex> lock(cover_cache_mutex());
+    auto& records=album_assignment_cache();
+    auto found=records.find(key);
+    if(found==records.end()){
+        std::vector<unsigned char> raw;
+        if(!cover_read_bounded(album_assignment_path(key),kAlbumAssignmentHeaderLimit+kCoverMaxBytes,raw))return {};
+        const auto boundary=std::find(raw.begin(),raw.end(),'\n');
+        if(boundary==raw.end() || size_t(boundary-raw.begin())>kAlbumAssignmentHeaderLimit)return {};
+        rta::net::Json header;
+        if(!rta::net::json_parse_strict(std::string(raw.begin(),boundary),header) || header["version"].n()!=1 ||
+           header["key"].s()!=key || header["members"].type!=rta::net::Json::Obj)return {};
+        auto record=std::make_shared<AlbumCoverAssignment>();
+        record->bytes.assign(boundary+1,raw.end());
+        if(!cover_image_present(record->bytes))return {};
+        record->hash=rta::update::sha256_hex(record->bytes.data(),record->bytes.size());
+        if(record->hash!=header["sha256"].s())return {};
+        record->members=std::move(header.obj.at("members"));
+        if(records.size()>=4)records.erase(records.begin());
+        found=records.emplace(key,std::move(record)).first;
+    }
+    const auto& record=found->second;
+    const auto member=record->members.obj.find(media_track_identity(file,track));
+    std::string edit;
+    if(member==record->members.obj.end() || member->second.type!=rta::net::Json::Str ||
+       !track_cover_edit_locked(track_cover_key(file,track),edit) || member->second.s()!=edit)return {};
+    return record;
+}
+static bool album_assignment_commit(const std::string& key,const std::vector<rta::net::LibTrack>& tracks,const CoverResolution& art) {
+    std::lock_guard<std::mutex> lock(cover_cache_mutex());
+    std::error_code error;
+    fs::create_directories(fs::u8path(cover_paths(key).dir),error);
+    if(error)return false;
+    std::set<std::string> paths;
+    for(const auto& track:tracks)paths.insert(media_track_identity(track.path,&track));
+    std::string raw="{\"version\":1,\"key\":\""+key+"\",\"sha256\":\""+art.hash+"\",\"members\":{";
+    bool first=true;
+    for(const auto& path:paths){
+        if(!first)raw+=',';
+        first=false;
+        std::string edit;
+        if(!track_cover_edit_locked("track:"+rta::meta::MetaStore::hashOf(path),edit))return false;
+        raw+='"'+jesc(path)+"\":\""+edit+'"';
+        if(raw.size()>kAlbumAssignmentHeaderLimit)return false;
+    }
+    raw+="}}\n";
+    raw.append(reinterpret_cast<const char*>(art.bytes.data()),art.bytes.size());
+    if(!cover_write_atomic_file(album_assignment_path(key),raw.data(),raw.size()))return false;
+    album_assignment_cache().erase(key);
+    ++g_cover_edit_epoch;
+    return true;
+}
 static rta::net::artwork_migration::HistoryAlbumBinding cover_history_binding(const rta::net::LibAlbum& album) {
     rta::net::LibAlbum current;std::vector<rta::net::LibTrack> tracks;
     if(!Library::instance().albumTracksSnapshot(album.key,current,tracks))return {};
@@ -7101,28 +7839,476 @@ static const char* cover_model_local_source(const rta::net::LibAlbum& album) {
     if(album.coverSrc==rta::net::kCoverDirFile)return "dir";
     return "none";
 }
-// Sole read-only policy for metadata, track images and album images. Never
-// downloads, migrates legacy files or publishes cache/provenance on a GET.
-static CoverResolution resolve_cover(const std::string& file,const std::string& albumKey={}) {
-    CoverResolution r;auto& lib=Library::instance();rta::net::LibAlbumIdentity id{};
-    const bool inLibrary=!file.empty()?lib.trackAlbumIdentity(file,id):lib.albumIdentity(albumKey,id);
-    auto accept=[&](std::vector<unsigned char>& b,const std::string& mime,const std::string& source){
-        if(!cover_image_present(b))return false;r.bytes.swap(b);r.mime=mime.empty()?cover_mime_of(r.bytes):mime;r.source=source;r.hash=rta::update::sha256_hex(r.bytes.data(),r.bytes.size());return true;
+struct MediaSourceChoice {
+    std::string digest,title,artist,album,preview,lyrics;
+    std::vector<unsigned char> image;
+    long long durationMs=0;
+};
+static constexpr size_t kMediaChoiceLyricLimit=256u*1024u;
+static std::atomic<unsigned long long> g_lyric_edit_epoch{0};
+struct MediaChoiceTrack {
+    std::string file;
+    rta::net::LibAlbumIdentity album;
+    rta::net::LibTrack track;
+};
+static bool media_file_track(const std::string& file,double cueStart,MediaChoiceTrack& target) {
+    if(file.empty() || !valid_utf8(file) || cueStart< -1 ||
+       !Library::instance().trackAlbumIdentity(file,target.album,cueStart,&target.track))return false;
+    const auto path=fs::u8path(file);
+    std::error_code error;
+    if(!fs::is_regular_file(path,error) || error || !rta::net::lib_is_audio(path))return false;
+    target.file=target.track.path;
+    return true;
+}
+static double media_cue_query(const std::string& query) {
+    const auto text=cover_query_value(query,"cue");
+    if(text.empty())return -1;
+    double start=0;
+    const auto parsed=std::from_chars(text.data(),text.data()+text.size(),start);
+    return parsed.ec==std::errc() && parsed.ptr==text.data()+text.size() && std::isfinite(start) && start>=0 ? start : -2;
+}
+static std::string media_cue_suffix(const std::string& query) {
+    const auto value=cover_query_value(query,"cue");
+    return value.empty()?std::string():"&cue="+cover_url_escape(value);
+}
+static std::string media_choice_lyric_path(const std::string& file,const rta::net::LibTrack* track=nullptr) {
+    return path_in_exe_dir("lyricchoices")+"/"+rta::meta::MetaStore::hashOf(media_track_identity(file,track))+".json";
+}
+static std::string media_choice_lyrics(const std::string& file,bool* reset=nullptr,const rta::net::LibTrack* track=nullptr) {
+    if(reset)*reset=false;
+    std::vector<unsigned char> raw;
+    rta::net::Json j;
+    if(cover_read_bounded(media_choice_lyric_path(file,track),2*kMediaChoiceLyricLimit,raw) &&
+       rta::net::json_parse_strict(std::string(raw.begin(),raw.end()),j) && j["version"].n()==1 &&
+       j["key"].s()==media_track_identity(file,track) && j["text"].type==rta::net::Json::Str){
+        if(reset)*reset=j["text"].str.empty();
+        return j["text"].str;
+    }
+    if(track && track->isCueTrack())return {};
+    // An earlier preview build stored the explicit text alongside automatic
+    // metadata. Keep accepting that record until the user makes a new choice.
+    rta::meta::TrackMeta stored;
+    if(rta::meta::MetaStore::instance().load(file,stored)){
+        const auto lyric=stored.fields.find("lyrics");
+        if(lyric!=stored.fields.end() && lyric->second.source=="user_choice")return lyric->second.value;
+    }
+    return {};
+}
+static bool media_write_lyrics(const MediaChoiceTrack& target,const std::string& text) {
+    std::error_code error;
+    const std::string path=media_choice_lyric_path(target.file,&target.track);
+    fs::create_directories(fs::u8path(path).parent_path(),error);
+    if(error)return false;
+    const auto raw="{\"version\":1,\"key\":\""+jesc(media_track_identity(target.file,&target.track))+"\",\"text\":\""+jesc(text)+"\"}";
+    if(raw.size()>2*kMediaChoiceLyricLimit || !cover_write_atomic_file(path,raw.data(),raw.size()))return false;
+    ++g_lyric_edit_epoch;
+    return true;
+}
+static std::string media_payload_digest(const std::string& text) {
+    return rta::update::sha256_hex(text.data(),text.size());
+}
+static std::string media_simplified_chinese(const std::string& text);
+static bool media_lyric_non_content(const std::string& line) {
+    if(line.starts_with("[") || line.find("://")!=std::string::npos)return true;
+    const auto separator=std::min(line.find(':'),line.find("："));
+    if(separator!=std::string::npos){
+        const auto label=rta::meta::match_norm(media_simplified_chinese(line.substr(0,separator)));
+        static const std::set<std::string_view> credits={
+            "作词","作曲","词曲","作词作曲","词","曲","编曲","歌手","原唱","演唱","制作","制作人",
+            "混音","混音师","录音","录音师","监制","版权","版权所有","歌词","歌词来源","歌词提供",
+            "artist","lyricsby","writtenby","composedby","arrangedby","producedby","composer","lyricist","copyright"
+        };
+        if(credits.count(label))return true;
+    }
+    const auto whole=rta::meta::match_norm(media_simplified_chinese(line));
+    // Catalogues also send their no-lyrics notices as timestamped lines.
+    // Only recognise a complete notice, so a short verse can use the same words.
+    static const std::set<std::string_view> notices={
+        "纯音乐","纯音乐请欣赏","纯音乐请您欣赏","没有填词的纯音乐","没有填词的纯音乐请欣赏",
+        "没有填词的纯音乐请您欣赏","无填词","没有填词","无歌词","没有歌词","暂无歌词","暂时没有歌词",
+        "暂无歌词请欣赏","暂无歌词请您欣赏","没有歌词请欣赏","没有歌词请您欣赏",
+        "instrumental","instrumentalversion","instrumentalonly","nolyrics","nolyricsavailable","lyricsnotavailable",
+        "instrumentalnolyrics","instrumentalnolyricsavailable",
+        "インスト","インスト曲です","オフボーカル"
     };
+    std::string_view notice=whole;
+    for(const std::string_view prefix : {"此歌曲为","本歌曲为","该歌曲为","此歌曲","本歌曲","该歌曲",
+                                        "此曲为","本曲为","本曲","thissongis","thistrackis"}){
+        if(notice.starts_with(prefix)){notice.remove_prefix(prefix.size());break;}
+    }
+    return whole.empty() || notices.count(notice) || whole.starts_with("歌词来源") || whole.starts_with("歌词提供");
+}
+static std::string media_lyric_preview(const std::string& text) {
+    std::istringstream lines(text);
+    std::string line,preview;
+    for(int count=0;count<6 && std::getline(lines,line);){
+        const auto first=line.find_first_not_of(" \t\r");
+        if(first==std::string::npos)continue;
+        line.erase(0,first);
+        if(line.back()=='\r')line.pop_back();
+        if(line.starts_with("\xef\xbb\xbf"))line.erase(0,3);
+        while(line.starts_with("[") && line.size()>3 && line[1]>='0' && line[1]<='9'){
+            const auto bracket=line.find(']');
+            if(bracket==std::string::npos)break;
+            line.erase(0,bracket+1);
+        }
+        if(media_lyric_non_content(line))continue;
+        if(line.size()>240){
+            size_t end=240;
+            while(end>0 && (static_cast<unsigned char>(line[end])&0xc0)==0x80)--end;
+            line.resize(end);
+        }
+        if(!preview.empty())preview+='\n';
+        preview+=line;
+        ++count;
+    }
+    return preview;
+}
+static std::string media_simplified_chinese(const std::string& text) {
+    if(std::all_of(text.begin(),text.end(),[](unsigned char value){return value<0x80;}))return text;
+    const auto input=rta::platform::utf8_to_wide(text);
+    if(input.empty())return text;
+    const auto length=static_cast<int>(input.size());
+    const int mappedLength=LCMapStringEx(L"zh-CN",LCMAP_SIMPLIFIED_CHINESE,input.data(),length,nullptr,0,nullptr,nullptr,0);
+    if(mappedLength<=0)return text;
+    std::wstring mapped(static_cast<size_t>(mappedLength),L'\0');
+    if(LCMapStringEx(L"zh-CN",LCMAP_SIMPLIFIED_CHINESE,input.data(),length,mapped.data(),mappedLength,nullptr,nullptr,0)!=mappedLength)return text;
+    auto result=rta::platform::wide_to_utf8(mapped);
+    return result.empty()?text:std::move(result);
+}
+
+static std::vector<MediaSourceChoice> media_source_choices(const MediaChoiceTrack& target,bool lyrics,const MetaSettings& settings) {
+    const auto& file=target.file;
+    const bool cue=target.track.isCueTrack();
+    const auto mi=cue?rta::audio::MediaInfo{}:rta::audio::probe_media(file);
+    rta::meta::TrackMeta stored;
+    if(!cue)rta::meta::MetaStore::instance().load(file, stored);
+    auto field = [&](const char* name) {
+        const auto it = stored.fields.find(name);
+        return it == stored.fields.end() ? std::string() : it->second.value;
+    };
+    const std::string title = cue?target.track.title:(!field("title").empty()?field("title"):mi.title);
+    const std::string artist = cue?target.track.artist:(!field("artist").empty()?field("artist"):mi.artist);
+    const std::string album = cue?target.track.album:(!field("album").empty()?field("album"):mi.album);
+    if (title.empty() || !settings.on) return {};
+    const auto parsed = rta::meta::parse_from_tags(artist, title);
+    const std::string query = rta::meta::enrich_detail::ed_query_string(parsed.artist, parsed.title);
+    std::vector<rta::meta::Candidate> candidates;
+    const auto providers=lyrics?rta::meta::art_lyric_sources(settings.srcOn):rta::meta::art_cover_sources(settings.srcOn);
+    {
+      rta::net::HttpBudgetScope budget(9000);
+      for (const auto* provider : providers) {
+        if (rta::net::http_budget_expired() || g_shutdown.load()) break;
+        if (!provider->canSearch) continue;
+        rta::meta::ProviderQuery queryInfo;
+        queryInfo.query = query;
+        queryInfo.title = parsed.title;
+        queryInfo.artist = parsed.artist;
+        queryInfo.album=album;
+        std::string error;
+        rta::net::HttpBudgetScope hop(2000);
+        auto found = provider->searchQuery ? provider->searchQuery(queryInfo,error) : provider->search(query,error);
+        for (auto& candidate : found) candidates.push_back(std::move(candidate));
+      }
+    }
+    const int seconds = rta::audio::media_duration_sec(cue?target.track.duration:mi.duration);
+    std::vector<MediaSourceChoice> choices;
+    std::set<std::string> unique;
+    rta::net::HttpBudgetScope budget(11000);
+    if (!lyrics) {
+        // Search results from different catalogue regions can spell the same
+        // recording in different Chinese scripts. Keep the original response
+        // for display and check the normalised spelling with the same strict
+        // title, artist, version and duration rules.
+        auto comparable=candidates;
+        for(auto& candidate:comparable){
+            candidate.title=media_simplified_chinese(candidate.title);
+            candidate.artist=media_simplified_chinese(candidate.artist);
+        }
+        const auto titleKey=media_simplified_chinese(parsed.title);
+        const auto artistKey=media_simplified_chinese(parsed.artist);
+        const auto featKey=media_simplified_chinese(parsed.feat);
+        const auto versionKey=media_simplified_chinese(parsed.version);
+        const auto sorted=rta::meta::match_score_all(comparable,titleKey,artistKey,featKey,seconds,versionKey);
+        const auto urls=rta::meta::art_recording_cover_urls(sorted,comparable,titleKey,artistKey,featKey,seconds,versionKey);
+        const auto limit=std::min<size_t>(urls.size(),10);
+        rta::meta::ArtworkOpts options;
+        options.minBytes=256;
+        options.maxBytes=2u*1024u*1024u;
+        options.downloadMs=2500;
+        for (size_t i=0;i<limit && choices.size()<4 && !rta::net::http_budget_expired() && !g_shutdown.load();++i) {
+            const auto& url=urls[i];
+            auto image=rta::meta::art_fetch_cover_urls({url},options);
+            if(!image.ok)continue;
+            auto preview=rta::net::mobile_image::thumbnail(image.bytes,384);
+            if(preview.empty() || !unique.insert(media_payload_digest(preview)).second)continue;
+            const auto digest=media_payload_digest(image.bytes);
+            const auto candidate=std::find_if(candidates.begin(),candidates.end(),[&](const auto& c){return c.coverUrl==url;});
+            choices.push_back({digest,title,artist,candidate==candidates.end()?std::string():candidate->album,std::move(preview),{},
+                {image.bytes.begin(),image.bytes.end()},candidate==candidates.end()?0:candidate->durationMs});
+        }
+        return choices;
+    }
+    rta::meta::LyricRequest request;
+    request.title = parsed.title;
+    request.artist = parsed.artist;
+    request.album=album;
+    request.durationSec = seconds;
+    const auto sorted=rta::meta::match_score_all(candidates,parsed.title,parsed.artist,parsed.feat,seconds,parsed.version);
+    for (const auto& score : sorted) if (score.idx < candidates.size()) request.cands.push_back(candidates[score.idx]);
+    for (const auto* provider : providers) {
+        if (rta::net::http_budget_expired() || g_shutdown.load()) break;
+        if (!provider->lyric) continue;
+        rta::net::HttpBudgetScope hop(3500);
+        std::string error;
+        auto result = provider->lyric(request, error);
+        if (!result.ok || result.lrc.size()>kMediaChoiceLyricLimit || !valid_utf8(result.lrc)) continue;
+        auto preview=media_lyric_preview(result.lrc);
+        if(preview.empty() || !unique.insert(preview).second)continue;
+        choices.push_back({media_payload_digest(result.lrc),title,artist,request.album,std::move(preview),std::move(result.lrc),{},1000LL*seconds});
+    }
+    return choices;
+}
+
+static bool cover_cloud_candidate(const rta::net::LibAlbum& album) {
+    return std::any_of(album.origins.begin(),album.origins.end(),
+        [](const auto& origin){return origin.source=="cloud";});
+}
+
+class ArtworkJobs {
+    using Time = std::chrono::steady_clock;
+    struct Job {std::string key;std::function<bool()> fetch;};
+    struct State {bool pending;Time::time_point retry;};
+    std::mutex mutex_;
+    std::deque<Job> queue_;
+    std::map<std::string,State> states_;
+    unsigned maxWorkers_=2;
+    unsigned workers_=0;
+    std::atomic<unsigned> revision_{0};
+    void run() {
+        for(;;) {
+            Job job;
+            {
+                std::lock_guard lock(mutex_);
+                if(queue_.empty()||g_shutdown.load()) {--workers_;return;}
+                job=std::move(queue_.front()); queue_.pop_front();
+            }
+            bool complete=false;
+            try {complete=job.fetch();} catch(...) {}
+            std::lock_guard lock(mutex_);
+            states_[job.key]={false,Time::now()+(complete?std::chrono::minutes(30):std::chrono::seconds(55))};
+            revision_.fetch_add(1);
+        }
+    }
+public:
+    explicit ArtworkJobs(unsigned maxWorkers=2):maxWorkers_(maxWorkers){}
+    bool schedule(const std::string& key,std::function<bool()> fetch,bool urgent=true) {
+        std::lock_guard lock(mutex_);
+        const auto now=Time::now();
+        if(const auto it=states_.find(key);it!=states_.end()) {
+            if(it->second.pending) {
+                if(urgent) {
+                    const auto queued=std::find_if(queue_.begin(),queue_.end(),[&](const auto& work){return work.key==key;});
+                    if(queued!=queue_.end())std::rotate(queue_.begin(),queued,std::next(queued));
+                }
+                return true;
+            }
+            if(it->second.retry>now)return false;
+        }
+        if(queue_.size()>=2048||g_shutdown.load())return false;
+        if(states_.size()>=8192)std::erase_if(states_,[&](const auto& v){return !v.second.pending&&v.second.retry<=now;});
+        if(states_.size()>=8192)return false;
+        states_[key]={true,{}};
+        if(urgent)queue_.push_front({key,std::move(fetch)});else queue_.push_back({key,std::move(fetch)});
+        if(workers_<maxWorkers_) {
+            ++workers_;
+            std::thread([this]{run();}).detach();
+        }
+        return true;
+    }
+    bool pending(const std::string& key) {
+        std::lock_guard lock(mutex_);
+        const auto it=states_.find(key);
+        return it!=states_.end()&&it->second.pending;
+    }
+    bool settled(const std::string& key) {
+        std::lock_guard lock(mutex_);
+        const auto it=states_.find(key);
+        return it!=states_.end()&&!it->second.pending;
+    }
+    unsigned revision() const {return revision_.load();}
+    size_t pendingCount() {
+        std::lock_guard lock(mutex_);
+        return std::count_if(states_.begin(),states_.end(),[](const auto& entry){return entry.second.pending;});
+    }
+};
+static ArtworkJobs g_cloud_art_jobs(6), g_cloud_natural_art_jobs(4), g_visible_avatar_jobs(6);
+
+static std::string cloud_art_record_path(const std::string& key) {
+    return path_in_exe_dir("cloud-artwork")+"/"+rta::net::fnv_hex(key)+".art";
+}
+static std::string cloud_song_art_key(const rta::net::LibTrack& t) {
+    return "song:"+t.path+"\x1f"+std::to_string(t.size)+"\x1f"+std::to_string(t.mtime);
+}
+static std::string cloud_album_art_key(const std::string& key) {return "album:"+key;}
+static std::string cloud_album_natural_key(const std::string& key) {return "album:natural:"+key;}
+static bool cloud_album_art_pending(const std::string& key) {
+    return g_cloud_art_jobs.pending(cloud_album_art_key(key))||
+        g_cloud_natural_art_jobs.pending(cloud_album_natural_key(key));
+}
+
+static bool cloud_art_read_thumbnail(const std::string& key,const std::string& originalHash,
+        const std::string& source,CoverResolution& result) {
+    const auto file=cloud_art_record_path(key)+".thumb";
+    std::string image;
+    if(!artistimg_read_file(file,image,rta::net::mobile_image::max_original) ||
+       !image.starts_with(originalHash+"\n"))return false;
+    image.erase(0,originalHash.size()+1);
+    if(rta::net::mobile_image::mime(image)!="image/jpeg")return false;
+    result.bytes.assign(image.begin(),image.end());
+    result.mime="image/jpeg";
+    result.hash=rta::update::sha256_hex(result.bytes.data(),result.bytes.size());
+    result.source=source;
+    return true;
+}
+
+// Positive records carry the exact requested owner, the provider's verified
+// identity and a digest. Older untyped album blobs cannot become cloud artwork.
+static bool cloud_art_read(const std::string& key,CoverResolution* result=nullptr,std::string* source=nullptr,
+        std::string* artist=nullptr,bool thumbnail=false) {
+    std::ifstream input(fs::u8path(cloud_art_record_path(key)),std::ios::binary);
+    char header[4096];
+    if(!input.getline(header,sizeof header))return false;
+    rta::net::Json j;
+    if(!rta::net::json_parse_strict(header,j)||j["key"].str!=rta::net::fnv_hex(key) ||
+       j["rev"].num!=rta::meta::art_cover_chain_revision())return false;
+    const auto& src=j["source"].str;
+    if(src!="dir"&&src!="embed"&&src!="online")return false;
+    if(src=="online"&&(j["provider"].str.empty()||j["album"].str.empty()||j["artist"].str.empty()||j["release"].str.empty()))return false;
+    const auto size=j["size"].num;
+    const auto hash=j["sha"].str;
+    if(size<=128||size>kCoverMaxBytes||hash.size()!=64)return false;
+    const auto start=input.tellg();
+    if(start<0)return false;
+    input.seekg(0,std::ios::end);
+    if(input.tellg()-start!=static_cast<std::streamoff>(size))return false;
+    if(source)*source=src;
+    if(artist)*artist=j["artist"].str;
+    if(!result)return true;
+    if(thumbnail&&cloud_art_read_thumbnail(key,hash,src,*result))return true;
+    input.seekg(start);
+    std::vector<unsigned char> bytes(static_cast<size_t>(size));
+    if(!input.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())) ||
+       input.peek()!=std::char_traits<char>::eof() ||
+       rta::update::sha256_hex(bytes.data(),bytes.size())!=hash)return false;
+    result->bytes=std::move(bytes);result->mime=cover_mime_of(result->bytes);result->hash=hash;
+    result->source=src=="online"&&key.starts_with("song:")?"track_online":src;
+    result->trackOwned=result->source=="track_online"||(src=="embed"&&key.starts_with("song:"));
+    return true;
+}
+static bool cloud_art_write(const std::string& key,const std::vector<unsigned char>& bytes,const std::string& source,
+        const std::string& provider={},const std::string& album={},const std::string& artist={},const std::string& release={}) {
+    if(bytes.empty()||bytes.size()>kCoverMaxBytes)return false;
+    const auto hash=rta::update::sha256_hex(bytes.data(),bytes.size());
+    std::string raw="{\"key\":\""+rta::net::fnv_hex(key)+"\",\"rev\":"+std::to_string(rta::meta::art_cover_chain_revision())+
+        ",\"source\":\""+source+"\",\"provider\":\""+jesc(provider)+"\",\"album\":\""+jesc(album)+
+        "\",\"artist\":\""+jesc(artist)+"\",\"release\":\""+jesc(release)+
+        "\",\"size\":"+std::to_string(bytes.size())+",\"sha\":\""+hash+"\"}\n";
+    if(raw.size()>=4096)return false;
+    raw.append(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    const auto file=cloud_art_record_path(key);
+    std::error_code ec;fs::create_directories(fs::u8path(file).parent_path(),ec);
+    if(ec)return false;
+    if(key.starts_with("album:")&&bytes.size()>256u*1024u) {
+        std::string input(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        auto preview=rta::net::mobile_image::thumbnail(input,384,2);
+        if(!preview.empty()) {
+            preview.insert(0,hash+"\n");
+            cover_write_atomic_file(file+".thumb",preview.data(),preview.size());
+        }
+    }
+    return cover_write_atomic_file(file,raw.data(),raw.size());
+}
+
+static rta::meta::ArtworkOpts cloud_online_options(const MetaSettings& settings) {
+    auto options=cover_source_options(settings);
+    options.totalBudgetMs=14000;
+    options.perSourceMs=std::min(options.perSourceMs,3000);
+    options.downloadMs=std::min(options.downloadMs,3500);
+    options.minBytes=256;
+    options.allowCloudMasterFallback=true;
+    if(rta_net_tests_disabled()) {
+        const auto local=[](const std::string& host){return host.starts_with("http://127.0.0.1:");};
+        for(auto& [source,on]:options.srcOn) {
+            on=on&&((source=="qq"&&local(options.qqHost)&&local(options.qqImageHost)) ||
+                (source=="netease"&&local(options.neteaseHost)) ||
+                (source=="dizzylab"&&local(options.dizzylabHost)&&local(options.dizzylabImageHost)));
+        }
+    }
+    return options;
+}
+
+// Metadata, desktop images and paired mobile images use the same ownership
+// policy. A remote image can be read on demand only for a published track.
+static CoverResolution resolve_cover(const std::string& file,const std::string& albumKey={},
+        const MediaChoiceTrack* target=nullptr,bool cachedCloudOnly=false,bool thumbnail=false) {
+    CoverResolution r;auto& lib=Library::instance();rta::net::LibAlbumIdentity id{};
+    rta::net::LibTrack indexed;
+    const bool inLibrary=target?(id=target->album,true):(!file.empty()?lib.trackAlbumIdentity(file,id,-2,&indexed):lib.albumIdentity(albumKey,id));
+    const auto track=target?&target->track:nullptr;
+    const auto& member=track?*track:indexed;
+    const bool remote=rta::net::lib_cloud_uri(file);
+    if(remote && !inLibrary)return r;
+    auto accept=[&](std::vector<unsigned char>& b,const std::string& mime,const std::string& source,bool own=false){
+        if(!cover_image_present(b))return false;
+        r.bytes.swap(b);r.mime=mime.empty()?cover_mime_of(r.bytes):mime;r.source=source;
+        r.hash=rta::update::sha256_hex(r.bytes.data(),r.bytes.size());r.trackOwned=own;return true;
+    };
+    auto acceptCloud=[&](const rta::net::LibTrack& t,bool own){
+        using namespace rta::platform::cloud_artwork;
+        const bool shared=lib.cloudDirectoryCoverAllowed(t.path);
+        if(rta::net::lib_cloud_uri(t.path)) {
+            const auto art=cache().get(t.path,t.mtime,t.size,shared,cachedCloudOnly);
+            if(!art)return false;
+            r.bytes=art->bytes;r.mime=art->mime;r.source=art->source;
+            r.hash=rta::update::sha256_hex(r.bytes.data(),r.bytes.size());
+            r.trackOwned=own && r.source=="embed";
+            return true;
+        }
+        std::string mime;
+        if(!own && rta::net::lib_has_embedded_cover(t.path)) {
+            auto bytes=rta::net::lib_cover_embedded_bytes(t.path,mime);
+            if(accept(bytes,mime,"embed"))return true;
+        }
+        if(shared) {
+            auto bytes=rta::net::lib_directory_cover_bytes(rta::net::lib_directory_cover_file(t.path),mime);
+            if(accept(bytes,mime,"dir"))return true;
+        }
+        return false;
+    };
+    CoverResolution remoteShared,remoteOnline;
     if(!file.empty()){
-        const std::string key="track:"+rta::meta::MetaStore::hashOf(rta::net::lib_path_key(file));
+        if(inLibrary){
+            if(auto assignment=album_assignment_for_track(id.key,file,track)){
+                r.bytes=assignment->bytes;r.mime=cover_mime_of(r.bytes);r.source="track_inherited";
+                r.hash=assignment->hash;r.trackOwned=true;return r;
+            }
+        }
+        const auto key=track_cover_key(file,track);
         std::vector<unsigned char> b;std::string source;
-        if(cover_read_cached(key,b,&source) && accept(b,{},"track_manual"))return r;
-        std::error_code ec;const bool declared=fs::exists(fs::u8path(cover_paths(key).jpg+".source.json"),ec);
-        if((declared||ec) && source!="reset")return r;
+        if(cover_read_cached(key,b,&source) && accept(b,{},"track_manual",true))return r;
+        std::error_code ec;
+        if((fs::exists(fs::u8path(cover_paths(key).jpg+".source.json"),ec) || ec) && source!="reset")return r;
+        if(track && track->isCueTrack() && source!="reset" &&
+           cover_read_cached(track_cover_key(file),b) && accept(b,{},"track_manual",true))return r;
     }
     // Song-owned artwork is independent of album artwork. A user changing
     // an album must not replace an embedded picture or this exact track's cache.
     if(!file.empty()){
         std::vector<unsigned char> own;std::string ownMime;
-        if(rta::net::lib_has_embedded_cover(file)){
+        if(!remote && rta::net::lib_has_embedded_cover(file)){
             own=rta::net::lib_cover_embedded_bytes(file,ownMime);
-            if(accept(own,ownMime,"embed"))return r;
+            if(accept(own,ownMime,"embed",true))return r;
         }
         if(rta::meta::MetaStore::instance().cover(file,own,ownMime)){
             rta::meta::TrackMeta tm;std::string source="metastore";
@@ -7130,7 +8316,15 @@ static CoverResolution resolve_cover(const std::string& file,const std::string& 
                 const auto evidence=tm.fields.find("coverRecording");
                 if(evidence!=tm.fields.end()&&!evidence->second.value.empty()&&!evidence->second.source.empty())source="track_online";
             }
-            if(accept(own,ownMime,source))return r;
+            if(accept(own,ownMime,source,true))return r;
+        }
+        if(remote && (acceptCloud(member,true)||cloud_art_read(cloud_song_art_key(member),&r))){
+            if(r.source=="track_online")remoteOnline=std::move(r);
+            else {
+                if(r.trackOwned)return r;
+                remoteShared=std::move(r);
+            }
+            r={};
         }
     }
     std::vector<unsigned char> cached;std::string origin;
@@ -7138,32 +8332,61 @@ static CoverResolution resolve_cover(const std::string& file,const std::string& 
     // A user assignment is explicitly to this exact browsing key, even when
     // that key is a folder group rather than a verified release album.
     if(haveCache && origin=="manual" && accept(cached,{},"manual"))return r;
+    if(!remoteShared.bytes.empty())return remoteShared;
     // Library already established ownership (embedded or a directory belonging
     // to this album). Reuse that exact model/extraction path, never another
     // member's MetaStore picture or an unrelated mixed-directory cover.
     if(inLibrary) {
         rta::net::LibAlbum album;
         if(lib.album(id.key,album)) {
-            const char* source=cover_model_local_source(album);
-            const bool mayInherit=file.empty() || album.coverSrc==rta::net::kCoverDirFile || album.onlineCoverEligible;
-            if(mayInherit && std::strcmp(source,"none")!=0 && lib.albumCoverCacheState(id.key)!=rta::net::LibCoverCacheState::Missing) {
+            const int source=file.empty()?album.coverSrc:rta::net::lib_shared_album_cover_source(album);
+            if(source==rta::net::kCoverDirFile && source!=album.coverSrc){
+                std::string mime;
+                auto local=rta::net::lib_first_directory_cover(album.directoryCoverFiles,mime);
+                if(accept(local,mime,"dir"))return r;
+            }else if(source!=rta::net::kCoverNone && lib.albumCoverCacheState(id.key)!=rta::net::LibCoverCacheState::Missing) {
                 std::vector<unsigned char> local;std::string mime;
-                if(lib.albumCoverCached(id.key,local,mime) && accept(local,mime,source))return r;
+                const char* provenance=cover_model_local_source(album);
+                if(lib.albumCoverCached(id.key,local,mime) && accept(local,mime,provenance))return r;
                 CoverExtractGate gate;
-                if(!gate.held){coverwarm_bg_start();return r;}
-                if(lib.albumCover(id.key,local,mime) && accept(local,mime,source))return r;
+                if(!gate.held)coverwarm_bg_start();
+                else if(lib.albumCover(id.key,local,mime) && accept(local,mime,provenance))return r;
             }
         }
     }
+    if(inLibrary && !remote && member.origin.source=="cloud" && acceptCloud(member,true))return r;
+    if(inLibrary && file.empty()) {
+        rta::net::LibAlbum album;
+        std::vector<rta::net::LibTrack> members;
+        if(cloud_art_read(cloud_album_natural_key(id.key),&r,nullptr,nullptr,thumbnail))return r;
+        if(lib.album(id.key,album) && cover_cloud_candidate(album) && lib.albumTracksSnapshot(id.key,album,members)) {
+            unsigned tried=0;
+            for(const auto& t:members) {
+                if(t.origin.source!="cloud")continue;
+                if(acceptCloud(t,false))return r;
+                if(++tried==3)break;
+            }
+        }
+        if(cloud_art_read(cloud_album_art_key(id.key),&r,nullptr,nullptr,thumbnail))return r;
+    }
+    if(remote && inLibrary) {
+        CoverResolution cloudAlbum;
+        if(cloud_art_read(cloud_album_natural_key(id.key),&cloudAlbum)&&cloudAlbum.source=="dir")return cloudAlbum;
+        if(!remoteOnline.bytes.empty())return remoteOnline;
+        if(cloud_art_read(cloud_album_art_key(id.key),&cloudAlbum) && cloudAlbum.source!="embed")return cloudAlbum;
+    }
     // A successful album-query record is itself the release-level artwork
     // evidence. Tags/folder membership, member art and old untyped/extracted
-    // caches are never evidence that a group is a matched release.
-    if(inLibrary && id.onlineCoverEligible && haveCache && origin=="online" && accept(cached,{},"online"))return r;
+    // caches are never evidence that a group is a matched release. Once that
+    // record is validated, its tracks may inherit it even when their own album
+    // tags were inferred from a directory.
+    if(inLibrary && haveCache && origin=="online" && accept(cached,{},"online"))return r;
     if(inLibrary) {
         rta::net::LibAlbum album;std::vector<unsigned char> history;std::string mime;
         rta::net::artwork_migration::HistoryInfo info;
-        if(lib.album(id.key,album) && rta::net::artwork_migration::read_history(path_in_exe_dir(""),cover_history_binding(album),history,mime,&info) &&
-           (file.empty() || info.source!="historical_group") && accept(history,mime,info.source))return r;
+        if(lib.album(id.key,album) && (!cover_cloud_candidate(album)||album.onlineCoverEligible) &&
+           rta::net::artwork_migration::read_history(path_in_exe_dir(""),cover_history_binding(album),history,mime,&info) &&
+           accept(history,mime,info.source))return r;
     }
     if(!inLibrary && !file.empty()){
         std::string mime;auto local=rta::audio::get_cover(file,mime);
@@ -7171,7 +8394,734 @@ static CoverResolution resolve_cover(const std::string& file,const std::string& 
     }
     return r;
 }
-static const char* cover_src_of(const rta::net::LibAlbum& a) {
+
+static std::string artwork_miss_policy(const rta::meta::ArtworkOpts& options) {
+    std::string policy=std::to_string(rta::meta::art_cover_chain_revision());
+    for(const auto& [id,enabled]:options.srcOn)if(enabled)policy+=":"+id;
+    return policy;
+}
+static bool cloud_art_known_miss(const std::string& key,const rta::meta::ArtworkOpts& options) {
+    const auto path=fs::u8path(cloud_art_record_path(key)+".none");
+    std::error_code ec;
+    const auto written=fs::last_write_time(path,ec);
+    if(ec||fs::file_time_type::clock::now()-written>std::chrono::hours(12))return false;
+    std::vector<unsigned char> record;
+    return cover_read_bounded(pathToUtf8(path),1024,record)&&
+        std::string(record.begin(),record.end())==artwork_miss_policy(options);
+}
+static bool cloud_art_write_miss(const std::string& key,const rta::meta::ArtworkOpts& options,
+        const rta::meta::ArtMultiResult& result) {
+    if(result.tried.empty()||std::any_of(result.tried.begin(),result.tried.end(),[](const auto& t){return t.transient;}))return false;
+    const auto path=cloud_art_record_path(key)+".none", policy=artwork_miss_policy(options);
+    std::error_code ec;
+    fs::create_directories(fs::u8path(path).parent_path(),ec);
+    return !ec&&cover_write_atomic_file(path,policy.data(),policy.size());
+}
+
+static rta::meta::ArtMusicIdentity cloud_music_identity(const rta::net::LibTrack& track) {
+    auto cleanFeatAndFold = [](std::string s) {
+        s = rta::meta::cloud_path::detail::fold_confusables(s);
+        for (const char* pat : { " Feat_ ", " feat_ ", " FEAT_ " }) {
+            for (size_t pos = 0; (pos = s.find(pat, pos)) != std::string::npos; pos += 7) {
+                s.replace(pos, 7, " Feat. ");
+            }
+        }
+        return s;
+    };
+    std::string artist=cleanFeatAndFold(track.albumArtist.empty()?track.artist:track.albumArtist);
+    const std::string trackAlbumFolded = cleanFeatAndFold(track.album);
+    const std::string trackTitleFolded = cleanFeatAndFold(track.title);
+    if(!track.albumFromDir)return rta::meta::art_music_identity(trackAlbumFolded,artist);
+    const auto file=rta::meta::parse_filename(trackTitleFolded);
+    const std::string rel=rta::meta::cloud_path::cloud_relative_from_uri(track.path);
+    const auto pathId=!rel.empty()?rta::meta::cloud_path::infer_cloud_path_identity(rel):rta::meta::cloud_path::CloudPathIdentity{};
+    const auto segId=rta::meta::cloud_path::detail::parse_folder_segment(trackAlbumFolded);
+    std::string cleanArtist=rta::meta::cloud_path::clean_avatar_label(artist);
+    if(!cleanArtist.empty()) {
+        if(const auto credit=rta::meta::art_artist_credit(cleanArtist);!credit.empty())cleanArtist=credit;
+    }
+    if((cleanArtist.empty()||rta::meta::cloud_path::detail::is_various_artists(cleanArtist))&&
+       !pathId.artist.empty()&&pathId.artist!="未知艺人") {
+        cleanArtist=pathId.artist;
+    }
+    if((cleanArtist.empty()||rta::meta::cloud_path::detail::is_various_artists(cleanArtist))&&
+       !segId.artist.empty()) {
+        cleanArtist=segId.artist;
+    }
+    if(cleanArtist.empty()&&!file.artist.empty()&&file.confidence>=0.8f) {
+        cleanArtist=rta::meta::cloud_path::clean_avatar_label(file.artist);
+        if(cleanArtist.empty())cleanArtist=file.artist;
+    }
+    if(!cleanArtist.empty())artist=cleanArtist;
+
+    const auto rawHint=rta::meta::art_music_identity(trackAlbumFolded,artist);
+    std::string cleanAlbum=!pathId.cleanAlbum.empty()?pathId.cleanAlbum
+        :(!segId.album.empty()?segId.album:rta::meta::cloud_path::detail::strip_release_tail_noise(trackAlbumFolded));
+    if(cleanAlbum.empty())cleanAlbum=trackAlbumFolded;
+    auto hint=rta::meta::art_music_identity(cleanAlbum,artist);
+    // Keep genuine musical edition markers (e.g. 40th Anniversary Mixes / Deluxe / Expanded) so counted editions
+    // still match when available, while stripping container/rip/catalog suffixes (SACD/DSD/ISO/Columbia.2002/9815657).
+    for(const auto& ed:rawHint.editions) {
+        if(ed.find("anniversary")!=std::string::npos||ed.find("mix")!=std::string::npos||
+           ed.find("expanded")!=std::string::npos||ed.find("deluxe")!=std::string::npos||
+           ed=="live") {
+            hint.editions.insert(ed);
+        }
+    }
+    if(rawHint.editions.count("mono"))hint.editions.insert("mono");
+    return hint;
+}
+static rta::meta::ArtMultiResult cloud_recording_picture(const rta::net::LibTrack& track,
+        const rta::meta::ArtMusicIdentity& hint,const rta::meta::ArtworkOpts& options,bool allowMasteringGroup=false) {
+    auto file=track.albumFromDir?rta::meta::parse_filename(track.title):rta::meta::parse_from_tags(hint.artist,track.title);
+    if(file.title.empty()||hint.artist.empty()||hint.artist=="未知艺人")return {};
+    rta::meta::ProviderQuery query;
+    query.title=file.title;query.artist=hint.artist;
+    query.album=hint.album=="未知专辑"?"":hint.album;
+    query.query=rta::meta::enrich_detail::ed_query_string(query.artist,query.title);
+    return rta::meta::art_recording_cover_search(query,options,rta::audio::media_duration_sec(track.duration),file.version,allowMasteringGroup);
+}
+static bool cloud_commit_online(const std::string& key,const rta::meta::ArtMultiResult& image) {
+    if(!image.ok||image.bytes.empty()||image.source.empty()||image.matchedAlbum.empty()||image.matchedArtist.empty())return false;
+    const std::string release=image.releaseId.empty()?
+        rta::net::fnv_hex(image.source+"\x1f"+image.matchedArtist+"\x1f"+image.matchedAlbum):image.releaseId;
+    const auto copy=rta::platform::cloud_artwork::validated({image.bytes.begin(),image.bytes.end()},"online");
+    return copy&&cloud_art_write(key,copy->bytes,"online",image.source,image.matchedAlbum,image.matchedArtist,release);
+}
+static bool cloud_queue_track(const std::string& path,const rta::net::LibTrack& track,bool urgent=true) {
+    const auto key=cloud_song_art_key(track);
+    if(cloud_art_read(key))return false;
+    const auto settings=meta_settings_load();
+    const auto options=cloud_online_options(settings);
+    if(cloud_art_known_miss(key,options))return false;
+    return g_cloud_art_jobs.schedule(key,[path,track,key] {
+        using namespace rta::platform::cloud_artwork;
+        const auto natural=cache().get(path,track.mtime,track.size,Library::instance().cloudDirectoryCoverAllowed(path));
+        if(natural)return cloud_art_write(key,natural->bytes,natural->source);
+        const auto live=meta_settings_load();
+        if(!live.on)return false;
+        const auto opts=cloud_online_options(live);
+        if(rta::meta::art_cover_sources(opts.srcOn).empty()||cloud_art_known_miss(key,opts))return false;
+        auto hint=cloud_music_identity(track);
+        auto image=cloud_recording_picture(track,hint,opts);
+        if(!image.ok&&track.albumFromDir&&!hint.album.empty()&&!hint.artist.empty()){
+            hint.album.clear();
+            auto fallback=cloud_recording_picture(track,hint,opts);
+            if(fallback.ok)image=std::move(fallback);
+            else image.tried.insert(image.tried.end(),fallback.tried.begin(),fallback.tried.end());
+        }
+        rta::net::LibAlbumIdentity identity;
+        rta::net::LibTrack latest;
+        if(!Library::instance().trackAlbumIdentity(path,identity,-2,&latest)||cloud_song_art_key(latest)!=key)return false;
+        if(!meta_settings_load().on)return false;
+        return cloud_commit_online(key,image)||cloud_art_write_miss(key,opts,image);
+    },urgent);
+}
+
+static bool cloud_looks_doujin_or_acg(const std::string& path,const std::string& album,const std::string& artist) {
+    const std::string joined=rta::platform::cloud_artwork::asciiLower(path+" "+album+" "+artist);
+    for(const char* cue:{"acg","touhou","vocaloid","comiket","dizzylab","m3-","ost","soundtrack","anime","game","doujin","reitaisai","c8","c9","c10","同人","东方","東方","原声","例大祭","アニメ","ゲーム"}) {
+        if(joined.find(cue)!=std::string::npos)return true;
+    }
+    return false;
+}
+static rta::platform::cloud_artwork::Art cloud_natural_subdir_or_parent_cover(
+        const std::string& trackPath) {
+    using namespace rta::platform::cloud_artwork;
+    const size_t lastSlash = trackPath.rfind('/');
+    if (lastSlash == std::string::npos || lastSlash <= 10) return {};
+    const std::string dirUri = trackPath.substr(0, lastSlash);
+    const size_t mountSlash = dirUri.find('/', 10);
+    if (mountSlash == std::string::npos) return {};
+    const std::string mount = dirUri.substr(10, mountSlash - 10);
+    const std::string dirRel = dirUri.substr(mountSlash);
+
+    auto isArtSubdir = [](const std::string& name) {
+        const std::string low = asciiLower(name);
+        return low == "images" || low == "image" || low == "scans" || low == "scan" ||
+               low == "bk" || low == "booklet" || low == "cover" || low == "covers" ||
+               low == "artwork" || low == "jacket" || name == "画像";
+    };
+    auto isImageName = [](const std::string& name) {
+        const auto dot = name.rfind('.');
+        if (dot == std::string::npos) return false;
+        const std::string ext = asciiLower(name.substr(dot));
+        return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".bmp";
+    };
+    auto pickBestImage = [&](const std::vector<std::string>& names) -> std::string {
+        auto stemLower = [](const std::string& n) {
+            const auto dot = n.rfind('.');
+            return asciiLower(dot == std::string::npos ? n : n.substr(0, dot));
+        };
+        for (const char* pref : {
+                "cover", "folder", "front", "00 front", "01 front", "00 cover", "01 front cover",
+                "front cover", "01 cover art", "cover art", "album", "cover_1", "cover_01",
+                "cover_2", "cover_02", "cover_big", "cover1", "cover2", "jacket", "jaket",
+                "artwork", "00", "0000", "01"
+            }) {
+            for (const auto& n : names) if (stemLower(n) == pref) return n;
+        }
+        for (const auto& n : names) {
+            const std::string st = stemLower(n);
+            if (st.ends_with("_front") || st.ends_with("-front") || st.ends_with(" front") ||
+                st.ends_with("_cover") || st.ends_with("-cover") || st.ends_with(" cover")) {
+                return n;
+            }
+        }
+        std::string fallback;
+        for (const auto& n : names) {
+            const std::string st = stemLower(n);
+            if (st.find("back") != std::string::npos || st.find("reverse") != std::string::npos ||
+                st.find("tray") != std::string::npos || st.find("obi") != std::string::npos ||
+                st.find("disc") != std::string::npos || st.find("cd") == 0) continue;
+            if (fallback.empty()) fallback = n;
+        }
+        return fallback.empty() && names.size() == 1 ? names.front() : fallback;
+    };
+
+    try {
+        std::unique_ptr<rta::platform::CloudCore::ScanReader> reader;
+        auto scanFolder = [&](const std::string& relPath, std::vector<std::string>& imgsOut,
+                              std::vector<std::string>& subdirsOut, bool wantSubdirs) {
+            const std::string folderUri = "rlcloud://" + mount + (relPath.empty() ? "/" : relPath);
+            if (const auto seeded = cache().seededDirectoryFiles(folderUri)) {
+                for (const auto& [lowName, origName] : seeded->images) {
+                    if (isImageName(origName)) imgsOut.push_back(origName);
+                }
+                if (wantSubdirs) {
+                    subdirsOut = cache().seededArtSubdirs(folderUri, isArtSubdir);
+                }
+                return true;
+            }
+            if (!reader) reader = std::make_unique<rta::platform::CloudCore::ScanReader>(
+                rta::platform::CloudCore::instance(), std::string{}, mount);
+            const auto listing = reader->page(relPath, 0, false);
+            if (!listing["ok"].b || listing["items"].type != rta::net::Json::Arr) return false;
+            for (const auto& item : listing["items"].arr) {
+                const std::string name = item["name"].str;
+                if (name.empty()) continue;
+                if (item["is_dir"].b) {
+                    if (wantSubdirs && isArtSubdir(name) && subdirsOut.size() < 4) subdirsOut.push_back(name);
+                } else if (isImageName(name)) {
+                    const auto sz = item["size"].num;
+                    if (sz > 0 && sz <= kCoverMaxBytes) imgsOut.push_back(name);
+                }
+            }
+            return true;
+        };
+        auto readImg = [&](const std::string& folderUri, const std::string& imgName) -> Art {
+            const std::string imgUri = folderUri + "/" + imgName;
+            Reader r(imgUri);
+            const auto sz = r.size();
+            if (sz <= 0 || sz > static_cast<uint64_t>(kCoverMaxBytes)) return {};
+            auto raw = r.bytes(0, sz);
+            return raw.empty() ? Art{} : validated(std::move(raw), "dir");
+        };
+
+        std::vector<std::string> dirImgs, subdirs;
+        if (!scanFolder(dirRel, dirImgs, subdirs, true)) return {};
+        for (const auto& sub : subdirs) {
+            std::vector<std::string> sImgs, ignored;
+            if (scanFolder(dirRel + "/" + sub, sImgs, ignored, false) && !sImgs.empty()) {
+                if (auto best = pickBestImage(sImgs); !best.empty()) {
+                    if (auto got = readImg(dirUri + "/" + sub, best)) return got;
+                }
+            }
+        }
+        // Check 1 level deeper only via zero-API seeded index for "*Special Contents/jacket" folders
+        for (const auto& container : cache().seededArtSubdirs(dirUri, [](const std::string& nm) {
+                 const auto low = asciiLower(nm);
+                 return low.find("special contents") != std::string::npos || low.find("bonus") != std::string::npos;
+             })) {
+            const std::string subUri = dirUri + "/" + container;
+            for (const auto& inner : cache().seededArtSubdirs(subUri, isArtSubdir)) {
+                std::vector<std::string> sImgs, ignored;
+                if (scanFolder(dirRel + "/" + container + "/" + inner, sImgs, ignored, false) && !sImgs.empty()) {
+                    if (auto best = pickBestImage(sImgs); !best.empty()) {
+                        if (auto got = readImg(subUri + "/" + inner, best)) return got;
+                    }
+                }
+            }
+        }
+        const size_t leafSlash = dirRel.rfind('/');
+        if (leafSlash != std::string::npos && leafSlash > 0) {
+            const std::string leaf = dirRel.substr(leafSlash + 1);
+            const std::string leafLow = asciiLower(leaf);
+            int discTmp = 0;
+            const bool isDiscChild = rta::meta::cloud_path::detail::parse_disc_folder(leaf, discTmp) ||
+                leafLow.find(", disc ") != std::string::npos || leafLow.find(" disc ") != std::string::npos ||
+                leafLow.find(" disc1") != std::string::npos || leafLow.find(" disc2") != std::string::npos ||
+                leafLow.find("[disc ") != std::string::npos || leafLow.find("(disc ") != std::string::npos;
+            if (isDiscChild) {
+                const std::string parRel = dirRel.substr(0, leafSlash);
+                const std::string parUri = "rlcloud://" + mount + parRel;
+                std::vector<std::string> parImgs, parSubdirs;
+                if (scanFolder(parRel, parImgs, parSubdirs, true)) {
+                    if (auto best = pickBestImage(parImgs); !best.empty()) {
+                        if (auto got = readImg(parUri, best)) return got;
+                    }
+                    for (const auto& sub : parSubdirs) {
+                        std::vector<std::string> sImgs, ignored;
+                        if (scanFolder(parRel + "/" + sub, sImgs, ignored, false) && !sImgs.empty()) {
+                            if (auto best = pickBestImage(sImgs); !best.empty()) {
+                                if (auto got = readImg(parUri + "/" + sub, best)) return got;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch (...) {}
+    return {};
+}
+
+static rta::meta::ArtMultiResult cloud_album_by_tracklist_verify(
+        const rta::meta::ArtMusicIdentity& hint,
+        const std::vector<rta::net::LibTrack>& tracks,
+        const rta::meta::ArtworkOpts& opts,
+        const std::string& artistConstraint = {}) {
+    rta::meta::ArtMultiResult res;
+    if (opts.onlySource && *opts.onlySource != '\0') return res;
+    if (!opts.enabled("netease")) return res;
+    if (hint.album.empty() || hint.album == "未知专辑" || tracks.size() < 2) return res;
+    if (rta::meta::art_name_same_loose(hint.album, "MIDI") ||
+        rta::meta::cloud_path::detail::is_generic_category(hint.album) ||
+        rta::meta::art_generic_credit(hint.album)) return res;
+
+    std::set<std::string> folderTrackKeys;
+    for (size_t i = 0; i < std::min<size_t>(tracks.size(), 16); ++i) {
+        const std::string folded = rta::meta::cloud_path::detail::fold_confusables(tracks[i].title);
+        const auto parsed = rta::meta::parse_filename(folded);
+        const std::string k = rta::meta::art_name_key(parsed.title);
+        if (k.size() >= 2) folderTrackKeys.insert(k);
+        const std::string kRaw = rta::meta::art_name_key(folded);
+        if (kRaw.size() >= 2) folderTrackKeys.insert(kRaw);
+    }
+    if (folderTrackKeys.size() < 2) return res;
+
+    std::vector<std::string> queries;
+    auto pushQuery = [&](std::string q) {
+        q = rta::meta::art_trim_name(q);
+        if (!q.empty() && std::find(queries.begin(), queries.end(), q) == queries.end()) queries.push_back(std::move(q));
+    };
+    const std::string baseTitle = hint.searchTitle.empty() ? hint.album : hint.searchTitle;
+    if (!artistConstraint.empty()) {
+        pushQuery(artistConstraint + " " + baseTitle);
+    }
+    pushQuery(baseTitle);
+    // Strip trailing Soundtrack / OST markers to recover official OST titles
+    {
+        const std::string low = rta::platform::cloud_artwork::asciiLower(baseTitle);
+        for (const char* suf : {
+                "original motion picture soundtrack", "original soundtrack", "soundtrack",
+                "ost", "オリジナル・サウンドトラック", "オリジナルサウンドトラック"
+            }) {
+            const size_t pos = low.rfind(suf);
+            if (pos != std::string::npos && pos > 2 && pos + std::strlen(suf) == low.size()) {
+                pushQuery(baseTitle.substr(0, pos));
+                break;
+            }
+        }
+    }
+
+    rta::net::HttpBudgetScope budget(opts.totalBudgetMs > 0 ? opts.totalBudgetMs : 8000);
+    rta::meta::ArtworkOpts dlOpts = opts;
+    dlOpts.minBytes = 256;
+    dlOpts.maxBytes = 4u * 1024u * 1024u;
+    dlOpts.downloadMs = 3000;
+
+    std::set<std::string> checkedIds;
+    const std::string baseKey = rta::meta::art_release_key(baseTitle);
+    for (const auto& qStr : queries) {
+        if (rta::net::http_budget_expired() || g_shutdown.load()) break;
+        rta::meta::ArtHttpRequest req;
+        req.method = "POST";
+        req.url = rta::meta::art_cover_host_url("https://music.163.com/api/search/get", opts.neteaseHost);
+        req.body = "s=" + rta::meta::percent_enc_utf8(qStr) + "&type=10&limit=10&offset=0";
+        req.contentType = "application/x-www-form-urlencoded";
+        req.headers = { "User-Agent: Mozilla/5.0", "Referer: https://music.163.com/" };
+        req.timeoutMs = 2500;
+        const auto sr = rta::meta::art_http(req);
+        if (sr.status != 200) continue;
+        const auto parsed = rta::net::json_parse(std::string(sr.body.begin(), sr.body.end()));
+        const auto& albums = parsed["result"]["albums"];
+        if (parsed["code"].n() != 200 || albums.type != rta::net::Json::Arr) continue;
+
+        int detailsTried = 0;
+        for (const auto& item : albums.arr) {
+            if (detailsTried >= 5 || rta::net::http_budget_expired() || g_shutdown.load()) break;
+            const std::string id = item["id"].s();
+            if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) continue;
+            if (!checkedIds.insert(id).second) continue;
+            const std::string cAlbum = item["name"].s();
+            const std::string cArtist = item["artist"]["name"].s();
+            const std::string ck = rta::meta::art_release_key(cAlbum);
+            const bool titleMatches = rta::meta::art_cloud_release_matches(hint, cAlbum) ||
+                (!baseKey.empty() && (ck == baseKey || (baseKey.size() >= 4 && ck.find(baseKey) != std::string::npos)));
+            const bool artistMatches = artistConstraint.empty() || cArtist.empty() ||
+                rta::meta::art_release_credit_matches(artistConstraint, cArtist);
+            if (!titleMatches) continue;
+            if (!artistMatches && !rta::meta::art_cloud_release_matches(hint, cAlbum)) continue;
+            ++detailsTried;
+            rta::meta::ArtHttpRequest detReq;
+            detReq.method = "GET";
+            detReq.url = rta::meta::art_cover_host_url("https://music.163.com/api/album/" + id, opts.neteaseHost);
+            detReq.headers = { "User-Agent: Mozilla/5.0", "Referer: https://music.163.com/" };
+            detReq.timeoutMs = 2500;
+            const auto dr = rta::meta::art_http(detReq);
+            if (dr.status != 200) continue;
+            const auto dJson = rta::net::json_parse(std::string(dr.body.begin(), dr.body.end()));
+            const auto& relObj = dJson["album"];
+            if (dJson["code"].n() != 200 || relObj.type != rta::net::Json::Obj) continue;
+            const auto& songs = relObj["songs"];
+            if (songs.type != rta::net::Json::Arr) continue;
+
+            std::set<std::string> matchedTracks;
+            for (const auto& song : songs.arr) {
+                const std::string rawSong = song["name"].s();
+                const std::string sk = rta::meta::art_name_key(rta::meta::parse_filename(rawSong).title);
+                const std::string skRaw = rta::meta::art_name_key(rawSong);
+                if (sk.size() >= 2 && folderTrackKeys.contains(sk)) matchedTracks.insert(sk);
+                else if (skRaw.size() >= 2 && folderTrackKeys.contains(skRaw)) matchedTracks.insert(skRaw);
+            }
+            const size_t neededTracks = artistMatches ? 2 : std::min<size_t>(3, folderTrackKeys.size());
+            if (matchedTracks.size() < neededTracks) continue;
+
+            std::string completeArtist = relObj["artist"]["name"].s();
+            if (relObj["artists"].type == rta::net::Json::Arr && !relObj["artists"].arr.empty()) {
+                std::string joined;
+                for (size_t ai = 0; ai < relObj["artists"].arr.size(); ++ai) {
+                    const std::string nm = relObj["artists"].arr[ai]["name"].s();
+                    if (!nm.empty()) {
+                        if (!joined.empty()) joined += " / ";
+                        joined += nm;
+                    }
+                }
+                if (!joined.empty()) completeArtist = joined;
+            }
+            if (!artistMatches &&
+                !rta::meta::art_release_credit_matches("Various Artists", completeArtist) &&
+                completeArtist.find("群星") == std::string::npos &&
+                matchedTracks.size() < std::min<size_t>(3, folderTrackKeys.size())) {
+                continue;
+            }
+            const std::string pic = rta::meta::art_netease_art_size(relObj["picUrl"].s());
+            if (pic.empty()) continue;
+            const auto dl = rta::meta::art_fetch_cover_urls({pic}, dlOpts);
+            if (!dl.ok || dl.bytes.empty()) continue;
+            res.ok = true;
+            res.source = "netease";
+            res.url = pic;
+            res.bytes = dl.bytes;
+            res.matchedAlbum = relObj["name"].s().empty() ? cAlbum : relObj["name"].s();
+            res.matchedArtist = completeArtist;
+            res.releaseId = id;
+            res.evidence = "album+tracklist-verified";
+            return res;
+        }
+    }
+    return res;
+}
+
+static bool cloud_queue_album(const std::string& albumKey,bool urgent=true) {
+    const auto key=cloud_album_art_key(albumKey);
+    const auto naturalKey=cloud_album_natural_key(albumKey);
+    if(cloud_art_read(naturalKey))return false;
+    auto scheduleOnline=[key,albumKey](bool onlineUrgent)->bool {
+        const auto settings=meta_settings_load();
+        if(!settings.on||cloud_art_read(key))return false;
+        const auto options=cloud_online_options(settings);
+        if(rta::meta::art_cover_sources(options.srcOn).empty()||cloud_art_known_miss(key,options))return false;
+        return g_cloud_art_jobs.schedule(key,[key,albumKey] {
+            rta::net::LibAlbum album;
+            std::vector<rta::net::LibTrack> tracks;
+            auto& lib=Library::instance();
+            if(!lib.albumTracksSnapshot(albumKey,album,tracks)||!cover_cloud_candidate(album))return true;
+            std::erase_if(tracks,[](const auto& t){return !rta::net::lib_cloud_uri(t.path);});
+            if(tracks.empty())return true;
+            const auto& first=tracks.front();
+            const auto live=meta_settings_load();
+            if(!live.on)return false;
+            const auto opts=cloud_online_options(live);
+            if(rta::meta::art_cover_sources(opts.srcOn).empty()||cloud_art_known_miss(key,opts))return false;
+            const auto hint=cloud_music_identity(first);
+            if(hint.album.empty()||hint.album=="未知专辑")return true;
+            if(hint.artist.empty()||hint.artist=="未知艺人") {
+                auto verified=cloud_album_by_tracklist_verify(hint,tracks,opts);
+                if(!verified.ok)return cloud_art_write_miss(key,opts,verified);
+                rta::net::LibAlbum latest;
+                if(!lib.album(albumKey,latest)||latest.name!=album.name||latest.artist!=album.artist||!meta_settings_load().on)return false;
+                return cloud_commit_online(key,verified);
+            }
+            const bool skipDizzylabInStage1=!cloud_looks_doujin_or_acg(first.path,hint.album,hint.artist)&&
+                opts.dizzylabHost.empty()&&opts.dizzylabImageHost.empty()&&opts.enabled("dizzylab")&&
+                (opts.enabled("qq")||opts.enabled("netease")||opts.enabled("itunes"));
+            auto stageOpts=opts;
+            if(skipDizzylabInStage1)stageOpts.srcOn["dizzylab"]=false;
+            auto image=rta::meta::art_multi_source_image(false,hint.album,hint.artist,stageOpts);
+            auto verify=[&](const rta::meta::ArtMusicIdentity& release,const rta::meta::ArtworkOpts& verifyOpts,bool allowMasteringGroup=false) {
+                rta::meta::ArtMultiResult firstProof;
+                std::string firstTitle;
+                const auto limit=std::min<size_t>(allowMasteringGroup?3:2,tracks.size());
+                for(size_t i=0;i<limit;++i) {
+                    auto result=cloud_recording_picture(tracks[i],release,verifyOpts,allowMasteringGroup);
+                    if(!result.ok||!rta::meta::art_release_credit_matches(release.artist,result.matchedArtist))continue;
+                    const bool albumOk=verifyOpts.allowCloudMasterFallback
+                        ? rta::meta::art_cloud_release_matches(release,result.matchedAlbum)
+                        : rta::meta::art_release_matches(release,result.matchedAlbum);
+                    if(albumOk) {
+                        cloud_commit_online(cloud_song_art_key(tracks[i]),result);
+                        return result;
+                    }
+                    const auto found=rta::meta::art_music_identity(result.matchedAlbum,result.matchedArtist);
+                    const auto base=rta::meta::art_album_graphic_base(found);
+                    if(!allowMasteringGroup||base.empty()||result.releaseId.empty()||
+                       rta::meta::art_release_key(release.searchTitle)!=rta::meta::art_release_key(base))continue;
+                    const auto title=rta::meta::art_name_key(rta::meta::parse_filename(tracks[i].title).title);
+                    if(title.empty())continue;
+                    if(firstProof.ok&&title!=firstTitle&&result.source==firstProof.source&&
+                       result.releaseId==firstProof.releaseId&&result.matchedAlbum==firstProof.matchedAlbum) {
+                        result.evidence="release-group+two-recordings";
+                        return result;
+                    }
+                    if(!firstProof.ok){firstProof=std::move(result);firstTitle=title;}
+                }
+                return rta::meta::ArtMultiResult{};
+            };
+            if(!image.ok) {
+                const auto base=rta::meta::art_album_graphic_base(hint);
+                if(!base.empty()||(hint.catalog.empty()&&hint.editions.empty())||opts.allowCloudMasterFallback) {
+                    auto releaseGroup=verify(base.empty()?hint:rta::meta::art_music_identity(base,hint.artist),stageOpts,true);
+                    if(releaseGroup.ok)image=std::move(releaseGroup);
+                }
+                if(!image.ok&&(!opts.dizzylabHost.empty()||!opts.dizzylabImageHost.empty())&&skipDizzylabInStage1) {
+                    auto dzOpts=opts;
+                    dzOpts.onlySource="dizzylab";
+                    image=rta::meta::art_multi_source_image(false,hint.album,hint.artist,dzOpts);
+                }
+                if(!image.ok) {
+                    auto trackMatched=cloud_album_by_tracklist_verify(hint,tracks,opts,hint.artist);
+                    if(trackMatched.ok)image=std::move(trackMatched);
+                }
+                if(!image.ok)return cloud_art_write_miss(key,opts,image);
+            } else if(!album.onlineCoverEligible) {
+                unsigned credits=0;
+                for(const auto& t:tracks) {
+                    auto parsed=rta::meta::parse_filename(t.title);
+                    if(parsed.artist.empty()) {
+                        const size_t slash=t.path.find_last_of("/\\");
+                        std::string leaf=slash==std::string::npos?t.path:t.path.substr(slash+1);
+                        const size_t dot=leaf.rfind('.');
+                        if(dot!=std::string::npos&&dot>0)leaf.resize(dot);
+                        const auto fromLeaf=rta::meta::parse_filename(leaf);
+                        if(fromLeaf.confidence>=parsed.confidence&&!fromLeaf.artist.empty())parsed=fromLeaf;
+                    }
+                    if((parsed.confidence>=0.8f&&rta::meta::art_release_credit_matches(hint.artist,parsed.artist)) ||
+                       (!t.albumFromDir&&rta::meta::art_release_credit_matches(hint.artist,t.artist)))++credits;
+                    if(credits>=2)break;
+                }
+                const bool countedEdition=image.evidence=="numbered-anniversary-mix+expanded-track-count"&&
+                    image.matchedTrackCount>0&&static_cast<size_t>(image.matchedTrackCount)==tracks.size();
+                const bool exactAlbum=opts.allowCloudMasterFallback
+                    ? rta::meta::art_cloud_release_matches(hint,image.matchedAlbum)
+                    : rta::meta::art_release_matches(hint,image.matchedAlbum);
+                if(!(countedEdition||(credits>=2&&exactAlbum))) {
+                    const auto confirmed=rta::meta::art_music_identity(image.matchedAlbum,image.matchedArtist);
+                    if(!verify(confirmed,stageOpts).ok)return false;
+                }
+            }
+            rta::net::LibAlbum latest;
+            if(!lib.album(albumKey,latest)||latest.name!=album.name||latest.artist!=album.artist||!meta_settings_load().on)return false;
+            return cloud_commit_online(key,image);
+        },onlineUrgent);
+    };
+    if(!g_cloud_natural_art_jobs.settled(naturalKey)) {
+        return g_cloud_natural_art_jobs.schedule(naturalKey,[albumKey,naturalKey,scheduleOnline] {
+            rta::net::LibAlbum album;
+            std::vector<rta::net::LibTrack> tracks;
+            const auto& lib=Library::instance();
+            if(!lib.albumTracksSnapshot(albumKey,album,tracks)||!cover_cloud_candidate(album))return true;
+            const auto it=std::find_if(tracks.begin(),tracks.end(),[](const auto& t){return rta::net::lib_cloud_uri(t.path);});
+            if(it==tracks.end())return true;
+            using namespace rta::platform::cloud_artwork;
+            const bool allowDir = lib.cloudDirectoryCoverAllowed(it->path);
+            Art natural;
+            try {
+                natural = cache().get(it->path,it->mtime,it->size,allowDir);
+                if (!natural && allowDir) {
+                    natural = cloud_natural_subdir_or_parent_cover(it->path);
+                }
+                if (!natural && tracks.size() > 1) {
+                    for (size_t ti = 1; ti < std::min<size_t>(tracks.size(), 3); ++ti) {
+                        if (tracks[ti].path == it->path || !rta::net::lib_cloud_uri(tracks[ti].path)) continue;
+                        const std::string ext = asciiLower(rta::audio::lowerExt(tracks[ti].path));
+                        if (ext == ".wav" || ext == ".wave") continue;
+                        natural = cache().get(tracks[ti].path,tracks[ti].mtime,tracks[ti].size,false);
+                        if (natural) break;
+                    }
+                }
+            } catch (...) {
+                return false;
+            }
+            if (natural) return cloud_art_write(naturalKey,natural->bytes,natural->source);
+            scheduleOnline(false);
+            return true;
+        },urgent);
+    }
+    return scheduleOnline(urgent);
+}
+static std::string inherit_album_cover(const std::string& key) {
+    rta::net::LibAlbum album;
+    std::vector<rta::net::LibTrack> tracks;
+    if(!Library::instance().albumTracksSnapshot(key,album,tracks) || tracks.empty())
+        return "{\"ok\":false,\"error\":\"读取专辑曲目失败\"}";
+    const auto art=resolve_cover({},key);
+    if(art.bytes.empty())return "{\"ok\":false,\"error\":\"本专辑尚无可继承的封面\"}";
+    if(!album_assignment_commit(key,tracks,art))return "{\"ok\":false,\"error\":\"保存继承设置失败\"}";
+    play_log("COVERINHERIT k="+key+" updated="+std::to_string(tracks.size()));
+    return "{\"ok\":true,\"updated\":"+std::to_string(tracks.size())+"}";
+}
+static bool reset_track_cover(const std::string& key) {
+    std::lock_guard<std::mutex> lock(cover_cache_mutex());
+    const auto paths=cover_paths(key);
+    std::error_code error;
+    fs::create_directories(fs::u8path(paths.dir),error);
+    const std::string manifest="{\"version\":1,\"key\":\""+key+"\",\"source\":\"reset\",\"edit\":\""+cover_edit_revision()+"\"}";
+    if(error || !cover_write_atomic_file(paths.jpg+".source.json",manifest.data(),manifest.size()))return false;
+    ++g_cover_edit_epoch;
+    return true;
+}
+static std::string media_choice_id(const MediaChoiceTrack& target,bool lyrics,const std::string& digest) {
+    return media_payload_digest(media_track_identity(target.file,&target.track)+(lyrics?"\nlyrics\n":"\ncover\n")+digest);
+}
+struct MediaChoiceSnapshot {
+    std::chrono::steady_clock::time_point until;
+    std::vector<MediaSourceChoice> choices;
+    bool pending=true;
+};
+struct MediaChoiceRegistry {
+    struct Worker {std::thread thread;bool busy=false;};
+    std::mutex mutex;
+    std::map<std::pair<std::string,bool>,std::shared_ptr<MediaChoiceSnapshot>> snapshots;
+    std::array<Worker,2> workers;
+    void join() { for(auto& worker:workers)if(worker.thread.joinable())worker.thread.join(); }
+    ~MediaChoiceRegistry() {join();}
+};
+static MediaChoiceRegistry& media_choice_registry() {
+    static MediaChoiceRegistry registry;
+    return registry;
+}
+static std::shared_ptr<const MediaChoiceSnapshot> media_choice_snapshot(const MediaChoiceTrack& target,bool lyrics,bool search) {
+    auto& registry=media_choice_registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    auto& entries=registry.snapshots;
+    const auto now=std::chrono::steady_clock::now();
+    for(auto it=entries.begin();it!=entries.end();){
+        if(!it->second->pending && now>=it->second->until)it=entries.erase(it);
+        else ++it;
+    }
+    const auto key=std::make_pair(media_track_identity(target.file,&target.track),lyrics);
+    const auto existing=entries.find(key);
+    if(existing!=entries.end())return existing->second->pending?nullptr:existing->second;
+    if(!search || g_shutdown.load())return {};
+    const auto worker=std::find_if(registry.workers.begin(),registry.workers.end(),[](const auto& w){return !w.busy;});
+    if(worker==registry.workers.end())return {};
+    const auto settings=meta_settings_load();
+    if(!settings.on){
+        auto empty=std::make_shared<MediaChoiceSnapshot>();
+        empty->pending=false;
+        return empty;
+    }
+    if(entries.size()>=6){
+        const auto oldest=std::min_element(entries.begin(),entries.end(),[](const auto& a,const auto& b){
+            return a.second->until<b.second->until;
+        });
+        if(oldest!=entries.end() && !oldest->second->pending)entries.erase(oldest);
+        if(entries.size()>=6){
+            const auto ready=std::find_if(entries.begin(),entries.end(),[](const auto& entry){return !entry.second->pending;});
+            if(ready!=entries.end())entries.erase(ready);
+        }
+    }
+    if(worker->thread.joinable())worker->thread.join();
+    auto entry=std::make_shared<MediaChoiceSnapshot>();
+    entries.emplace(key,entry);
+    worker->busy=true;
+    try{
+        worker->thread=std::thread([target,lyrics,settings,entry,&registry,worker]{
+            std::vector<MediaSourceChoice> choices;
+            try{choices=media_source_choices(target,lyrics,settings);}
+            catch(...){play_log("MEDIASRC candidate lookup failed");}
+            std::lock_guard<std::mutex> finished(registry.mutex);
+            entry->choices=std::move(choices);
+            entry->until=std::chrono::steady_clock::now()+
+                (entry->choices.empty()?std::chrono::seconds(30):std::chrono::minutes(10));
+            entry->pending=false;
+            worker->busy=false;
+        });
+    }catch(...){
+        worker->busy=false;
+        entries.erase(key);
+    }
+    return {};
+}
+static const MediaSourceChoice* media_choice_find(const MediaChoiceSnapshot& snapshot,const MediaChoiceTrack& target,
+                                                 bool lyrics,const std::string& id) {
+    for(const auto& choice:snapshot.choices)if(media_choice_id(target,lyrics,choice.digest)==id)return &choice;
+    return nullptr;
+}
+static std::string media_choice_options(const MediaChoiceTrack& target,bool lyrics,const std::string& previewBase) {
+    const auto snapshot=media_choice_snapshot(target,lyrics,true);
+    const auto& file=target.file;
+    std::string selected="auto";
+    if(lyrics){
+        const auto text=media_choice_lyrics(file,nullptr,&target.track);
+        if(!text.empty())selected=media_choice_id(target,true,media_payload_digest(text));
+    }else{
+        if(album_assignment_for_track(target.album.key,file,&target.track))selected="inherited";
+        else{
+            std::vector<unsigned char> image;
+            if(cover_read_cached(track_cover_key(file,&target.track),image))
+                selected=media_choice_id(target,false,rta::update::sha256_hex(image.data(),image.size()));
+        }
+    }
+    std::ostringstream out;
+    out<<"{\"ok\":true,\"selected\":\""<<selected<<"\",\"pending\":"<<(snapshot?"false":"true")<<",\"retryAfterMs\":750,\"items\":[";
+    if(snapshot){
+        bool first=true;size_t number=0;
+        for(const auto& choice:snapshot->choices){
+            if(!first)out<<',';
+            first=false;
+            const auto id=media_choice_id(target,lyrics,choice.digest);
+            out<<"{\"id\":\""<<id<<"\",\"label\":\""<<(lyrics?"歌词 ":"封面 ")<<++number
+               <<"\",\"title\":\""<<jesc(choice.title)<<"\",\"artist\":\""<<jesc(choice.artist)
+               <<"\",\"album\":\""<<jesc(choice.album)<<"\",\"duration\":"<<choice.durationMs/1000.0
+               <<",\"preview\":\""<<jesc(lyrics?choice.preview:previewBase+id)<<"\"}";
+        }
+    }
+    out<<"]}";return out.str();
+}
+static std::string media_choice_preview(const MediaChoiceTrack& target,const std::string& id,std::string& mime) {
+    const auto snapshot=media_choice_snapshot(target,false,false);
+    const auto choice=snapshot?media_choice_find(*snapshot,target,false,id):nullptr;
+    if(!choice){rta::net::webui_set_status(404);return {};}
+    mime="image/jpeg";
+    return choice->preview;
+}
+static std::string media_choice_select(const MediaChoiceTrack& target,bool lyrics,const std::string& id) {
+    bool saved=false;
+    const auto key=track_cover_key(target.file,&target.track);
+    if(id=="auto"){
+        saved=lyrics?media_write_lyrics(target,{}):reset_track_cover(key);
+    }else{
+        const auto snapshot=media_choice_snapshot(target,lyrics,false);
+        const auto choice=snapshot?media_choice_find(*snapshot,target,lyrics,id):nullptr;
+        if(!choice)return "{\"ok\":false,\"error\":\"候选已失效，请重新打开选择窗口\"}";
+        saved=lyrics?media_write_lyrics(target,choice->lyrics):cover_write_cached(key,choice->image,"manual");
+    }
+    if(!saved)return "{\"ok\":false,\"error\":\"保存失败，原选择保留\"}";
+    return "{\"ok\":true,\"selected\":\""+id+"\"}";
+}
+static const char* cover_src_of(const rta::net::LibAlbum& a,std::string* cloudArtist=nullptr) {
     // Same ownership policy as resolve_cover, with bounded cache metadata IO.
     std::string source;
     const bool cached=cover_probe_cached(a.key,source);
@@ -7184,9 +9134,91 @@ static const char* cover_src_of(const rta::net::LibAlbum& a) {
            (state==rta::net::LibCoverCacheState::Present && bytes>128 && bytes<=kCoverMaxBytes && cover_looks_like_image(prefix)))return local;
     }
     if(cached && a.onlineCoverEligible && source=="online")return "net";
+    if(cover_cloud_candidate(a)) {
+        const bool natural=cloud_art_read(cloud_album_natural_key(a.key),nullptr,&source);
+        std::string onlineSource;
+        const bool online=cloud_art_read(cloud_album_art_key(a.key),nullptr,&onlineSource,cloudArtist);
+        if(natural)return source=="dir"?"dir":"embed";
+        if(online)return onlineSource=="dir"?"dir":onlineSource=="embed"?"embed":"net";
+    }
     rta::net::artwork_migration::HistoryInfo history;
-    if(rta::net::artwork_migration::probe_history(path_in_exe_dir(""),cover_history_binding(a),&history))return history.source=="historical_group"?"historical_group":"history";
+    if((!cover_cloud_candidate(a)||a.onlineCoverEligible)&&
+       rta::net::artwork_migration::probe_history(path_in_exe_dir(""),cover_history_binding(a),&history))return history.source=="historical_group"?"historical_group":"history";
     return "none";
+}
+
+static std::vector<std::string> artwork_observe_keys(std::string input) {
+    std::istringstream lines(std::move(input));
+    std::vector<std::string> keys;
+    std::set<std::string> seen;
+    for(std::string name;keys.size()<48&&std::getline(lines,name);) {
+        if(!name.empty()&&name.back()=='\r')name.pop_back();
+        if(!name.empty()&&name.size()<=256&&valid_utf8(name)&&seen.insert(name).second)keys.push_back(std::move(name));
+    }
+    return keys;
+}
+static std::string artwork_observe_reply(const std::vector<std::string>& keys,
+        const std::function<std::pair<std::string,std::string>(const std::string&)>& observes,
+        const std::function<bool(const std::string&)>& upgrading={}) {
+    std::string answer="{\"ok\":true,\"items\":[";
+    bool first=true;
+    for(const auto& key:keys) {
+        const auto [state,url]=observes(key);
+        if(!first)answer+=",";
+        first=false;
+        answer+="{\"key\":\""+jesc(key)+"\",\"state\":\""+state+"\",\"url\":\""+jesc(url)+"\"";
+        if(state=="ready"&&upgrading&&upgrading(key))answer+=",\"upgrading\":true";
+        answer+="}";
+    }
+    return answer+"]}";
+}
+static std::string public_avatar_name(const std::string& label) {
+    const auto clean=rta::meta::cloud_path::clean_avatar_label(label);
+    if(clean.empty())return {};
+    return rta::meta::art_artist_credit(clean);
+}
+static std::string artwork_album_artist(const rta::net::LibAlbum& album,const std::string& credited,
+        const rta::net::LibTrack* representative=nullptr) {
+    if(!credited.empty())return credited;
+    if(!cover_cloud_candidate(album))return album.artist;
+    auto sameAsciiFold = [](const std::string& a, const std::string& b) {
+        return !a.empty() && !b.empty() &&
+               rta::meta::cloud_path::detail::ascii_lower(a) == rta::meta::cloud_path::detail::ascii_lower(b);
+    };
+    if(representative) {
+        const std::string rel=rta::meta::cloud_path::cloud_relative_from_uri(representative->path);
+        if(!rel.empty()) {
+            const auto pathId=rta::meta::cloud_path::infer_cloud_path_identity(rel);
+            if(!pathId.artist.empty()&&pathId.artist!="未知艺人") {
+                if(sameAsciiFold(album.artist,pathId.artist))return album.artist;
+                return pathId.artist;
+            }
+        }
+    }
+    const auto alias=public_avatar_name(album.artist);
+    if(!alias.empty())return alias;
+    const auto parsedAlbum=rta::meta::cloud_path::detail::parse_folder_segment(album.name);
+    if(!parsedAlbum.artist.empty())return parsedAlbum.artist;
+    const auto match=rta::meta::art_music_identity(album.name,album.artist).artist;
+    if(!match.empty()&&!rta::meta::cloud_path::detail::is_generic_category(match)&&
+       !rta::meta::cloud_path::detail::parse_folder_segment(match).isYearPrefixed)return match;
+    if(representative) {
+        const auto file=rta::meta::parse_filename(representative->title);
+        if(!file.artist.empty()&&file.confidence>=0.8f&&
+           rta::meta::art_name_same_loose(file.artist,rta::meta::art_dash_parts(album.name).front()))return file.artist;
+    }
+    return {};
+}
+static bool visible_avatar_schedule(const std::string& label) {
+    const auto who=public_avatar_name(label);
+    const auto settings=meta_settings_load();
+    if(!settings.on||who.empty()||who=="未知艺人")return false;
+    if(rta_net_tests_disabled()&&!rta::meta::art_env("RLPLAYER_ARTISTIMG_HOST").starts_with("http://127.0.0.1:")&&
+       !rta::meta::art_env("RLPLAYER_ARTISTIMG_HOST_QQ").starts_with("http://127.0.0.1:"))return false;
+    return g_visible_avatar_jobs.schedule(who,[who] {
+        std::string detail;long long bytes=0;
+        return artist_avatar_fetch(who,&detail,&bytes,true,true)!=ArtistImgOutcome::Fail;
+    });
 }
 
 // Writes are explicit startup/scan-completion phases. Picture/list GETs above
@@ -8776,26 +10808,30 @@ static std::string llm_conf_proxy_line() {
 // 轮转保留 3 份（1.0.5 改）：playback.log → .1 → .2，再轮转时最旧的 .2 被删 ——
 // 旧版只有单份 .1，一盖就丢，现场排查要"上上次启动"的日志时无从找起。
 static std::mutex g_playLogMx;
-static void play_log(const std::string& s) {
+static void append_play_log(const std::string* lines, size_t count) {
     std::lock_guard<std::mutex> lk(g_playLogMx);
-    const std::string p = path_in_exe_dir("rlplayer-playback.log");
+    const auto p = fs::u8path(path_in_exe_dir("rlplayer-playback.log"));
     std::error_code ec;
     const bool needBom = !fs::exists(p, ec) || fs::file_size(p, ec) == 0;
     std::ofstream f(p, std::ios::app | std::ios::binary);
     if (!f) return;
     if (needBom) f.write("\xEF\xBB\xBF", 3);   // Notepad 才能正确识别中文
-    SYSTEMTIME st; GetLocalTime(&st);
-    char ts[64];
-    std::snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d.%03d ",
-                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-    f << ts << s << "\n";
+    for (size_t i = 0; i < count; ++i) {
+        SYSTEMTIME st; GetLocalTime(&st);
+        char ts[64];
+        std::snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d.%03d ",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+        f << ts << lines[i] << "\n";
+    }
 }
+static void play_log(const std::string& s) { append_play_log(&s, 1); }
 static void play_log_rotate() {
-    const std::string p = path_in_exe_dir("rlplayer-playback.log");
+    const auto p = fs::u8path(path_in_exe_dir("rlplayer-playback.log"));
     std::error_code ec;
     const auto sz = fs::file_size(p, ec);
     if (ec || sz <= 4u * 1024u * 1024u) return;
-    const std::string p1 = p + ".1", p2 = p + ".2";
+    const auto p1 = fs::u8path(path_in_exe_dir("rlplayer-playback.log.1"));
+    const auto p2 = fs::u8path(path_in_exe_dir("rlplayer-playback.log.2"));
     std::error_code eDel, eR1, eR2;
     fs::remove(p2, eDel);          // 最旧的一份出队（保留 3 份：当前 + .1 + .2）
     fs::rename(p1, p2, eR1);
@@ -8834,6 +10870,10 @@ static rta::meta::EnrichOpts meta_opts_from_settings() {
 // 播放触发的后台补全:metaon 关 → 直接回;同一文件在途(inFlight)不重复起线程。
 // enrich_track 自带全链路降级,线程内任何失败只影响该文件的 note,不影响播放。
 static void meta_on_play(const std::string& file) {
+    if (rta::platform::CloudCore::isSource(file)) {
+        rta::platform::CloudTagProbeService::instance().prioritizeTrack(file);
+        return;
+    }
     const MetaSettings ms = meta_settings_load();
     // F1：后台线程入口同样校验 —— 端点层已挡，这里防的是旧队列/外部写入的坏路径
     //（enrich_track 链路 meta_path_of 用 u8string→fs::path，后台线程抛异常=整进程终止）。
@@ -8943,7 +10983,7 @@ static LyrIdent lyr_ident_of(const std::string& file) {
     }
     // 文件名兜底:"01. 艺人 - 曲名.flac" → artist/title;没有分隔符就只当曲名
     if (id.title.empty()) {
-        std::string stem = pathToUtf8(fs::u8path(file).stem());
+        std::string stem = strip_upload_display_prefix(file, pathToUtf8(fs::u8path(file).stem()));
         const size_t dot = stem.find(". ");
         if (dot != std::string::npos && dot <= 4) stem = stem.substr(dot + 2);   // 去音轨号
         const size_t dash = stem.find(" - ");
@@ -9623,6 +11663,7 @@ static bool sq_save_locked() {
 }
 
 // ---- 预解码槽：当前曲播放的同时，后台把下一曲解码进内存 ----
+static void register_cloud_dsd_reader();
 struct PreSlot {
     std::mutex mtx;
     std::thread th;
@@ -9634,9 +11675,10 @@ static PreSlot g_pre;
 
 static void prefetch_start(const std::string& path, const PlayParams& params) {
     if (path.empty() || g_pre.busy.load()) return;
+    const bool isCloud = rta::platform::CloudCore::isSource(path);
     // 大文件不预解码（2026-10-25）：这类文件在播放时走流式，预先把整曲塞进内存正好是
     // 要修的那个病（517 MB + 1 GB 峰值）。判据与播放路径同一个函数，不会出现两套口径。
-    {
+    if (!isCloud) {
         double mb = 0.0;
         if (rta::audio::should_stream_decode(path, &mb, nullptr)) {
             play_log("PREFETCH_SKIP stream file=" + path);
@@ -9648,15 +11690,57 @@ static void prefetch_start(const std::string& path, const PlayParams& params) {
         std::lock_guard<std::mutex> lk(g_pre.mtx);
         if (g_pre.path == path && !g_pre.buf.raw.empty()) return;   // 已有现成的
     }
+    const uint64_t stopEpoch = g_ps.sessionStopEpoch.load();
     g_pre.busy.store(true);
     g_pre.path = path;
     { std::lock_guard<std::mutex> lk(g_pre.mtx); g_pre.buf = AudioBuffer{}; }
-    g_pre.th = std::thread([path, params]() {
+    g_pre.th = std::thread([path, params, isCloud, stopEpoch]() {
         try {
-            apply_dsd_src_settings(params); // Immutable session snapshot; no racing global read.
-            AudioBuffer b = read_any(path, nullptr);
-            std::lock_guard<std::mutex> lk(g_pre.mtx);
-            if (g_pre.path == path) g_pre.buf = std::move(b);
+            if (isCloud) {
+                auto aborted = [&]() {
+                    return g_shutdown.load() || g_ps.stop.load() || g_ps.sessionStopEpoch.load() != stopEpoch;
+                };
+                for (int i = 0; i < 10 && !aborted(); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(45));
+                if (!aborted()) {
+                    const bool reqCache = params.dsdNative || params.directSdm;
+                    rta::platform::CloudCore::PlaybackPreparation transfer(path, reqCache);
+                    rta::net::Json snap;
+                    for (;;) {
+                        snap = rta::net::json_parse(transfer.statusJson());
+                        if (snap["state"].str != "running") break;
+                        if (aborted()) { transfer.cancel(); break; }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(45));
+                    }
+                    if (!aborted() && snap["state"].str == "ready") {
+                        const std::string resolved = snap["path"].str;
+                        const std::string mode = snap["mode"].str;
+                        if (mode == "cache" && !resolved.empty() && !reqCache &&
+                            !rta::audio::should_stream_decode(resolved, nullptr, nullptr)) {
+                            apply_dsd_src_settings(params);
+                            AudioBuffer b = read_any(resolved, nullptr);
+                            std::lock_guard<std::mutex> lk(g_pre.mtx);
+                            if (g_pre.path == path && !aborted()) g_pre.buf = std::move(b);
+                        } else if (mode == "range" && !resolved.empty()) {
+                            const std::string ext = rta::audio::lowerExt(resolved);
+                            if (ext == ".dsf" || ext == ".dff") {
+                                register_cloud_dsd_reader();
+                                (void)rta::audio::probe_dsd_layout(resolved);
+                            } else if (ext == ".wav" || ext == ".wave") {
+                                rta::platform::CloudCore::Reader r(resolved);
+                                uint8_t hdr[4096];
+                                if (r.size() > 0)
+                                    (void)r.readIfRanged(0, hdr, static_cast<int>(std::min<long long>(4096, r.size())), false);
+                            }
+                        }
+                    }
+                }
+            } else {
+                apply_dsd_src_settings(params); // Immutable session snapshot; no racing global read.
+                AudioBuffer b = read_any(path, nullptr);
+                std::lock_guard<std::mutex> lk(g_pre.mtx);
+                if (g_pre.path == path) g_pre.buf = std::move(b);
+            }
         } catch (...) { /* 预解码失败不影响正常解码 */ }
         g_pre.busy.store(false);
     });
@@ -9706,6 +11790,250 @@ static void upnp_queue_thread(PlayParams p,size_t index,bool alreadyStarted=fals
 }
 
 // ---- 队列播放线程：自动播下一首，并在播当前曲时预解码下一曲 ----
+static void schedule_cd_queue(QItem item, size_t index, uint64_t epoch, const PlayParams& digital,
+                              bool alreadyPlaying = false);
+
+// Buffered range reader bridging CloudCore::Reader into rta::audio::probe_dsd_layout and DsdPcmStream.
+// Keeps a small 1-slot open-reader/header cache so should_stream_decode() and DsdPcmStream::open() reuse
+// one cloud handle and one 64 KiB initial header range fetch instead of reopening twice per track.
+struct CloudDsdReaderPool {
+    struct Entry {
+        std::string uri;
+        std::shared_ptr<rta::platform::CloudCore::Reader> reader;
+        uint64_t size = 0;
+        std::vector<uint8_t> head64;
+    };
+    std::mutex mu;
+    std::deque<Entry> slots;
+
+    std::shared_ptr<rta::platform::CloudCore::Reader> acquire(const std::string& target, uint64_t& sizeOut, std::vector<uint8_t>& headOut, std::string* err = nullptr) {
+        std::lock_guard<std::mutex> lk(mu);
+        for (const auto& e : slots) {
+            if (e.uri == target && e.reader) {
+                sizeOut = e.size;
+                headOut = e.head64;
+                return e.reader;
+            }
+        }
+        try {
+            auto r = std::make_shared<rta::platform::CloudCore::Reader>(target);
+            sizeOut = static_cast<uint64_t>(std::max<long long>(0, r->size()));
+            headOut.clear();
+            if (sizeOut > 0) {
+                const size_t w = static_cast<size_t>(std::min<uint64_t>(65536, sizeOut));
+                headOut.resize(w);
+                if (!r->readIfRanged(0, headOut.data(), static_cast<int>(w), false)) headOut.clear();
+            }
+            slots.push_back({target, r, sizeOut, headOut});
+            if (slots.size() > 4) slots.pop_front();
+            return r;
+        } catch (const std::exception& e) {
+            if (err) *err = e.what();
+            return nullptr;
+        }
+    }
+};
+static CloudDsdReaderPool g_cloud_dsd_pool;
+
+class CloudDsdByteSource final : public rta::audio::CloudByteSource {
+    std::shared_ptr<rta::platform::CloudCore::Reader> reader_;
+    uint64_t size_ = 0;
+    std::vector<uint8_t> buf_;
+    uint64_t bufStart_ = 0;
+    std::vector<uint8_t> aheadBuf_;
+    uint64_t aheadStart_ = 0;
+    uint64_t prefetchTarget_ = 0;
+    bool prefetchRequested_ = false;
+    bool prefetchInFlight_ = false;
+    uint64_t prefetchInFlightStart_ = 0;
+    bool stopPrefetch_ = false;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::thread prefetchThread_;
+
+    void prefetchLoop() {
+        for (;;) {
+            uint64_t start = 0;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] {
+                    return stopPrefetch_ || (prefetchRequested_ && aheadStart_ + aheadBuf_.size() < size_ &&
+                                              aheadStart_ + aheadBuf_.size() < prefetchTarget_);
+                });
+                if (stopPrefetch_) return;
+                start = aheadStart_ + aheadBuf_.size();
+                prefetchInFlight_ = true;
+                prefetchInFlightStart_ = start;
+            }
+            const size_t chunk = static_cast<size_t>(std::min<uint64_t>(1048576u, size_ - start));
+            std::vector<uint8_t> tmp(chunk);
+            bool ok = false;
+            if (chunk > 0) {
+                try {
+                    ok = reader_->readIfRanged(start, tmp.data(), static_cast<int>(chunk), true);
+                } catch (...) {
+                    ok = false;
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                prefetchInFlight_ = false;
+                if (stopPrefetch_) {
+                    cv_.notify_all();
+                    return;
+                }
+                // A seek can rebase the window while this request is in flight.
+                if (start == aheadStart_ + aheadBuf_.size()) {
+                    if (!ok || chunk == 0) {
+                        prefetchRequested_ = false;
+                    } else {
+                        aheadBuf_.insert(aheadBuf_.end(), tmp.begin(), tmp.end());
+                        constexpr size_t kMaxAhead = 8u * 1024u * 1024u;
+                        if (aheadBuf_.size() > kMaxAhead) {
+                            const size_t drop = aheadBuf_.size() - kMaxAhead;
+                            aheadBuf_.erase(aheadBuf_.begin(), aheadBuf_.begin() + drop);
+                            aheadStart_ += drop;
+                        }
+                    }
+                }
+                cv_.notify_all();
+            }
+        }
+    }
+    void triggerPrefetchLocked(uint64_t from) {
+        if (!prefetchThread_.joinable() && !stopPrefetch_) {
+            aheadStart_ = from;
+            aheadBuf_.clear();
+            prefetchThread_ = std::thread([this] { prefetchLoop(); });
+        }
+        if (from < aheadStart_ || from > aheadStart_ + aheadBuf_.size() + 524288u) {
+            aheadBuf_.clear();
+            aheadStart_ = from;
+            prefetchTarget_ = from;
+        }
+        prefetchTarget_ = std::max(prefetchTarget_, from + 4u * 1024u * 1024u);
+        prefetchRequested_ = true;
+        cv_.notify_all();
+    }
+public:
+    CloudDsdByteSource(std::shared_ptr<rta::platform::CloudCore::Reader> reader, uint64_t size, std::vector<uint8_t> head64)
+        : reader_(std::move(reader)), size_(size), buf_(std::move(head64)), bufStart_(0) {}
+    ~CloudDsdByteSource() override {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stopPrefetch_ = true;
+        }
+        cv_.notify_all();
+        if (prefetchThread_.joinable()) prefetchThread_.join();
+    }
+    uint64_t size() const override { return size_; }
+    size_t readAt(uint64_t offset, void* dst, size_t bytes, bool sequential) override {
+        if (!reader_ || offset >= size_ || bytes == 0) return 0;
+        const size_t wantTotal = static_cast<size_t>(std::min<uint64_t>(bytes, size_ - offset));
+        std::unique_lock<std::mutex> lk(mu_);
+        try {
+            if (!sequential) {
+                if (offset >= bufStart_ && offset + wantTotal <= bufStart_ + buf_.size()) {
+                    std::memcpy(dst, buf_.data() + (offset - bufStart_), wantTotal);
+                    return wantTotal;
+                }
+                const size_t window = std::max<size_t>(wantTotal, static_cast<size_t>(std::min<uint64_t>(65536, size_ - offset)));
+                buf_.resize(window);
+                if (!reader_->readIfRanged(offset, buf_.data(), static_cast<int>(window), false)) {
+                    buf_.clear();
+                    return 0;
+                }
+                bufStart_ = offset;
+                std::memcpy(dst, buf_.data(), wantTotal);
+                return wantTotal;
+            }
+            size_t done = 0;
+            auto* outPtr = static_cast<uint8_t*>(dst);
+            while (done < wantTotal) {
+                const uint64_t cur = offset + done;
+                if (cur >= aheadStart_ && cur < aheadStart_ + aheadBuf_.size()) {
+                    const size_t avail = static_cast<size_t>(aheadStart_ + aheadBuf_.size() - cur);
+                    const size_t take = std::min(wantTotal - done, avail);
+                    std::memcpy(outPtr + done, aheadBuf_.data() + (cur - aheadStart_), take);
+                    done += take;
+                    continue;
+                }
+                if (prefetchInFlight_ && cur >= prefetchInFlightStart_ && cur < prefetchInFlightStart_ + 1048576u) {
+                    cv_.wait(lk, [&] { return !prefetchInFlight_ || stopPrefetch_; });
+                    if (stopPrefetch_) break;
+                    continue;
+                }
+                if (cur < bufStart_ || cur >= bufStart_ + buf_.size()) {
+                    const size_t window = static_cast<size_t>(std::min<uint64_t>(1048576u, size_ - cur));
+                    buf_.resize(window);
+                    if (!reader_->readIfRanged(cur, buf_.data(), static_cast<int>(window), true)) {
+                        buf_.clear();
+                        break;
+                    }
+                    bufStart_ = cur;
+                }
+                const size_t avail = static_cast<size_t>(bufStart_ + buf_.size() - cur);
+                const size_t take = std::min(wantTotal - done, avail);
+                std::memcpy(outPtr + done, buf_.data() + (cur - bufStart_), take);
+                done += take;
+            }
+            triggerPrefetchLocked(offset + done);
+            return done;
+        } catch (const std::exception& e) {
+            play_log(std::string("CLOUD_DSD_READ_ERR ") + e.what());
+            buf_.clear();
+            return 0;
+        } catch (...) {
+            buf_.clear();
+            return 0;
+        }
+    }
+};
+
+static void register_cloud_dsd_reader() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        rta::audio::cloud_byte_source_opener() = [](const std::string& uri, std::string* err) -> std::unique_ptr<rta::audio::CloudByteSource> {
+            uint64_t sz = 0;
+            std::vector<uint8_t> head64;
+            auto r = g_cloud_dsd_pool.acquire(uri, sz, head64, err);
+            if (!r) {
+                if (err && err->empty()) *err = "无法打开网盘范围读取流: " + uri;
+                return nullptr;
+            }
+            return std::make_unique<CloudDsdByteSource>(std::move(r), sz, std::move(head64));
+        };
+    });
+}
+
+static std::string prepare_cloud_playback(PlayerState& ps,const std::string& uri,bool requireCache) {
+    register_cloud_dsd_reader();
+    rta::platform::CloudCore::PlaybackPreparation transfer(uri,requireCache);
+    for (;;) {
+        if (ps.stop.load()) {
+            transfer.cancel();
+            return {};
+        }
+        const auto snapshot=rta::net::json_parse(transfer.statusJson());
+        const auto& state=snapshot["state"].str;
+        {
+            std::lock_guard<std::mutex> lock(ps.mtx);
+            ps.cloudBytes=static_cast<uint64_t>(std::max(0.0,snapshot["bytes"].num));
+            ps.cloudTotal=static_cast<uint64_t>(std::max(0.0,snapshot["total"].num));
+            ps.cloudCacheReused=snapshot["reused"].b;
+            if (state=="ready" && !snapshot["path"].str.empty()) return snapshot["path"].str;
+            if (state!="running") {
+                if (!ps.stop.load()) {
+                    ps.error=snapshot["error"].str;
+                    if (ps.error.empty()) ps.error="无法准备网盘曲目";
+                }
+                return {};
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }
+}
+
 static void queue_thread(PlayParams p, size_t start) {
     if(p.backend=="upnp"){upnp_queue_thread(p,start);return;}
     // ★ 2026-10-24 现场定案：同一台 DC-Elite 用 QQ 音乐独占完全正常，而 RLPlayer 有
@@ -9726,6 +12054,7 @@ static void queue_thread(PlayParams p, size_t start) {
         }
     }
     auto& ps = g_ps;
+    const auto owner = ps.sessionStopEpoch.load();
     size_t idx = start;
     // ★ 2026-11-01（播放线程硬化）：整段队列循环包一层异常边界。
     //   单曲内部的 play_one 已有自己的 catch（超预算等可继续下一首的失败走那里）；
@@ -9751,11 +12080,21 @@ static void queue_thread(PlayParams p, size_t start) {
         }
 
         { std::lock_guard<std::mutex> lk(ps.mtx); ps.current = cur.path; ps.error.clear();
-          ps.activeCueStart=cur.cs;ps.activeCueEnd=cur.ce;ps.activeQueueIndex=idx; }
+          ps.actualOutBackend.clear(); ps.actualOutDevice.clear(); ps.actualInRate = 0; ps.signal.clear();
+          ps.cloudBytes = ps.cloudTotal = 0;
+          ps.cloudCacheReused = false;
+          ps.activeCueStart=cur.cs;ps.activeCueEnd=cur.ce;ps.activeQueueIndex=idx;
+          if (p.mobileHandoffId.empty()) ps.mobileHandoffEpoch.fetch_add(1);
+        }
         ps.played.store(0);
         ps.total.store(0);
 
-        if (!nextPath.empty()) prefetch_start(nextPath, p);   // 后台预解码下一曲
+        if (rta::audio::lowerExt(cur.path) == ".cda") {
+            if (!ps.stop.load()) schedule_cd_queue(std::move(cur), idx, owner, p);
+            break;
+        }
+        if (!nextPath.empty() && rta::audio::lowerExt(nextPath) != ".cda" &&
+            !rta::platform::CloudCore::isSource(cur.path)) prefetch_start(nextPath, p);   // 后台预解码下一曲
 
         AudioBuffer buf = prefetch_take(cur.path);
         // ★ 本曲的播放区间**只来自队列项**：绝不沿用上一曲的 cueStart/cueEnd。
@@ -9778,7 +12117,31 @@ static void queue_thread(PlayParams p, size_t start) {
         //   这里兜住并转成可见错误：/api/status 的 error 会带出原因，播放线程继续正常工作。
         bool done = false;
         try {
-            done = play_one(cur.path, pit, buf);
+            std::string decodedPath = cur.path;
+            if (buf.raw.empty() && rta::platform::CloudCore::isSource(cur.path)) {
+                decodedPath = prepare_cloud_playback(ps,cur.path,raw_dsd_pending(pit));
+                const std::string dext = rta::audio::lowerExt(decodedPath);
+                if (!ps.stop.load() && !raw_dsd_pending(pit) &&
+                    rta::platform::CloudCore::isSource(decodedPath) &&
+                    (dext == ".dsf" || dext == ".dff")) {
+                    try {
+                        (void)rta::audio::probe_dsd_layout(decodedPath);
+                    } catch (const rta::audio::UnsupportedFormat& ufe) {
+                        const std::string what = ufe.what();
+                        if (what.find("DST") != std::string::npos) {
+                            decodedPath = prepare_cloud_playback(ps, cur.path, true);
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
+            if (!decodedPath.empty() && !ps.stop.load()) {
+                if (!nextPath.empty() && rta::audio::lowerExt(nextPath) != ".cda" &&
+                    rta::platform::CloudCore::isSource(cur.path)) {
+                    prefetch_start(nextPath, p);
+                }
+                done = play_one(decodedPath, pit, buf);
+            }
         } catch (const std::exception& e) {
             play_log(std::string("PLAY_EXCEPTION ") + e.what() + " file=" + cur.path);
             std::lock_guard<std::mutex> lk(ps.mtx);
@@ -9786,6 +12149,7 @@ static void queue_thread(PlayParams p, size_t start) {
         }
         p.workbenchResume = -1.0;
         p.workbenchPaused = false;
+        p.mobileHandoffId.clear();
         const double endRate = ps.timelineRate ? (double)ps.timelineRate : ps.outRate;
         const double endPos = (endRate > 0 ? (double)ps.played.load() / endRate : 0.0);
         const size_t endPlayed = ps.played.load();
@@ -10326,12 +12690,145 @@ struct RoomCorrState {
 };
 static RoomCorrState g_roomcorr;
 
-// ---- CD 音轨播放（2026-10-27，261026-08 #1）----
-// 用 MCI 而不是 SPTI 抓轨：后者会把本机 USB 光驱搞掉线（见 AGENTS.md 铁律 12）。
-// 代价是 CD 音频由 Windows 直接送默认输出，**不经过 DSP**（音量/EQ/升频全无效），UI 必须如实标注。
-static rta::audio::CdaMciPlayer g_cdPlayer;
-static std::mutex            g_cdMx;
-static std::atomic<bool>     g_cdActive{false};
+// CDDA is decoded from Windows CD-ROM reads. MCI supplies the table of
+// contents, and its playback commands are used only by the offline fixture.
+// Keep optical worker state alive if a Windows driver is blocked on shutdown.
+static bool cd_environment_flag(const char* key) {
+    const auto* value = std::getenv(key);
+    return value && std::strcmp(value, "1") == 0;
+}
+static const bool g_cdOffline = cd_environment_flag("RTA_NO_DEVICE");
+static const bool g_cdPcmFixture = g_cdOffline && cd_environment_flag("RLPLAYER_CD_TEST_PCM");
+static auto& g_cdPlayer = *new rta::audio::CdaMciPlayer(
+    g_cdOffline && (g_cdPcmFixture || cd_environment_flag("RLPLAYER_CD_TEST_MCI"))
+        ? rta::audio::cda_offline_fixture(g_cdPcmFixture) : rta::audio::CdaMciPlayer::Command{});
+static auto& g_cdPcm = *new rta::audio::CdaPcmPlayer;
+static std::atomic<bool> g_cdPcmActive{false};
+static std::atomic<bool> g_cdActive{false};
+static std::string g_cdPath; // Protected by g_ps.mtx; never represents the digital queue.
+static PlayParams g_cdPlaybackParams; // Selected CD recipe; guarded by sessionMx.
+
+// All playback ownership changes enter through PlayerState::sessionMx.
+static bool cd_owns_audio() {
+    return g_cdActive.load() || g_cdPcmActive.load() || g_cdPlayer.mayHaveAudio();
+}
+static rta::audio::CdaState cd_state() {
+    return g_cdPcmActive.load() ? g_cdPcm.state() : g_cdPlayer.state();
+}
+
+struct CdSnapshot {
+    rta::audio::CdaState disc;
+    std::string path;
+    uint64_t revision;
+};
+
+static CdSnapshot cd_snapshot() {
+    CdSnapshot active;
+    for (;;) {
+        active.revision = g_ps.mobileHandoffEpoch.load();
+        active.disc = cd_state();
+        std::lock_guard<std::mutex> state(g_ps.mtx);
+        if (active.revision != g_ps.mobileHandoffEpoch.load()) continue;
+        active.path = g_cdPath;
+        return active;
+    }
+}
+
+namespace cd_queue_transition {
+static rta::audio::CdaPcmPlayer::Continuation contiguous_audio(char drive);
+}
+
+static bool close_cd_locked(const char* reason) {
+    if (!cd_owns_audio()) return true;
+    if (g_cdPcmActive.load()) {
+        if (!g_cdPcm.close()) return false;
+        g_cdPcmActive.store(false);
+    } else if (!g_cdPlayer.close()) return false;
+    g_cdActive.store(false);
+    { std::lock_guard<std::mutex> lock(g_ps.mtx); g_cdPath.clear(); }
+    play_log(std::string("CDSTOP switch=") + reason);
+    return true;
+}
+static std::string cd_error_reply(const std::string& error, int status = 409) {
+    rta::net::webui_set_status(status);
+    return "{\"ok\":false,\"cd\":true,\"error\":\"" + jesc(error) + "\"}";
+}
+static std::string cd_busy_reply() {
+    if (g_cdPcmActive.load()) {
+        const auto error = g_cdPcm.state().error;
+        if (!error.empty()) return cd_error_reply(error);
+    }
+    return cd_error_reply("正在等待 Windows 完成光驱操作，请稍后重试。");
+}
+
+static std::string start_cd_locked(const std::string& path, int track, const PlayParams& p) {
+    if (g_cdOffline && !g_cdPlayer.usesFixture())
+        return cd_error_reply("离线回归禁止打开实体光驱。");
+
+    const bool digitalPcm = !g_cdPlayer.usesFixture() || g_cdPcmFixture;
+    const auto backend = p.backend;
+    auto endpoint = p.deviceSpecified || !p.device.empty() ? p.device : conf_get("device", "");
+    if (digitalPcm) {
+        const bool asio = backend == "asio";
+        if (!asio && backend != "wasapi" && backend != "wasapi-shared")
+            return cd_error_reply("CD 音轨无法使用当前输出后端（" + backend + "）。请选择 WASAPI 或 ASIO 输出。");
+        if (!asio && is_asio_clsid(endpoint))
+            return cd_error_reply("当前设备为 ASIO 驱动（" + endpoint + "），请选择 ASIO 输出或有效的 WASAPI 端点。");
+        const auto error = asio ? rta::audio::cda_resolve_asio_endpoint(endpoint, g_cdPcmFixture)
+                                : rta::audio::cda_resolve_wasapi_endpoint(endpoint, g_cdPcmFixture);
+        if (!error.empty()) return cd_error_reply(error);
+    }
+    if (!close_cd_locked("cd") || !g_cdPcm.close()) return cd_busy_reply();
+    const auto currentDigitalEpoch = g_ps.mobileHandoffEpoch.load();
+    const auto digitalProgressing = [&] {
+        return g_ps.playing.load() && g_ps.played.load() > 0 && !g_ps.paused.load()
+            && !g_ps.pauseReq.load() && !g_upnpPlayer.load() && !cd_owns_audio()
+            && currentDigitalEpoch == g_ps.mobileHandoffEpoch.load();
+    };
+    const bool wasDigital = digitalProgressing();
+    auto error = g_cdPlayer.prepare(path);
+    if (error.empty() && digitalPcm) {
+        const auto disc = g_cdPlayer.state();
+        if (!g_cdPlayer.close()) return cd_busy_reply();
+        g_cdPcmActive.store(true);
+        error = g_cdPcm.prepare(disc, backend, endpoint, p.volume, g_cdPcmFixture,
+            cd_queue_transition::contiguous_audio(disc.drive));
+        if (!error.empty() && g_cdPcm.close()) g_cdPcmActive.store(false);
+    }
+    const bool preparingFailed = !error.empty();
+    if (!preparingFailed) {
+        g_ps.session_stop_join_locked();
+        g_ps.pauseReq.store(false);
+        g_ps.seekReq.store(-1.0);
+        if (g_upnpPlayer.exchange(false) || rta::net::CastManager::instance().get_state().running)
+            rta::net::CastManager::instance().stop();
+        error = digitalPcm ? g_cdPcm.playPrepared() : g_cdPlayer.playPrepared();
+    }
+    if (!error.empty()) {
+        play_log("CDPLAY_FAIL file=" + path + " backend=" + backend + " endpoint=" + endpoint + " " + error);
+        if (!preparingFailed) {
+            if (digitalPcm) close_cd_locked("failed");
+            // PLAY may return late. Keep its ownership guard until the same
+            // MCI worker confirms silence, without waiting again on the HTTP thread.
+            else if (g_cdPlayer.mayHaveAudio()) g_cdPlayer.requestClose();
+        }
+        if (preparingFailed && wasDigital && digitalProgressing())
+            error += "（当前数字曲目仍在播放。）";
+        return cd_error_reply(error, digitalPcm ? 409 : 200);
+    }
+    { std::lock_guard<std::mutex> lock(g_ps.mtx); g_cdPath = path; }
+    g_cdPlaybackParams = p;
+    g_cdActive.store(true);
+    const auto actual = cd_state();
+    play_log(std::string("CDPLAY ") + actual.transport() + " file=" + path + " track=" + std::to_string(track)
+        + " backend=" + actual.renderBackend + " endpoint=" + actual.renderEndpoint);
+    return "{\"ok\":true,\"cd\":true,\"track\":" + std::to_string(track)
+        + ",\"cdTitle\":\"" + jesc(actual.title) + "\",\"cdTransport\":\"" + actual.transport()
+        + "\",\"cdOutputEndpoint\":\"" + jesc(actual.renderEndpoint)
+        + "\",\"cdOutputName\":\"" + jesc(actual.renderEndpointName) + "\"}";
+}
+
+#include "net/cd_queue_transition.h"
 
 // 落盘位置：<exe>\data\roomcorr\correction-<layout>.json（与 data\opra_index.json 同一约定）。
 // 独立 build 目录 = 完全隔离，测试不会碰到真实安装目录。
@@ -11188,15 +13685,30 @@ static std::string miccal_current_json() {
 // 就会抛 std::filesystem_error，而 WebUi 的 accept 循环跑在 std::thread 上 —— 异常一出就是
 // std::terminate（0xC0000409），整个服务消失，浏览器侧只看到 "Failed to fetch"（261025-01 一.7）。
 // 有了这层兜底，最坏情况是"某个端点返回 500 JSON"，而不是整个进程没了。
+namespace mobile_remote {
+inline std::string admin(const rta::net::HttpRequest&, std::string&);
+inline std::string panel(const rta::net::HttpRequest&, std::string&);
+inline bool queue_guard_locked(const std::string&, size_t, size_t);
+}
 static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct);
 static std::string handle(const rta::net::HttpRequest& rq, std::string& ct) {
     try {
         return handle_impl(rq, ct);
     } catch (const std::exception& e) {
+        if (rq.path.rfind("/api/cloudcore/", 0) == 0) {
+            ct = "application/json; charset=utf-8";
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"网盘操作暂时无法完成\"}";
+        }
         play_log(std::string("WARN handler 异常 ") + rq.path + " : " + e.what());
         ct = "application/json; charset=utf-8";
         return std::string("{\"ok\":false,\"error\":\"内部错误: ") + jesc(std::string(e.what())) + "\"}";
     } catch (...) {
+        if (rq.path.rfind("/api/cloudcore/", 0) == 0) {
+            ct = "application/json; charset=utf-8";
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"网盘操作暂时无法完成\"}";
+        }
         play_log(std::string("WARN handler 未知异常 ") + rq.path);
         ct = "application/json; charset=utf-8";
         return "{\"ok\":false,\"error\":\"内部错误(unknown)\"}";
@@ -11242,10 +13754,14 @@ static bool parse_num_strict(const std::string& s, double& out) {
 
 static bool is_side_effect_path(const std::string& p) {
     static const char* kNeedPost[] = {
+        "/api/cloudcore/prepare", "/api/cloudcore/reset",
+        "/api/cloudcore/library/selection", "/api/cloudcore/library/scan", "/api/cloudcore/library/cancel",
+        "/api/cloudcore/library/pick",
+        "/api/cloudcore/tags/rescan", "/api/cloudcore/tags/override",
         "/api/play", "/api/pause", "/api/stop", "/api/seek", "/api/skip", "/api/volume",
         "/api/clear", "/api/repeat", "/api/shuffle", "/api/add", "/api/qdel", "/api/qmove",
         "/api/fav", "/api/pl", "/api/lib/scan", "/api/lib/prune", "/api/lib/remove",
-        "/api/lib/roots", "/api/rescan", "/api/quit", "/api/shutdown", "/api/settings",
+        "/api/lib/roots", "/api/rescan", "/api/quit", "/api/shutdown", "/api/settings", "/api/autostart",
         "/api/writeback", "/api/enrich", "/api/peq", "/api/opra/apply", "/api/cast/start",
         "/api/cast/stop", "/api/upnp", "/api/src", "/api/input/start", "/api/input/stop",
         "/api/buffer/reset", "/api/upload",
@@ -11257,10 +13773,10 @@ static bool is_side_effect_path(const std::string& p) {
         "/api/preset/apply", "/api/workbench/apply", "/api/workbench/profile",
         "/api/workbench/eqpresets", "/api/workbench/loop",
         // 艺术家头像预热：会落盘缓存 + 打网络（副作用端点，只接受 POST；GET 端点是 /api/artist/image）
-        "/api/artist/prefetch",
+        "/api/artist/prefetch", "/api/artist/images/observe",
         // 专辑封面预热（2026-10-26）：会落盘 covercache + 打网络。
         // 只读端点是 /api/lib/cover（单张）与 /api/lib/cover/progress（进度）。
-        "/api/lib/cover/prefetch", "/api/lib/cover/set", "/api/cover/set", "/api/cover/reset", "/api/cover/lookup",
+        "/api/lib/cover/prefetch", "/api/lib/cover/observe", "/api/lib/cover/set", "/api/lib/cover/inherit", "/api/media/source/select", "/api/cover/set", "/api/cover/reset", "/api/cover/lookup",
         // API 补封面（2026-10-26）：会让 DeepSeek 出 URL、下载、落盘 covercache —— 纯副作用。
         // 两种拼写都收（前端 JS 历史上 camelCase/kebab 混用，这里不做风格警察）。
         "/api/lib/cover/apiFill", "/api/lib/cover/apifill",
@@ -11308,6 +13824,7 @@ static bool is_side_effect_path(const std::string& p) {
 // 只读白名单里的例外：这些端点在**同名前缀**下是查询语义，必须继续允许 GET。
 // （/api/fav/list、/api/peq 的 GET 现状、/api/writeback 的 GET 预览、/api/settings 的 GET 读取）
 static bool is_side_effect_exempt(const std::string& p) {
+    if (p == "/api/src/config") return true; // Exact GET is a credentials-redacted read.
     static const char* kGetOk[] = {
         "/api/fav/list", "/api/pl/load", "/api/writeback/status", "/api/writeback/dry", "/api/src/browse",
         // /api/sq/list 与 /api/sq/info 是纯只读（枚举/查看具名队列），
@@ -11386,6 +13903,9 @@ static std::string cleanup_input_error(const rta::net::HttpRequest& rq) {
 #include "net/workbench_config.h"
 
 static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct) {
+    if (rq.path == "/api/mobile-admin" || rq.path == "/api/mobile-admin?firewall=1" ||
+        rq.path == "/api/mobile-admin?firewall=refresh") return mobile_remote::admin(rq, ct);
+    if (rq.path == "/mobile-remote" && rq.method == "GET") return mobile_remote::panel(rq, ct);
     auto& ps = g_ps;
     const auto processingError=cleanup_input_error(rq);
     if(!processingError.empty()){ct="application/json; charset=utf-8";rta::net::webui_set_status(400);return "{\"ok\":false,\"error\":\""+jesc(processingError)+"\"}";}
@@ -11994,6 +14514,15 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
     // GET /api/artist/image?name=<艺人名> → 头像字节（image/jpeg）；没有就 404 + {}。
     // 绝不回退到专辑封面（用户 2026-10-25 钦定：「不许再用专辑封面顶替，取不到就留空」）。
     // 位置要求：必须挂在 /api 顶层分支（不能塞进 /api/lib 块里 —— 前缀恰好不冲突也会在重构时静默丢失）。
+    if (rq.path=="/api/artist/images/observe") {
+        ct="application/json; charset=utf-8";
+        return artwork_observe_reply(artwork_observe_keys(cover_query_value("?"+rq.body,"names")),[](const std::string& label) {
+            const auto who=public_avatar_name(label);
+            if(artist_avatar_available(who)||(who!=label&&artist_avatar_available(label)))
+                return std::make_pair(std::string("ready"),"/api/artist/image?name="+cover_url_escape(label));
+            return std::make_pair(std::string(visible_avatar_schedule(label)?"pending":"missing"),std::string());
+        });
+    }
     if (rq.path.rfind("/api/artist/image", 0) == 0) {
         // 2026-10-27（261027-03 #7 真根因）：**先按 '&' 切参数，再 urlDecode**。
         // 旧写法是把 ?name= 之后到行尾整段 urlDecode 进 name ⟹ 前端只要带缓存击穿参数
@@ -12019,7 +14548,12 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         name = trim(name);
         // ★ 只读缓存：**零网络**。未命中就 404 —— 由前端先调 /api/artist/prefetch 预热。
         bool cached = false;
-        const std::string img = name.empty() ? std::string() : artist_avatar_cached(name, &cached);
+        std::string img;
+        if(!name.empty()) {
+            const auto alias=public_avatar_name(name);
+            img=artist_avatar_cached(alias,&cached);
+            if(img.empty()&&alias!=name)img=artist_avatar_cached(name,&cached);
+        }
         if (img.empty()) {
             ct = "application/json; charset=utf-8";
             rta::net::webui_set_status(404);
@@ -12174,6 +14708,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             std::ostringstream j;
             const auto roots = lib.roots();
             const auto s = lib.snapshot();
+            const auto profile = rta::net::lib_env_utf8(L"USERPROFILE", "USERPROFILE");
             j << "{\"ok\":true,\"tracks\":" << s.tracks
               << ",\"albums\":" << s.albums
               << ",\"scanning\":" << (s.scanning ? "true" : "false")
@@ -12186,7 +14721,8 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
               << ",\"removed\":" << s.removed
               << ",\"msg\":\"" << jesc(s.msg) << "\",\"roots\":[";
             for (size_t i = 0; i < roots.size(); ++i) { if (i) j << ","; j << "\"" << jesc(roots[i]) << "\""; }
-            j << "]}";
+            j << "],\"personalMusicRoot\":\"" << jesc(profile.empty() ? std::string() : profile + "\\Music")
+              << "\",\"publicMusicRoot\":\"C:\\\\Users\\\\Public\\\\Music\"}";
             return j.str();
         }
         if (rq.path.rfind("/api/lib/scan", 0) == 0 || rq.path.rfind("/api/rescan", 0) == 0) {
@@ -12199,9 +14735,9 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                      std::string(" full=") + (full ? "1" : "0");
             play_log(lg);
             dlog(lg);
-            lib.startScan(full);
+            const bool queued = lib.startScan(full);
             artwork_history_import_after_scan();
-            return "{\"ok\":true}";
+            return queued ? "{\"ok\":true,\"queued\":true}" : "{\"ok\":true,\"queued\":false}";
         }
         // ---- 清理（261025-01 一.3：删掉的文件的记录必须能清掉）----
         if (rq.path.rfind("/api/lib/prune", 0) == 0) {
@@ -12248,7 +14784,10 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 const auto ar = lib.addRootEx(add);
                 if (!ar.ok) return "{\"ok\":false,\"error\":\"" + jesc(ar.why) + "\"}";
             }
-            if (!rem.empty()) lib.removeRoot(rem);
+            if (!rem.empty()) {
+                if (!lib.removeRoot(rem)) return "{\"ok\":false,\"error\":\"找不到该目录或无法保存变更\"}";
+                lib.startScan();
+            }
             return "{\"ok\":true}";
         }
         // 注意：/api/lib/albums 必须在 /api/lib/album 之前判断（后者是前者的前缀）
@@ -12258,44 +14797,55 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             //   因为很多人扫完并不马上进库页）。coverwarm_bg_start 自带去重（跑着就不排第二轮）。
             //   预热是**后台**的：本请求立刻返回，前端拿到的还是原来的 JSON，不会变慢。
             coverwarm_bg_start();
-            std::string q;
-            const size_t p = rq.path.find("?q=");
-            if (p != std::string::npos) q = urlDecode(rq.path.substr(p + 3));
+            const auto q = cover_query_value(rq.path,"q");
+        const auto source = cover_query_value(rq.path,"source");
             std::string ql = q;
             for (auto& c : ql) c = (char)std::tolower((unsigned char)c);
+            const auto cloudGeneration = libraryCloudGeneration.load();
             const auto albums = lib.albums();
             std::ostringstream j;
-            j << "{\"ok\":true,\"q\":\"" << jesc(q) << "\",\"albums\":[";
+            j << "{\"ok\":true,\"q\":\"" << jesc(q) << "\",\"cloudGeneration\":" << cloudGeneration << ",\"albums\":[";
             bool first = true;
+            const auto artistFilter=cover_query_value(rq.path,"artist");
             for (const auto& a : albums) {
+                if (!source.empty() && std::none_of(a.origins.begin(),a.origins.end(),[&](const auto& o){return o.source==source;})) continue;
+                std::string credited;
+                const std::string csrc = cover_src_of(a,&credited);
+                rta::net::LibTrack t0;
+                const bool haveRepresentative=!a.idx.empty()&&lib.trackAt(a.idx[0],t0);
+                const auto display=artwork_album_artist(a,credited,haveRepresentative?&t0:nullptr);
+                if(!artistFilter.empty()&&!rta::meta::art_name_equal(artistFilter,display)&&
+                   !rta::meta::art_name_equal(artistFilter,a.artist))continue;
                 if (!ql.empty()) {
-                    std::string hay = a.name + " " + a.artist;
+                    std::string hay = a.name + " " + a.artist + " " + display;
                     for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
                     if (hay.find(ql) == std::string::npos) continue;
                 }
                 if (!first) j << ",";
                 first = false;
-                rta::net::LibTrack t0;
-                int sr = 0, bits = 0;
-                if (!a.idx.empty() && lib.trackAt(a.idx[0], t0)) { sr = t0.sampleRate; bits = t0.bits; }
+                const int sr=t0.sampleRate,bits=t0.bits;
                 // cvSrc（2026-10-26，2026-10-27 扩成三态）：embed = 曲目内嵌封面；dir = 同目录封面
                 // 文件（**仅一目录一专辑**才有这个值）；net = 磁盘 covercache 有网图；
                 // none = 都没有（前端显示首字母占位）。
                 // cvUrl 只在有网图时给 —— 与 GET /api/lib/cover?k= 完全同一条路径，
                 // 前端拿它做 <img src> 即可（embed/dir 的那条不必给：老前端本来就写死算出来的 k）。
-                const std::string csrc = cover_src_of(a);
+                const bool cloudCandidate = csrc=="none" && cover_cloud_candidate(a);
+                const bool pending = cloudCandidate && (cloud_album_art_pending(a.key) || !g_cloud_natural_art_jobs.settled(cloud_album_natural_key(a.key)));
                 j << "{\"k\":\"" << a.key << "\",\"name\":\"" << jesc(a.name)
                   << "\",\"artist\":\"" << jesc(a.artist) << "\",\"year\":" << a.year
+                  << ",\"artistDisplay\":\"" << jesc(display) << "\""
                   << ",\"n\":" << a.nTracks << ",\"dur\":" << a.duration
                   << ",\"sr\":" << sr << ",\"bits\":" << bits
                   // 2026-10-26：cv 的语义 = **有图可显示**（内嵌/同目录 或 网图缓存），
                   // 不然前端只判 cv 会把 46 张网图吞掉（实测 AFTER 仍是 118/181）。
                   << ",\"cv\":" << ((csrc != "none") ? "true" : "false")
-                  << ",\"cvSrc\":\"" << csrc << "\""
+                  << ",\"cvSrc\":\"" << csrc << "\",\"cvPending\":" << (pending?"true":"false")
                   << ",\"albumIdentitySource\":\"" << rta::net::lib_album_identity_source_name(a.identitySource) << "\""
                   << ",\"identitySource\":\"" << rta::net::lib_album_identity_source_name(a.identitySource) << "\""
                   << ",\"onlineCoverEligible\":" << (a.onlineCoverEligible?"true":"false");
-                if (csrc != "none") j << ",\"cvUrl\":\"/api/lib/cover?k=" << a.key << "\"";
+                if (csrc != "none") j << ",\"cvUrl\":\"/api/lib/cover?k=" << a.key << "&thumb=1\"";
+                else if(pending) j << ",\"cvUrl\":\"/api/lib/cover?k=" << a.key << "&async=1\"";
+                lib_write_album_origins(j,a);
                 j << "}";
             }
             j << "]}";
@@ -12317,23 +14867,28 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 key = urlDecode(kv);
             }
             rta::net::LibAlbum a;
-            if (!lib.album(key, a)) return "{\"ok\":false,\"error\":\"专辑不存在\"}";
+            std::vector<rta::net::LibTrack> members;
+            if (!lib.albumTracksSnapshot(key,a,members)) return "{\"ok\":false,\"error\":\"专辑不存在\"}";
             std::ostringstream j;
             // cvSrc/cvUrl 与 /api/lib/albums 同一口径（见那里注释）
-            const std::string csrc = cover_src_of(a);
+            std::string credited;
+            const std::string csrc = cover_src_of(a,&credited);
+            const bool cloudCandidate = csrc=="none" && cover_cloud_candidate(a);
+            const bool pending = cloudCandidate && (cloud_album_art_pending(a.key) || !g_cloud_natural_art_jobs.settled(cloud_album_natural_key(a.key)));
             j << "{\"ok\":true,\"k\":\"" << a.key << "\",\"name\":\"" << jesc(a.name)
               << "\",\"artist\":\"" << jesc(a.artist) << "\",\"year\":" << a.year
+              << ",\"artistDisplay\":\"" << jesc(artwork_album_artist(a,credited,members.empty()?nullptr:&members.front())) << "\""
               << ",\"dur\":" << a.duration
               << ",\"cv\":" << ((csrc != "none") ? "true" : "false")
-              << ",\"cvSrc\":\"" << csrc << "\""
+              << ",\"cvSrc\":\"" << csrc << "\",\"cvPending\":" << (pending?"true":"false")
                   << ",\"albumIdentitySource\":\"" << rta::net::lib_album_identity_source_name(a.identitySource) << "\""
                   << ",\"identitySource\":\"" << rta::net::lib_album_identity_source_name(a.identitySource) << "\""
                   << ",\"onlineCoverEligible\":" << (a.onlineCoverEligible?"true":"false");
-            if (csrc != "none") j << ",\"cvUrl\":\"/api/lib/cover?k=" << a.key << "\"";
+            if (csrc != "none" || pending) j << ",\"cvUrl\":\"/api/lib/cover?k=" << a.key << "\"";
+            lib_write_album_origins(j,a);
             j << ",\"tracks\":[";
-            for (size_t i = 0; i < a.idx.size(); ++i) {
-                rta::net::LibTrack t;
-                if (!lib.trackAt(a.idx[i], t)) continue;
+            for (size_t i = 0; i < members.size(); ++i) {
+                const auto& t = members[i];
                 if (i) j << ",";
                 // ---- CUE 分轨字段（2026-10-25）----
                 // cs/ce = 本曲在整轨文件里的起止秒（与 /api/play 的 cue_start/cue_end 同一口径）；
@@ -12348,33 +14903,76 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                   << ",\"bits\":" << t.bits << ",\"ch\":" << t.channels
                   << ",\"codec\":\"" << jesc(t.codec) << "\",\"path\":\"" << jesc(t.path) << "\""
                   << ",\"cs\":" << (isCue ? cs : -1.0)
-                  << ",\"ce\":" << (isCue ? ce : -1.0) << "}";
+                  << ",\"ce\":" << (isCue ? ce : -1.0);
+                lib_write_track_origin(j,t);
+                j << '}';
             }
             j << "]}";
             return j.str();
         }
         if (rq.path.rfind("/api/lib/search", 0) == 0) {
-            std::string q;
-            const size_t p = rq.path.find("?q=");
-            if (p != std::string::npos) q = urlDecode(rq.path.substr(p + 3));
-            const auto hits = lib.search(q, 300);
+            const auto q = cover_query_value(rq.path,"q");
+            const auto pageValue = [&](const char* key, size_t fallback) {
+                const auto input = cover_query_value(rq.path,key);
+                if (input.empty()) return fallback;
+                size_t value = 0;
+                const auto parsed = std::from_chars(input.data(),input.data()+input.size(),value);
+                return parsed.ec == std::errc{} && parsed.ptr == input.data()+input.size() ? value : fallback;
+            };
+            const size_t offset = pageValue("offset",0);
+            const size_t limit = std::clamp<size_t>(pageValue("limit",300),1,300);
+            const auto cloudGeneration = libraryCloudGeneration.load();
+            size_t totalHits = 0;
+            auto hits = lib.searchTracks(q,limit+1,cover_query_value(rq.path,"source"),offset,&totalHits);
+            const bool hasMore = hits.size() > limit;
+            if (hasMore) hits.pop_back();
             std::ostringstream j;
-            j << "{\"ok\":true,\"q\":\"" << jesc(q) << "\",\"n\":" << hits.size() << ",\"tracks\":[";
+            j << "{\"ok\":true,\"q\":\"" << jesc(q) << "\",\"n\":" << hits.size()
+              << ",\"total\":" << totalHits
+              << ",\"cloudGeneration\":" << cloudGeneration
+              << ",\"hasMore\":" << (hasMore ? "true" : "false")
+              << ",\"nextOffset\":" << (hasMore ? std::to_string(offset+hits.size()) : "null")
+              << ",\"tracks\":[";
             for (size_t i = 0; i < hits.size(); ++i) {
-                rta::net::LibTrack t;
-                if (!lib.trackAt(hits[i], t)) continue;
+                const auto& t = hits[i];
                 if (i) j << ",";
                 j << "{\"title\":\"" << jesc(t.title) << "\",\"artist\":\"" << jesc(t.artist)
                   << "\",\"album\":\"" << jesc(t.album) << "\",\"dur\":" << t.duration
                   << ",\"sr\":" << t.sampleRate << ",\"bits\":" << t.bits
                   << ",\"year\":" << t.year
-                  << ",\"path\":\"" << jesc(t.path) << "\"}";
+                  << ",\"path\":\"" << jesc(t.path) << '"';
+                lib_write_track_origin(j,t);
+                j << '}';
             }
             j << "]}";
             return j.str();
         }
         // ---- 封面抓取进度（只读；纯原子量，绝不碰 mtx_，更不发网络）----
         // 顺序要求：必须排在下面的 /api/lib/cover 分支之前（否则会被当成"要一张封面"）。
+        if (rq.path=="/api/lib/cover/observe") {
+            return artwork_observe_reply(artwork_observe_keys(cover_query_value("?"+rq.body,"k")),[](const std::string& key){
+                rta::net::LibAlbum album;
+                if(!Library::instance().album(key,album))return std::make_pair(std::string("missing"),std::string());
+                const std::string source=cover_src_of(album);
+                if(source!="none") {
+                    if(source=="net"&&cover_cloud_candidate(album))cloud_queue_album(key);
+                    return std::make_pair(std::string("ready"),"/api/lib/cover?k="+cover_url_escape(key)+"&thumb=1&v="+source);
+                }
+                bool pending=false;
+                if(cover_cloud_candidate(album))pending=cloud_queue_album(key);
+                else if(album.onlineCoverEligible && meta_settings_load().on){
+                    const auto requests=cover_build_queue({key},false);
+                    if(!requests.empty()){
+                        const auto work=requests.front();
+                        pending=g_cloud_art_jobs.schedule("local:"+key,[work] {
+                            CoverTermCache terms;
+                            return cover_fetch(work,terms,nullptr,nullptr)!=CoverOutcome::Fail;
+                        });
+                    }
+                }
+                return std::make_pair(std::string(pending?"pending":"missing"),std::string());
+            },[](const std::string& key){return g_cloud_natural_art_jobs.pending(cloud_album_natural_key(key));});
+        }
         if (rq.path.rfind("/api/lib/cover/progress", 0) == 0) {
             std::shared_ptr<CoverBg> bg;
             {
@@ -12400,7 +14998,9 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
               << ",\"hit\":" << hit
               << ",\"miss\":" << miss
               << ",\"fail\":" << fail
-              << ",\"lastName\":\"" << jesc(last) << "\"";
+              << ",\"lastName\":\"" << jesc(last) << "\""
+              << ",\"cloudRevision\":" << (g_cloud_art_jobs.revision()+g_cloud_natural_art_jobs.revision())
+              << ",\"cloudPending\":" << (g_cloud_art_jobs.pendingCount()+g_cloud_natural_art_jobs.pendingCount());
             // ---- API 补图进度（2026-10-26）----
             // 老字段一个不动，只**追加** api* / artistApi* 两族：前端旧代码照旧解析。
             std::shared_ptr<ApiFillBg> cb2, ab2;
@@ -12488,6 +15088,17 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             }
             const auto t0p = std::chrono::steady_clock::now();
             const auto jobs = cover_build_queue(keys, all);      // 只读库 + stat，不发网络
+            unsigned cloudQueued=0;
+            if(keys.empty()) {
+                for(const auto& album:Library::instance().albums()) {
+                    if(!all&&cloudQueued>=24)break;
+                    if(cover_cloud_candidate(album)&&std::strcmp(cover_src_of(album),"none")==0&&
+                       cloud_queue_album(album.key,false))++cloudQueued;
+                }
+            }else for(const auto& key:keys) {
+                rta::net::LibAlbum album;
+                if(Library::instance().album(key,album)&&cover_cloud_candidate(album)&&cloud_queue_album(key))++cloudQueued;
+            }
             const size_t total = jobs.size();
             const bool started = cover_bg_start(std::move(jobs));
             const double msp = std::chrono::duration<double, std::milli>(
@@ -12502,7 +15113,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
               << ",\"candidates\":" << total
               << ",\"all\":" << (all ? "true" : "false")
               << ",\"running\":" << (started ? "true" : "false")
-              << ",\"ms\":" << (long long)msp << "}";
+              << ",\"cloudQueued\":" << cloudQueued << ",\"ms\":" << (long long)msp << "}";
             return j.str();
         }
         // ---- 一张封面（只读；零网络，见文件中部「专辑封面在线抓取」注释）----
@@ -12524,6 +15135,13 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             if(!cover_write_cached(kk,body,"manual"))return "{\"ok\":false,\"error\":\"封面及来源提交失败；原封面保留\"}";
             play_log("COVERSET k=" + kk + " bytes=" + std::to_string((long long)rq.body.size()));
             return std::string("{\"ok\":true,\"k\":\"") + kk + "\",\"bytes\":" + std::to_string((long long)rq.body.size()) + "}";
+        }
+        if (rq.path=="/api/lib/cover/inherit" || rq.path.rfind("/api/lib/cover/inherit?",0)==0) {
+            std::string key=cover_query_value(rq.path,"k");
+            if(key.size()!=16 || !std::all_of(key.begin(),key.end(),[](unsigned char c){return std::isxdigit(c)!=0;}))
+                return "{\"ok\":false,\"error\":\"专辑键非法\"}";
+            std::transform(key.begin(),key.end(),key.begin(),[](unsigned char c){return (char)std::tolower(c);});
+            return inherit_album_cover(key);
         }
         // ---- API 补封面（POST；副作用端点，见 kNeedPost）----
         // 用户 2026-10-26：「脚本抓不到的封面要用已配置的 DeepSeek key 一次性补全」。
@@ -12601,8 +15219,17 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             std::vector<unsigned char> bytes;
             std::string mime = "image/jpeg";
             const char* src = "none";
-            const CoverResolution resolved=resolve_cover({},key);
-            bytes=resolved.bytes;mime=resolved.mime;src=resolved.source.c_str();
+            const bool lazy=cover_query_value(rq.path,"async")=="1";
+            const bool thumbnail=cover_query_value(rq.path,"thumb")=="1";
+            auto resolved=resolve_cover({},key,nullptr,true,thumbnail);
+            if(resolved.bytes.empty()){
+                if(!lazy)resolved=resolve_cover({},key,nullptr,false,thumbnail);
+                if(resolved.bytes.empty()){
+                    rta::net::LibAlbum album;
+                    if(lib.album(key,album)&&cover_cloud_candidate(album))cloud_queue_album(key);
+                }
+            }
+            bytes=std::move(resolved.bytes);mime=resolved.mime;src=resolved.source.c_str();
             const double ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0).count();
             // 日志节流：专辑页一次渲染就会打 296 次这个端点，且响应头是 Cache-Control: no-store
@@ -12642,13 +15269,12 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 }
             }
             rta::net::LibAlbum a;
-            if (!lib.album(key, a)) return "{\"ok\":false,\"error\":\"专辑不存在\"}";
+            std::vector<rta::net::LibTrack> members;
+            if (!lib.albumTracksSnapshot(key,a,members)) return "{\"ok\":false,\"error\":\"专辑不存在\"}";
             // 队列项带上每首的 CUE 区间：这张专辑是"整轨 + cue"时，N 首的 path 完全相同，
             // 只有区间能区分。不带区间的旧实现 ⟹ 整张专辑每一首都从文件头开播。
             std::vector<QItem> items;
-            for (size_t ix : a.idx) {
-                rta::net::LibTrack t;
-                if (!lib.trackAt(ix, t)) continue;
+            for (const auto& t : members) {
                 double cs = -1.0, ce = -1.0;
                 const bool isCue = lib_track_cue_sec(t, cs, ce);
                 items.emplace_back(t.path, isCue ? cs : -1.0, isCue ? ce : -1.0);
@@ -12665,6 +15291,21 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             }
             // ★ F05：整段会话切换在 sessionMx 下完成（不允许与另一个 play/stop 交错）
             std::lock_guard<std::mutex> lkSession(ps.sessionMx);
+            std::string cdLetter;
+            int cdTrack = 0;
+            if (rta::audio::CdaMciPlayer::parseCdaPath(items[start].path, cdLetter, cdTrack)) {
+                const auto response = start_cd_locked(items[start].path, cdTrack, p);
+                if (!g_cdActive.load() || !rta::net::json_parse(response)["ok"].b) return response;
+                const auto item = items[start];
+                {
+                    std::lock_guard<std::mutex> queue(g_q.mtx);
+                    g_q.items = std::move(items);
+                    g_q.index = start;
+                }
+                cd_queue_transition::attach(item, start, p);
+                return response;
+            }
+            if (!close_cd_locked("album")) return cd_busy_reply();
             ps.session_stop_join_locked();
             establish_session_params_locked(p);
             {
@@ -12697,13 +15338,27 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 key = urlDecode(kv);
             }
             rta::net::LibAlbum a;
-            if (!lib.album(key, a)) return "{\"ok\":false,\"error\":\"专辑不存在\"}";
+            std::vector<rta::net::LibTrack> members;
+            constexpr std::string_view artistPrefix = "/api/lib/enqueue?artist=";
+            if (std::string_view(rq.path).starts_with(artistPrefix)) {
+                auto raw = std::string_view(rq.path).substr(artistPrefix.size());
+                auto artist = urlDecode(std::string(raw.substr(0, raw.find('&'))));
+                if (artist.empty()) return "{\"ok\":false,\"error\":\"艺术家不存在\"}";
+                for (const auto& album : lib.albums()) {
+                    if ((album.artist.empty() ? "未知艺术家" : album.artist) != artist) continue;
+                    std::vector<rta::net::LibTrack> current;
+                    if (lib.albumTracksSnapshot(album.key, a, current)) {
+                        members.insert(members.end(), std::make_move_iterator(current.begin()), std::make_move_iterator(current.end()));
+                    }
+                }
+                if (members.empty()) return "{\"ok\":false,\"error\":\"艺术家没有可加入的曲目\"}";
+            } else if (!lib.albumTracksSnapshot(key,a,members)) {
+                return "{\"ok\":false,\"error\":\"专辑不存在\"}";
+            }
             size_t cnt = 0;
             {
                 std::lock_guard<std::mutex> lk(g_q.mtx);
-                for (size_t ix : a.idx) {
-                    rta::net::LibTrack t;
-                    if (!lib.trackAt(ix, t)) continue;
+                for (const auto& t : members) {
                     double cs = -1.0, ce = -1.0;
                     const bool isCue = lib_track_cue_sec(t, cs, ce);
                     g_q.items.emplace_back(t.path, isCue ? cs : -1.0, isCue ? ce : -1.0);
@@ -12730,9 +15385,14 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         file=cover_query_value(rq.path,"file");
         if (file.empty()) return "{\"ok\":false,\"error\":\"未指定文件\"}";
         if (!valid_utf8(file)) return utf8_path_reject(file);   // F1：本端点下方就是 fs::u8path
-        std::string text, src;
+        const double cue=media_cue_query(rq.path);
+        MediaChoiceTrack target;
+        if(cue!= -1 && !media_file_track(file,cue,target))return "{\"ok\":false,\"error\":\"曲库中没有这条分轨\"}";
+        bool choiceReset=false;
+        std::string text=media_choice_lyrics(file,&choiceReset,cue>=0?&target.track:nullptr),src;
+        if(!text.empty())src="selected";
         // 1) 同名 .lrc（或同目录唯一的 .lrc）
-        {
+        if(text.empty()){
             std::error_code ec;
             fs::path p = fs::u8path(file);
             std::vector<fs::path> cands;
@@ -12823,7 +15483,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             rta::meta::TrackMeta tm0;
             if (rta::meta::MetaStore::instance().load(file, tm0)) {
                 const auto it0 = tm0.fields.find("lyrics");
-                if (it0 != tm0.fields.end() && !it0->second.value.empty() &&
+                if (it0 != tm0.fields.end() && !(choiceReset && it0->second.source=="user_choice") && !it0->second.value.empty() &&
                     rta::meta::pv_lrc_is_timed(it0->second.value) &&
                     rta::meta::pv_lrc_timed_lines(it0->second.value) >= 4) {
                     text = it0->second.value;
@@ -12852,7 +15512,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             rta::meta::TrackMeta tm;
             if (rta::meta::MetaStore::instance().load(file, tm)) {
                 const auto it = tm.fields.find("lyrics");
-                if (it != tm.fields.end() && !it->second.value.empty()) {
+                if (it != tm.fields.end() && !(choiceReset && it->second.source=="user_choice") && !it->second.value.empty()) {
                     text = it->second.value;
                     src = "meta:" + (it->second.source.empty() ? std::string("unknown")
                                                                : it->second.source);
@@ -13385,7 +16045,6 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
     if (rq.path == "/api/play" || rq.path.rfind("/api/play?", 0) == 0) {
         ct = "application/json; charset=utf-8";
         PlayParams p = parseForm(rq.body);   // 非 const：远程曲目会把 p.file 换成缓存路径
-        if(const auto why=pcm_shaper_request_error(p);!why.empty())return workbench::error(400,why);
         // 远程曲目：先把原始文件完整下载到缓存，再走与本地完全相同的解码与 DSP 路径
         if (!p.remoteId.empty()) {
             std::string ferr;
@@ -13395,40 +16054,15 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             p.file = local;
         }
         if (p.file.empty()) return "{\"ok\":false,\"error\":\"未指定文件\"}";
-        // ---- CD 音轨（.cda）：走 MCI，不起解码/DSP 管线 ----
-        // .cda 是 44 字节索引文件，不含音频；音频在 CDDA 轨道里。
-        // 为什么不起管线：抓轨需要 SPTI，本机实测会把 USB 光驱搞掉线（铁律 12）。
-        // MCI 由 Windows 内部处理光驱，我们不发原生 SCSI 命令，实测稳定。
-        {
-            std::string cdLetter; int cdTrack = 0;
-            if (rta::audio::CdaMciPlayer::parseCdaPath(p.file, cdLetter, cdTrack)) {
-                if(p.crossfeed || p.dacBits>0){rta::net::webui_set_status(400);return "{\"ok\":false,\"error\":\"CD 系统播放不经过 DSP；请关闭耳机交叉馈送和 DAC 有效位深\"}";}
-                // ★ 2026-11-15：本地文件正在播时切 CD，旧实现只开 MCI、不停本地管线 ⟹
-                //   两条播放线程/两个设备消费者并存，概率性卡死。先按 session 语义停旧再开 CD。
-                if (g_cdActive.exchange(false)) g_cdPlayer.close();
-                {
-                    std::lock_guard<std::mutex> lkSession(ps.sessionMx);
-                    ps.session_stop_join_locked();
-                    ps.pauseReq.store(false);
-                }
-                const std::string ce = g_cdPlayer.play(p.file);   // 内部投到 MCI 工作线程
-                if (!ce.empty()) {
-                    play_log("CDPLAY_FAIL file=" + p.file + " " + ce);
-                    return std::string("{\"ok\":false,\"cd\":true,\"error\":\"") + jesc(ce) + "\"}";
-                }
-                g_cdActive.store(true);
-                play_log("CDPLAY mci file=" + p.file + " track=" + std::to_string(cdTrack) +
-                         " note=MCI直通(不经过DSP)");
-                return std::string("{\"ok\":true,\"cd\":true,\"track\":") + std::to_string(cdTrack) +
-                       R"(,"message":"CD 音轨通过 Windows 播放（不经过 DSP：音量/EQ/升频对它无效）"})";
-            }
+        // CD bypasses the digital DSP recipe, even when the desktop submitted its full saved settings.
+        std::string cdLetter;
+        int cdTrack = 0;
+        if (rta::audio::CdaMciPlayer::parseCdaPath(p.file, cdLetter, cdTrack)) {
+            std::lock_guard<std::mutex> lkSession(ps.sessionMx);
+            if (!valid_utf8(p.file)) return utf8_path_reject(p.file);
+            return cd_queue_transition::start_selected(QItem(p.file), cdTrack, p, p.queueIndex);
         }
-        // 2026-11-15：从 CD 切回本地文件时也必须关掉 MCI，否则 CD 继续出声、
-        // 本地管线又起一条，和上面的"本地→CD"一样会互相抢设备/卡死。
-        if (g_cdActive.exchange(false)) {
-            g_cdPlayer.close();
-            play_log("CDSTOP mci switch=local");
-        }
+        if(const auto why=pcm_shaper_request_error(p);!why.empty())return workbench::error(400,why);
         // F1：file 会进队列 → 播放线程 recent_add/meta_on_play/fs::u8path 全链消费，
         // 非法字节在这里挡下（播放线程里抛异常没有兜底，等于整进程退出）。
         if (!valid_utf8(p.file)) return utf8_path_reject(p.file);
@@ -13476,8 +16110,20 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         //   旧代码的两个并发 /api/play 会同时通过 joinIfDone() 再依次给同一个 joinable
         //   thread 赋值 ⟹ std::terminate（0xC0000409）。
         std::unique_lock<std::mutex> lkSession(ps.sessionMx);
+        // 手机模式 + 手机投放进行中：手机投放优先，本地播放直接拒绝，
+        // 不能像旧逻辑那样先 session_stop_join_locked() 把手机流停掉。
+        if (g_phoneMode.load() && g_mobileCastActive.load()) {
+            rta::net::webui_set_status(409);
+            return "{\"ok\":false,\"error\":\"手机投放进行中，请先在手机上停止投放\"}";
+        }
         // 先停掉上一次
+        if (!close_cd_locked("local")) return cd_busy_reply();
         ps.session_stop_join_locked();
+        // 2026-11-19（用户反馈「点击播放却显示暂停，手动点继续才开始」）：
+        // 暂停请求属于上一会话。新起播必须清掉，否则"暂停 → 点另一首"会以暂停状态起播
+        // （现场日志：START 后 200ms 就 PAUSE，content_frame=0）。
+        ps.pauseReq.store(false);
+        ps.paused.store(false);
         establish_session_params_locked(p);
         // 一条会话原则（261024-01 #9）：开始新的本地播放时，停掉可能还在跑的投放会话，
         // 避免本机声卡与网络渲染器同时出声（两套控制互相打架）。
@@ -13552,6 +16198,10 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         size_t cnt = 0;
         {
             std::lock_guard<std::mutex> lk(g_q.mtx);
+            if (!rq.body.empty() && !mobile_remote::queue_guard_locked(rq.body,idx,idx)) {
+                rta::net::webui_set_status(409);
+                return "{\"ok\":false,\"error\":\"队列已变化，请刷新\"}";
+            }
             if (idx < g_q.items.size()) {
                 // 撤销快照同步删掉同一项：否则"恢复默认顺序"会把刚删掉的歌又变回来。
                 const QItem gone = g_q.items[idx];
@@ -13581,10 +16231,17 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         size_t cnt = 0;
         {
             std::lock_guard<std::mutex> lk(g_q.mtx);
+            if (!rq.body.empty() && !mobile_remote::queue_guard_locked(rq.body,from,to)) {
+                rta::net::webui_set_status(409);
+                return "{\"ok\":false,\"error\":\"队列已变化，请刷新\"}";
+            }
             if (from < g_q.items.size() && to < g_q.items.size() && from != to) {
                 QItem v = g_q.items[from];
                 g_q.items.erase(g_q.items.begin() + (long long)from);
                 g_q.items.insert(g_q.items.begin() + (long long)to, v);
+                if (g_q.index == from) g_q.index = to;
+                else if (from < g_q.index && g_q.index <= to) --g_q.index;
+                else if (to <= g_q.index && g_q.index < from) ++g_q.index;
                 // ★ 261027-03 #3：用户手动拖动排序 = 对顺序的显式意愿 ⟹ 随机模式的旧快照作废
                 //（否则"开着随机拖了两下，关随机"会把顺序推回打乱前那一版）。
                 if (g_q.shuffle) g_q.base.clear();
@@ -13757,7 +16414,16 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             cnt = g_q.items.size();
         }
         queue_save();
-        return "{\"ok\":true,\"count\":" + std::to_string(cnt) + "}";
+        unsigned importGeneration = 0;
+        if (addList.size() == 1) {
+            try { importGeneration = rta::platform::CloudLibrary::instance().rememberImported(addList.front()); }
+            catch (...) { /* The queue is already saved. A managed import can be rediscovered at startup. */ }
+        }
+        // Keep the native downloader's 1.5 second receive budget and its
+        // existing queue success response, even when projection is still busy.
+        const bool indexPending = importGeneration != 0 &&
+            !library_cloud_apply(importGeneration, std::chrono::seconds(1));
+        return "{\"ok\":true,\"count\":" + std::to_string(cnt) + (indexPending ? ",\"indexPending\":true}" : "}");
     }
 
     // ---------------- 收藏（新增 /api/fav?file=...&on=1 与 /api/fav/list）----------------
@@ -13857,8 +16523,8 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         //   GET  /api/src/config             → 服务器列表 + 当前启用（密码只回 hasPass，永不回明文）
         //   POST /api/src/config action=add|update|remove|active …
         //        （无 action 且带 kind/base/user/pass = 旧协议：更新当前启用服务器，保持兼容）
-        if (rq.path.rfind("/api/src/config", 0) == 0) {
-            if (rq.method == "POST") {
+        if (rq.path == "/api/src/config") {
+            if (rq.method == "POST" && !rq.body.empty()) {
                 std::map<std::string, std::string> f;
                 std::istringstream is(rq.body);
                 std::string tok;
@@ -13949,7 +16615,9 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     const auto it = f.find(k);
                     return it == f.end() ? std::string() : it->second;
                 };
-                const std::string id = gv("id");
+                std::string id = gv("id");
+                if (id.empty() && rq.body.empty() && rq.path.rfind("/api/src/ping?id=", 0) == 0)
+                    id = urlDecode(rq.path.substr(sizeof("/api/src/ping?id=") - 1));
                 if (!id.empty() && gv("base").empty()) {
                     ok = mgr.ping_server(id, err);
                 } else {
@@ -13987,6 +16655,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                   << ",\"ar\":\"" << jesc(v[i].artist) << "\""
                   << ",\"al\":\"" << jesc(v[i].album) << "\""
                   << ",\"sf\":\"" << jesc(v[i].suffix) << "\""
+                  << ",\"source\":\"remote\""
                   << ",\"dur\":" << v[i].duration
                   << ",\"dir\":" << (v[i].isDir ? "true" : "false")
                   << ",\"cv\":\"" << jesc(v[i].coverId) << "\"}";
@@ -14076,21 +16745,43 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         file=cover_query_value(rq.path,"file");
         if (file.empty()) return "{\"ok\":false,\"error\":\"未指定文件\"}";
         if (!valid_utf8(file)) return utf8_path_reject(file);   // F1：probe_media/get_cover 内部有 u8path
-        const MediaInfo mi = probe_media(file);
-        const CoverResolution resolvedCover=resolve_cover(file);
-        const bool hasCover=!resolvedCover.bytes.empty();
+        const double cue=media_cue_query(rq.path);
+        MediaChoiceTrack target;
+        if(cue!= -1 && !media_file_track(file,cue,target))return "{\"ok\":false,\"error\":\"曲库中没有这条分轨\"}";
         rta::net::LibAlbumIdentity albumIdentity{};
-        const bool haveAlbumIdentity=Library::instance().trackAlbumIdentity(file,albumIdentity);
-        const std::string folderName=pathToUtf8(fs::u8path(file).parent_path().filename());
+        rta::net::LibTrack indexed;
+        indexed.path = file;
+        const bool haveAlbumIdentity=cue>=0?(albumIdentity=target.album,indexed=target.track,true):
+            Library::instance().trackAlbumIdentity(file,albumIdentity,-2,&indexed);
+        const bool cloudUri = rta::net::lib_cloud_uri(file);
+        const bool cloudOrigin = cloudUri || indexed.origin.source == "cloud";
+        MediaInfo mi;
+        if (cloudUri) {
+            mi.title=indexed.title; mi.artist=indexed.artist; mi.album=indexed.album; mi.genre=indexed.genre;
+            mi.codec=indexed.codec; mi.sampleRate=indexed.sampleRate; mi.channels=indexed.channels; mi.bits=indexed.bits;
+        } else mi = probe_media(file);
+        const bool passiveArt=cover_query_value(rq.path,"art")=="cache";
+        if (cloudUri && haveAlbumIdentity && !passiveArt && !indexed.hasCover && indexed.sampleRate <= 0) {
+            rta::platform::CloudTagProbeService::instance().prioritizeTrack(file);
+        }
+        const CoverResolution resolvedCover=resolve_cover(file,{},cue>=0?&target:nullptr,cloudUri);
+        const bool hasCover=!resolvedCover.bytes.empty();
+        const bool coverPending=cloudUri&&haveAlbumIdentity&&!hasCover&&
+            (passiveArt?g_cloud_art_jobs.pending(cloud_song_art_key(indexed)):cloud_queue_track(file,indexed));
+        const std::string folderName=cloudUri ? std::string() : pathToUtf8(fs::u8path(file).parent_path().filename());
         const std::string identitySource=haveAlbumIdentity?rta::net::lib_album_identity_source_name(albumIdentity.source):"legacy_unknown";
         // MetaStore 补全结果覆盖输出(P1):记录里值非空才覆盖;albumArtist/year/lyrics 是新增键
         rta::meta::TrackMeta tm;
         const bool haveMeta = rta::meta::MetaStore::instance().load(file, tm);
         if (haveMeta) rta::meta::refresh_embedded_wav_text(file, tm);
         std::string fTitle = mi.title, fArtist = mi.artist, fAlbum = mi.album, fGenre = mi.genre;
+        if (cloudOrigin && haveAlbumIdentity) {
+            if (fTitle.empty() || indexed.title == "未知曲目") fTitle = indexed.title;
+            if (fArtist.empty()) fArtist = indexed.artist;
+        }
         // A directory browsing label is not release metadata and must never
         // become an AI album query merely because a folder happens to have a name.
-        if(haveAlbumIdentity){if(albumIdentity.onlineCoverEligible){if(fAlbum.empty())fAlbum=albumIdentity.name;}else fAlbum.clear();}
+        if(haveAlbumIdentity){if(albumIdentity.onlineCoverEligible || cloudOrigin){if(fAlbum.empty())fAlbum=albumIdentity.name;}else fAlbum.clear();}
         std::string fAlbumArtist, fYear, fLyrics;
         std::string fDate=mi.date,fTrack=mi.track,fDisc;
         std::map<std::string, std::string> metaSrc;     // 字段 → MetaValue.source(溯源表)
@@ -14110,6 +16801,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         metaOverride("year", fYear);
         metaOverride("genre", fGenre);
         metaOverride("lyrics", fLyrics);
+        if(cue>=0){fTitle=target.track.title;fArtist=target.track.artist;}
         // User-confirmed numbering/date retains its full original string (2/2,
         // 1/11, ISO date), rather than truncating to an integer or year.
         auto userOverride=[&](const char* key,std::string& dst){if(!haveMeta)return;const auto it=tm.fields.find(key);if(it!=tm.fields.end()&&it->second.source=="user")metaOverride(key,dst);};
@@ -14139,7 +16831,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         // 两个缓存键 → 明明有缓存却闪「正在整理资料」/ 重复付费（2026-10-23 DEBUG 定位）。
         // 统一口径：albumArtist 优先，缺省用 artist；并把它作为 summaryArtist 回给前端。
         const std::string album_artist_for_key = !fAlbumArtist.empty() ? fAlbumArtist : fArtist;
-        const bool album_usable = !fAlbum.empty() && fAlbum != fTitle;
+        const bool album_usable = !fAlbum.empty() && fAlbum != fTitle && (!haveAlbumIdentity || albumIdentity.onlineCoverEligible);
         if (album_usable) {
             summaryKind = "release";
             summaryTarget = fAlbum;
@@ -14147,7 +16839,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             summaryEid = (!album_artist_for_key.empty())
                 ? rta::meta::entity_make_id("release", rta::meta::entity_norm(album_artist_for_key) + "\x1f" + rta::meta::entity_norm(fAlbum))
                 : rta::meta::entity_id(rta::meta::EntityKind::Release, fAlbum);
-        } else if (!album_artist_for_key.empty()) {
+        } else if (!album_artist_for_key.empty() && (!cloudOrigin || (haveAlbumIdentity && albumIdentity.onlineCoverEligible))) {
             summaryKind = "person";
             summaryTarget = album_artist_for_key;
             summaryArtist = album_artist_for_key;
@@ -14182,9 +16874,15 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
           << ",\"bits\":" << mi.bits
           << ",\"hasCover\":" << (hasCover ? "true" : "false")
           << ",\"coverSource\":\"" << jesc(resolvedCover.source) << "\""
-          << ",\"coverUrl\":\"" << (hasCover?jesc("/api/cover?file="+cover_url_escape(file)+"&v="+resolvedCover.hash):std::string()) << "\""
+          << ",\"coverTrackOwned\":" << (resolvedCover.trackOwned?"true":"false")
+          << ",\"coverUrl\":\"" << (hasCover?jesc("/api/cover?file="+cover_url_escape(file)+media_cue_suffix(rq.path)+"&v="+resolvedCover.hash):std::string()) << "\""
+          << ",\"coverPending\":" << (coverPending?"true":"false")
           << ",\"albumIdentitySource\":\"" << jesc(identitySource) << "\""
           << ",\"folderName\":\"" << jesc(folderName) << "\""
+          << ",\"source\":\"" << jesc(indexed.effectiveOrigin().source) << "\""
+          << ",\"sourceId\":\"" << jesc(indexed.origin.id) << "\""
+          << ",\"sourceLabel\":\"" << jesc(indexed.origin.label) << "\""
+          << ",\"sourceProvider\":\"" << jesc(indexed.origin.provider) << "\""
           << ",\"meta\":{\"enriched\":" << (meta_enriched(tm) ? "true" : "false")   // F2：真被在线补过才算
           << ",\"sources\":{";
         {
@@ -14589,19 +17287,37 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         return rta::meta::work_versions_to_json(wr);
     }
 
-    if(rq.path=="/api/cover/lookup" || rq.path.rfind("/api/cover/lookup?",0)==0){
+    const auto mediaRoute=rq.path.substr(0,rq.path.find('?'));
+    if(mediaRoute=="/api/media/source/options" || mediaRoute=="/api/media/source/select" || mediaRoute=="/api/media/source/preview"){
+        ct="application/json; charset=utf-8";
+        const std::string file=cover_query_value(rq.path,"file"),kind=cover_query_value(rq.path,"kind");
+        MediaChoiceTrack target;
+        if(!media_file_track(file,media_cue_query(rq.path),target))return "{\"ok\":false,\"error\":\"请选择曲库中的曲目\"}";
+        const auto id=cover_query_value(rq.path,"choice");
+        if(mediaRoute.ends_with("/preview"))return media_choice_preview(target,id,ct);
+        if(kind!="cover" && kind!="lyrics")return "{\"ok\":false,\"error\":\"候选类型无效\"}";
+        if(mediaRoute.ends_with("/options"))
+            return media_choice_options(target,kind=="lyrics","/api/media/source/preview?file="+cover_url_escape(file)+media_cue_suffix(rq.path)+"&choice=");
+        return media_choice_select(target,kind=="lyrics",id);
+    }
+    if(mediaRoute=="/api/cover/lookup" || mediaRoute=="/api/cover/observe"){
         ct="application/json; charset=utf-8";
         const std::string file=cover_query_value(rq.path,"file");
-        rta::net::LibAlbumIdentity identity{};std::error_code ec;
-        if(file.empty() || !valid_utf8(file) || !Library::instance().trackAlbumIdentity(file,identity) ||
-           !fs::is_regular_file(fs::u8path(file),ec) || ec || !rta::net::lib_is_audio(fs::u8path(file)))
+        rta::net::LibAlbumIdentity identity{};rta::net::LibTrack track;std::error_code ec;
+        const bool remote=rta::net::lib_cloud_uri(file);
+        if(file.empty() || !valid_utf8(file) || !Library::instance().trackAlbumIdentity(file,identity,-2,&track) ||
+           (!remote && (!fs::is_regular_file(fs::u8path(file),ec) || ec || !rta::net::lib_is_audio(fs::u8path(file)))))
             return "{\"ok\":false,\"hasCover\":false,\"error\":\"只能查询曲库中实际存在的音频文件封面\"}";
-        const auto resolved=resolve_cover(file);
+        const double cue=media_cue_query(rq.path);
+        MediaChoiceTrack target;
+        if(cue!=-1&&!media_file_track(file,cue,target))return "{\"ok\":false,\"hasCover\":false,\"error\":\"曲库中没有这条分轨\"}";
+        const auto resolved=resolve_cover(file,{},cue>=0?&target:nullptr,remote);
         auto reply=[&](bool pending,bool busy=false,bool disabled=false){
-            const std::string url=resolved.bytes.empty()?std::string():"/api/cover?file="+cover_url_escape(file)+"&v="+resolved.hash;
-            return "{\"ok\":true,\"hasCover\":"+std::string(resolved.bytes.empty()?"false":"true")+",\"coverSource\":\""+resolved.source+"\",\"coverUrl\":\""+jesc(url)+"\",\"pending\":"+(pending?"true":"false")+",\"busy\":"+(busy?"true":"false")+",\"disabled\":"+(disabled?"true":"false")+",\"retryAfterMs\":500}";
+            const std::string url=resolved.bytes.empty()?std::string():"/api/cover?file="+cover_url_escape(file)+media_cue_suffix(rq.path)+"&v="+resolved.hash;
+            return "{\"ok\":true,\"hasCover\":"+std::string(resolved.bytes.empty()?"false":"true")+",\"coverSource\":\""+resolved.source+"\",\"coverUrl\":\""+jesc(url)+"\",\"trackOwned\":"+(resolved.trackOwned?"true":"false")+",\"pending\":"+(pending?"true":"false")+",\"busy\":"+(busy?"true":"false")+",\"disabled\":"+(disabled?"true":"false")+",\"retryAfterMs\":500}";
         };
-        if(!resolved.bytes.empty())return reply(false);
+        if(remote)return reply(resolved.bytes.empty()&&cloud_queue_track(file,track));
+        if(mediaRoute=="/api/cover/observe" || cue>=0 || resolved.trackOwned)return reply(false);
         const MetaSettings settings=meta_settings_load();bool sourceEnabled=false;
         for(const auto& provider:rta::meta::provider_registry()){
             const auto enabled=settings.srcOn.find(provider.id);
@@ -14627,7 +17343,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     auto opts=meta_opts_from_settings();opts.llm=false;
                     rta::meta::enrich_track_artwork(file,opts);
                 }
-                missing=resolve_cover(file).bytes.empty();
+                missing=!resolve_cover(file).trackOwned;
             }catch(...){play_log("TRACKCOVER lookup failed file="+file);}
             std::lock_guard<std::mutex> done(lookupMx);lookupActive.erase(pathKey);
             if(missing){if(lookupMiss.size()>=8192)lookupMiss.erase(lookupMiss.begin());lookupMiss[pathKey]=std::chrono::steady_clock::now();}
@@ -14638,25 +17354,21 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
     if(rq.path.rfind("/api/cover/set",0)==0 || rq.path.rfind("/api/cover/reset",0)==0){
         ct="application/json; charset=utf-8";
         const std::string file=cover_query_value(rq.path,"file");
-        rta::net::LibAlbumIdentity identity{};std::error_code ec;
-        if(file.empty() || !valid_utf8(file) || !Library::instance().trackAlbumIdentity(file,identity) ||
-           !fs::is_regular_file(fs::u8path(file),ec) || ec || !rta::net::lib_is_audio(fs::u8path(file)))
+        MediaChoiceTrack target;
+        if(!media_file_track(file,media_cue_query(rq.path),target))
             return "{\"ok\":false,\"error\":\"只能为曲库中实际存在的音频文件设置封面\"}";
-        const std::string key="track:"+rta::meta::MetaStore::hashOf(rta::net::lib_path_key(file));
+        const auto key=track_cover_key(target.file,&target.track);
         bool ok=false;
         if(rq.path.rfind("/api/cover/reset",0)==0){
-            std::lock_guard<std::mutex> lock(cover_cache_mutex());const auto paths=cover_paths(key);
-            fs::create_directories(fs::u8path(paths.dir),ec);
-            const std::string manifest="{\"version\":1,\"key\":\""+key+"\",\"source\":\"reset\"}";
-            ok=!ec && cover_write_atomic_file(paths.jpg+".source.json",manifest.data(),manifest.size());
+            ok=reset_track_cover(key);
         }else{
             const std::vector<unsigned char> b(rq.body.begin(),rq.body.end());
             if(b.size()<1024 || !cover_image_present(b))return "{\"ok\":false,\"error\":\"封面须为1KB至24MB的可识别图片\"}";
             ok=cover_write_cached(key,b,"manual");
         }
         if(!ok)return "{\"ok\":false,\"error\":\"封面及来源提交失败；原记录保留\"}";
-        const auto resolved=resolve_cover(file);
-        const std::string url=resolved.bytes.empty()?std::string():"/api/cover?file="+cover_url_escape(file)+"&v="+resolved.hash;
+        const auto resolved=resolve_cover(target.file,{},&target);
+        const std::string url=resolved.bytes.empty()?std::string():"/api/cover?file="+cover_url_escape(file)+media_cue_suffix(rq.path)+"&v="+resolved.hash;
         return "{\"ok\":true,\"hasCover\":"+std::string(resolved.bytes.empty()?"false":"true")+",\"coverSource\":\""+resolved.source+"\",\"coverUrl\":\""+jesc(url)+"\"}";
     }
     if (rq.path.rfind("/api/cover", 0) == 0) {
@@ -14666,7 +17378,18 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             ct = "application/json; charset=utf-8";
             return utf8_path_reject(file);
         }
-        const CoverResolution resolved=resolve_cover(file);
+        const double cue=media_cue_query(rq.path);
+        MediaChoiceTrack target;
+        if(cue != -1 && !media_file_track(file,cue,target)){rta::net::webui_set_status(404);return {};}
+        auto resolved=resolve_cover(file,{},cue>=0?&target:nullptr,rta::net::lib_cloud_uri(file));
+        if(resolved.bytes.empty()&&rta::net::lib_cloud_uri(file)) {
+            if(cover_query_value(rq.path,"async")!="1")resolved=resolve_cover(file,{},cue>=0?&target:nullptr);
+            if(resolved.bytes.empty()){
+                rta::net::LibAlbumIdentity identity;
+                rta::net::LibTrack track;
+                if(Library::instance().trackAlbumIdentity(file,identity,-2,&track))cloud_queue_track(file,track);
+            }
+        }
         ct=resolved.mime;
         if(resolved.bytes.empty())rta::net::webui_set_status(404);
         return std::string(resolved.bytes.begin(),resolved.bytes.end());
@@ -14798,7 +17521,14 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         // 字符串消费；加一个平行数组既不改旧契约，又只在队列页需要时才算（3 秒轮询不带 meta=1，
         // 零额外开销）。元数据只从**库索引**取，绝不逐首 ffprobe（WebUi 单线程阻塞 accept，
         // 几十首逐个探活会把整站卡住 —— 与 /api/fav/list 同一条教训）。
-        const bool wantMeta = rq.path.find("meta=1") != std::string::npos;
+        const bool wantMeta = cover_query_value(rq.path,"meta") == "1";
+        const auto from = cover_query_value(rq.path,"from");
+        const bool slice = wantMeta && !from.empty();
+        size_t offset = 0;
+        if (slice) {
+            const auto parsed = std::from_chars(from.data(),from.data()+from.size(),offset);
+            if (parsed.ec != std::errc{} || parsed.ptr != from.data()+from.size()) return "{\"ok\":false}";
+        }
         std::vector<QItem> items;
         size_t index = 0;
         int repeat = 0;
@@ -14806,7 +17536,11 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         bool canUndo = false;      // 261027-03 #3：有没有"撤销排序"的后悔药（前端据此决定是否显示按钮）
         {
             std::lock_guard<std::mutex> lk(g_q.mtx);
-            items = g_q.items;
+            if (slice) {
+                offset = std::min(offset,g_q.items.size());
+                const size_t count = std::min(size_t{32},g_q.items.size()-offset);
+                items.assign(g_q.items.begin()+offset,g_q.items.begin()+offset+count);
+            } else items = g_q.items;
             index = g_q.index;
             repeat = g_q.repeat;
             shuffle = g_q.shuffle;
@@ -14851,6 +17585,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         }
         j << "]";
         if (wantMeta) {
+            if (slice) j << ",\"offset\":" << offset;
             j << ",\"metas\":[";
             for (size_t i = 0; i < items.size(); ++i) {
                 if (i) j << ",";
@@ -14869,7 +17604,12 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     if (!isCue) d = f->second.duration;
                 }
                 j << "{\"t\":\"" << jesc(t) << "\",\"a\":\"" << jesc(a) << "\",\"al\":\""
-                  << jesc(al) << "\",\"d\":" << d << ",\"y\":" << y << "}";
+                  << jesc(al) << "\",\"d\":" << d << ",\"y\":" << y;
+                if (slice && f != meta.end()) {
+                    j << ",\"codec\":\"" << jesc(f->second.codec) << "\",\"sr\":" << f->second.sampleRate
+                      << ",\"bits\":" << f->second.bits;
+                }
+                j << "}";
             }
             j << "]";
         }
@@ -14934,26 +17674,62 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         //   旧代码只做了 stop+join，随后无锁地给 th 赋值：另一个并发 play/skip 会在这中间
         //   插入并再次赋值 ⟹ std::terminate。
         std::unique_lock<std::mutex> lkSession(ps.sessionMx);
-        if (!g_paramsInitialized)
-            return "{\"ok\":false,\"needsInitialPlay\":true,\"error\":\"请先选择曲目播放，以建立输出设备和音量参数\"}";
-        ps.session_stop_join_locked();
-
-        PlayParams p = g_params;
-        p.volume = ps.volDb.load();
-        size_t target = 0;
-        bool ok = false;
-        {
-            std::lock_guard<std::mutex> lk(g_q.mtx);
-            if (g_q.items.empty()) return "{\"ok\":false,\"error\":\"队列为空\"}";
-            if (dir > 0) {
-                if (g_q.index + 1 < g_q.items.size()) { target = g_q.index + 1; ok = true; }
-                else if (g_q.repeat != 0) { target = 0; ok = true; }
-            } else {
-                if (g_q.index > 0) { target = g_q.index - 1; ok = true; }
-                else if (g_q.repeat != 0) { target = g_q.items.size() - 1; ok = true; }
+        const bool fromCd = g_cdActive.load();
+        PlayParams p = fromCd ? g_cdPlaybackParams : g_params;
+        std::optional<size_t> cdIndex;
+        QItem currentCd;
+        if (fromCd) {
+            const auto active = cd_snapshot();
+            const auto& disc = active.disc;
+            if (!disc.opened || !disc.drive) return cd_busy_reply();
+            cd_queue_transition::use_open_output(p, disc);
+            currentCd = QItem(active.path);
+            {
+                std::lock_guard<std::mutex> queue(g_q.mtx);
+                cdIndex = cd_queue_transition::find_locked(currentCd, g_q.index);
             }
+            if (!cdIndex) {
+                const int next = disc.track + (dir > 0 ? 1 : -1);
+                if (next < 1 || next > disc.tracks)
+                    return R"({"ok":false,"cd":true,"error":"已到 CD 轨道边界"})";
+                char path[32]{};
+                std::snprintf(path, sizeof(path), "%c:\\Track%02d.cda", disc.drive, next);
+                return cd_queue_transition::start_selected(QItem(path), next, p);
+            }
+        } else {
+            if (!g_paramsInitialized)
+                return R"({"ok":false,"needsInitialPlay":true,"error":"请先选择曲目播放，以建立输出设备和音量参数"})";
+            p.volume = ps.volDb.load();
         }
-        if (!ok) return "{\"ok\":false,\"error\":\"已到队列边界\"}";
+
+        size_t target;
+        QItem targetItem;
+        {
+            std::lock_guard<std::mutex> queue(g_q.mtx);
+            if (g_q.items.empty()) return R"({"ok":false,"error":"队列为空"})";
+            if (fromCd) {
+                cdIndex = cd_queue_transition::find_locked(currentCd, *cdIndex);
+                if (!cdIndex) return R"({"ok":false,"error":"当前 CD 音轨已移出队列"})";
+            }
+            const auto current = fromCd ? *cdIndex : g_q.index;
+            if (dir > 0 && current + 1 < g_q.items.size()) target = current + 1;
+            else if (dir < 0 && current > 0) target = current - 1;
+            else if (g_q.repeat != 0) target = dir > 0 ? 0 : g_q.items.size() - 1;
+            else return R"({"ok":false,"error":"已到队列边界"})";
+            targetItem = g_q.items[target];
+        }
+        std::string cdLetter;
+        int cdTrack = 0;
+        if (rta::audio::CdaMciPlayer::parseCdaPath(targetItem.path, cdLetter, cdTrack))
+            return cd_queue_transition::start_selected(targetItem, cdTrack, p, target);
+        if (!close_cd_locked("skip")) return cd_busy_reply();
+        ps.session_stop_join_locked();
+        if (fromCd) {
+            establish_session_params_locked(p);
+            ps.seekReq.store(-1.0);
+            ps.pauseReq.store(false);
+            ps.paused.store(false);
+        }
         // 261027-02 #4：切歌同样要落盘 index（旧实现只改内存 ⟹ 重启后指针退回旧位置）
         {
             std::lock_guard<std::mutex> lk(g_q.mtx);
@@ -15074,6 +17850,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 if (j.has("bits")) p.bits = (int)j["bits"].n();
                 if (j.has("seconds")) p.seconds = j["seconds"].n();
                 if (j.has("dop")) p.dop = (j["dop"].type == rta::net::Json::Bool) ? j["dop"].b : (j["dop"].n() != 0.0);
+                if (j.has("dsdToPcm")) p.dsdToPcm = j["dsdToPcm"].type == rta::net::Json::Bool ? j["dsdToPcm"].b : j["dsdToPcm"].n() != 0.0;
             } else {
                 std::istringstream is(rq.body);
                 std::string tok;
@@ -15094,6 +17871,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     else if (k == "bits") p.bits = std::atoi(v.c_str());
                     else if (k == "seconds") p.seconds = std::atof(v.c_str());
                     else if (k == "dop") p.dop = (v == "1" || v == "true");
+                    else if (k == "dsdToPcm") p.dsdToPcm = (v == "1" || v == "true");
                 }
             }
             if (p.port == 0) p.port = 8912;
@@ -15466,6 +18244,417 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
     }
 
     // 局域网监听状态（控制面默认只对本机开放）
+    // ---------------- 开机自动启动（HKCU Run）----------------
+    if (rq.path == "/api/autostart") {
+        ct = "application/json; charset=utf-8";
+        if (rq.method == "GET")
+            return std::string("{\"ok\":true,\"enabled\":") + (autostart_enabled() ? "true" : "false") + "}";
+        if (rq.method != "POST") {
+            rta::net::webui_set_status(405);
+            return "{\"ok\":false,\"error\":\"请求方法无效\"}";
+        }
+        if (rq.body.find("action=status") != std::string::npos)
+            return std::string("{\"ok\":true,\"enabled\":") + (autostart_enabled() ? "true" : "false") + "}";
+        const bool on = rq.body.find("enabled=1") != std::string::npos;
+        if (!autostart_set(on)) {
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"无法写入开机启动项\"}";
+        }
+        return std::string("{\"ok\":true,\"enabled\":") + (autostart_enabled() ? "true" : "false") + "}";
+    }
+
+    // ---------------- 内置云盘内核（3.6.0 垂直切片）----------------
+    if (rq.path.rfind("/api/cloudcore/", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        auto& cc = rta::platform::CloudCore::instance();
+        auto& cloudLibrary = rta::platform::CloudLibrary::instance();
+        const std::string cp = rq.path.substr(0, rq.path.find('?'));
+        const auto origin = rq.originPresent && rq.origin.rfind("http://", 0) == 0
+            ? rta::net::parse_http_authority(rq.origin.substr(7), 80) : rta::net::HttpAuthority{};
+        const auto host = rta::net::parse_http_authority(rq.host, 80);
+        if (rq.peer != "127.0.0.1" ||
+            !rta::net::webui_host_allowed_impl(rq.host, "127.0.0.1,localhost", g_uiPort) ||
+            (rq.originPresent && (!origin.valid || origin.host != host.host || origin.port != g_uiPort))) {
+            rta::net::webui_set_status(403);
+            return "{\"ok\":false,\"error\":\"请在本机播放器管理网盘连接\"}";
+        }
+        const auto methodError = [] {
+            rta::net::webui_set_status(405);
+            return "{\"ok\":false,\"error\":\"请求方式不受支持\"}";
+        };
+        namespace auth = rta::platform::cloud_auth;
+        namespace connect = rta::platform::cloud_connect;
+        namespace openListLocal = rta::platform::openlist_local;
+        static connect::Connections connections;
+        if (cp == "/api/cloudcore/library") {
+            if (rq.method != "GET") return methodError();
+            auto libJson = rta::net::json_parse(
+                cloudLibrary.stateJson(libraryCloudGeneration.load(), libraryCloudFailedGeneration.load()));
+            if (libJson.type == rta::net::Json::Obj) {
+                auto tp = rta::net::json_parse(rta::platform::CloudTagProbeService::instance().statusJson());
+                if (tp.type == rta::net::Json::Obj) {
+                    tp.obj.erase("ok");
+                    libJson.obj["tagProbe"] = std::move(tp);
+                }
+                return rta::platform::cloud_registry::encode(libJson);
+            }
+            return cloudLibrary.stateJson(libraryCloudGeneration.load(), libraryCloudFailedGeneration.load());
+        }
+        if (cp == "/api/cloudcore/tags") {
+            if (rq.method != "GET") return methodError();
+            return rta::platform::CloudTagProbeService::instance().statusJson();
+        }
+        if (cp == "/api/cloudcore/tags/rescan") {
+            if (rq.method != "POST") return methodError();
+            rta::platform::CloudTagProbeService::instance().triggerRescan();
+            return rta::platform::CloudTagProbeService::instance().statusJson();
+        }
+        if (cp == "/api/cloudcore/tags/override") {
+            if (rq.method != "POST") return methodError();
+            std::map<std::string, std::string> fields;
+            std::istringstream form(rq.body);
+            std::string kv;
+            while (std::getline(form, kv, '&')) {
+                const size_t eq = kv.find('=');
+                if (eq == std::string::npos || eq == 0 || fields.size() >= 16) continue;
+                auto k = kv.substr(0, eq);
+                auto v = urlDecode(kv.substr(eq + 1));
+                if (rta::platform::cloud_settings::cleanField(v)) fields[k] = std::move(v);
+            }
+            const std::string accId = fields["accountId"];
+            const std::string rel = rta::platform::CloudTagCache::normalizeRelative(fields["relative"]);
+            const std::string album = fields["album"];
+            if (accId.empty() || rel.empty() || album.empty()) {
+                rta::net::webui_set_status(400);
+                return "{\"ok\":false,\"error\":\"缺少网盘账号、相对路径或专辑名\"}";
+            }
+            long long bytes = fields.count("bytes") ? std::atoll(fields["bytes"].c_str()) : -1;
+            if (bytes < 0) {
+                unsigned gen = 0;
+                for (const auto& acc : cloudLibrary.snapshotSince(gen)) {
+                    if (acc.id != accId) continue;
+                    auto scanRows = [&](const rta::platform::CloudLibrary::Tracks& rows) {
+                        for (const auto& r : rows) {
+                            if (rta::platform::CloudTagCache::normalizeRelative(r.relative) == rel) {
+                                bytes = static_cast<long long>(r.bytes);
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    if (acc.tracks && scanRows(*acc.tracks)) break;
+                    for (const auto& c : acc.preview) if (c && scanRows(*c)) break;
+                }
+            }
+            if (bytes < 0) bytes = 0;
+            rta::platform::CloudTrackInput item{accId, {}, rel, {}, bytes, {}};
+            rta::platform::CloudTagCache::instance().setUserOverride(
+                item, album, fields["albumArtist"], fields["artist"], fields["title"],
+                fields.count("year") ? std::atoi(fields["year"].c_str()) : 0,
+                fields.count("trackNo") ? std::atoi(fields["trackNo"].c_str()) : 0,
+                fields.count("discNo") ? std::atoi(fields["discNo"].c_str()) : 0);
+            rta::platform::CloudTagCache::instance().flushIfDirty(true);
+            cloudLibrary.notifyMetadataUpdated();
+            return "{\"ok\":true}";
+        }
+        if (cp == "/api/cloudcore/auth/callback") {
+            if (rq.method != "GET") return methodError();
+            auth::callback(cover_query_value(rq.path, "state"), cover_query_value(rq.path, "code"),
+                           cover_query_value(rq.path, "error"));
+            ct = "text/html; charset=utf-8";
+            return "<!doctype html><html lang=zh-CN><meta charset=utf-8>"
+                   "<meta name=referrer content=no-referrer><title>网盘授权</title>"
+                   "<p>授权响应已接收，请返回播放器查看状态。</p></html>";
+        }
+        const bool libraryOperation = cp == "/api/cloudcore/library/selection" || cp == "/api/cloudcore/library/pick" ||
+            cp == "/api/cloudcore/library/scan" || cp == "/api/cloudcore/library/cancel";
+        const bool connectOperation = cp == "/api/cloudcore/connect/begin" || cp == "/api/cloudcore/connect/poll" ||
+            cp == "/api/cloudcore/connect/cancel" || cp == "/api/cloudcore/connect/sync" ||
+            cp == "/api/cloudcore/connect/openlist" || cp == "/api/cloudcore/connect/openlist-local";
+        if (cp == "/api/cloudcore/config" || cp == "/api/cloudcore/providers" || cp == "/api/cloudcore/switch" ||
+            cp == "/api/cloudcore/auth/start" || cp == "/api/cloudcore/auth/poll" || libraryOperation || connectOperation) {
+            if (rq.path != cp) {
+                rta::net::webui_set_status(400);
+                return "{\"ok\":false,\"error\":\"网盘连接设置不接受网址参数\"}";
+            }
+            if (cp == "/api/cloudcore/providers") {
+                if (rq.method != "GET") return methodError();
+                return connect::Connections::catalog(cc, rta_net_tests_disabled(), openListLocal::available());
+            }
+            if (cp == "/api/cloudcore/connect/sync" && rq.method == "GET") {
+                auto result = connect::object();
+                result.obj["ok"] = connect::boolean(true);
+                auto& roots = result.obj["roots"];
+                roots.type = rta::net::Json::Arr;
+                if (!rta_net_tests_disabled()) for (const auto& root : rta::platform::cloud_sync::roots()) {
+                    auto item = connect::object();
+                    item.obj = {{"id", connect::str(root.id)}, {"provider", connect::str(root.provider)},
+                                {"label", connect::str(root.label)}};
+                    roots.arr.push_back(std::move(item));
+                }
+                return connect::encode(result);
+            }
+            if (cp == "/api/cloudcore/config" && rq.method == "GET") return cc.configJson();
+            if (rq.method != "POST") return methodError();
+            auto mediaType = rq.contentType.substr(0, rq.contentType.find(';'));
+            while (!mediaType.empty() && (mediaType.back() == ' ' || mediaType.back() == '\t'))
+                mediaType.pop_back();
+            for (auto& c : mediaType) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (rq.contentTypeDuplicate || mediaType != "application/x-www-form-urlencoded") {
+                rta::net::webui_set_status(415);
+                return "{\"ok\":false,\"error\":\"请使用表单提交网盘连接设置\"}";
+            }
+
+            const auto badForm = [] {
+                rta::net::webui_set_status(400);
+                return "{\"ok\":false,\"error\":\"网盘连接表单格式无效\"}";
+            };
+            const bool selectionForm = cp == "/api/cloudcore/library/selection";
+            const size_t maxSelectionForm = 16u << 20;
+            if ((!libraryOperation && rq.body.empty()) || rq.body.size() > (selectionForm ? maxSelectionForm : 65536u))
+                return badForm();
+            rta::platform::CloudCore::Fields fields;
+            std::istringstream form(rq.body);
+            std::string item;
+            while (std::getline(form, item, '&')) {
+                const size_t eq = item.find('=');
+                if (eq == std::string::npos || eq == 0 || eq > 96 || fields.size() >= 32) return badForm();
+                const auto key = item.substr(0, eq);
+                auto value = urlDecode(item.substr(eq + 1));
+                const size_t limit = selectionForm && key == "paths" ? (8u << 20) : 12000u;
+                if (value.size() > limit || !rta::platform::cloud_settings::cleanField(value) ||
+                    !fields.emplace(key, std::move(value)).second) return badForm();
+            }
+            if (connectOperation) {
+                if (cp == "/api/cloudcore/connect/openlist-local") {
+                    if (fields.size() != 1 || !fields.count("action")) return badForm();
+                    if (fields.at("action") == "stop") return connect::encode(openListLocal::stop());
+                    if (fields.at("action") != "start" && fields.at("action") != "status") return badForm();
+                    if (rta_net_tests_disabled()) {
+                        rta::net::webui_set_status(403);
+                        return "{\"ok\":false,\"error\":\"测试模式不启动本机 OpenList\"}";
+                    }
+                    return connect::encode(fields.at("action") == "status" ? openListLocal::status() : openListLocal::start());
+                }
+                if (cp == "/api/cloudcore/connect/openlist") {
+                    const auto mode = fields.find("mode"), vendor = fields.find("provider");
+                    if (mode == fields.end() || vendor == fields.end()) return badForm();
+                    const bool grant = mode->second == "grant", instance = mode->second == "instance";
+                    const bool relogin = fields.count("accountId") != 0;
+                    const bool managed = fields.count("managed") != 0;
+                    const bool preview = fields.count("preview") != 0;
+                    const bool chooseRoot = fields.count("previewId") != 0;
+                    const bool cancelPreview = fields.count("cancelPreview") != 0;
+                    const auto& provider = vendor->second;
+                    const auto grantSpec = rta::platform::cloud_openlist_grant::find(provider);
+                    if (grant && (!grantSpec || !rta::platform::cloud_openlist_grant::validForm(*grantSpec, fields))) {
+                        rta::net::webui_set_status(400);
+                        auto error = connect::object();
+                        error.obj = {{"ok", connect::boolean(false)}, {"mode", connect::str("grant")},
+                                     {"provider", connect::str(grantSpec ? grantSpec->provider : "")},
+                                     {"stage", connect::str("validate")}, {"code", connect::str("openlist_invalid_config")},
+                                     {"error", connect::str("网盘连接表单格式无效")}};
+                        return connect::encode(error);
+                    }
+                    if ((!grant && !instance) ||
+                        (instance && !connect::openListInstanceProvider(provider)) || (relogin && !instance) ||
+                        (managed && (!instance || relogin || chooseRoot || fields.at("managed") != "1")) ||
+                        (preview && (!instance || relogin || chooseRoot || fields.at("preview") != "1")) ||
+                        (chooseRoot && (!instance || relogin || fields.at("previewId").empty())) ||
+                        (cancelPreview && (!chooseRoot || fields.at("cancelPreview") != "1" || fields.size() != 4))) return badForm();
+                    if (instance) for (const auto& entry : fields) {
+                        const auto& key = entry.first;
+                        if (key == "mode" || key == "provider") continue;
+                        if (relogin) {
+                            if (key == "accountId" || key == "password" || key == "otp_code") continue;
+                            return badForm();
+                        }
+                        if (chooseRoot) {
+                            if (key == "previewId" || key == "root" || key == "label" || key == "cancelPreview") continue;
+                            return badForm();
+                        }
+                        if (key == "label") continue;
+                        if (key == "url" || key == "root" || key == "username" || key == "password" ||
+                                         key == "token" || key == "meta_password" || key == "otp_code" ||
+                                         key == "managed" || key == "preview") continue;
+                        return badForm();
+                    }
+                    if ((instance && !relogin && !cancelPreview && (!fields.count("root") || fields.at("root").empty() ||
+                                                  (!chooseRoot && (!fields.count("url") || fields.at("url").empty())))) ||
+                        (relogin && (fields.at("accountId").empty() || !fields.count("password") ||
+                                     fields.at("password").empty()))) return badForm();
+                    // Relogin and preview confirmation both reuse a URL validated by the OpenList driver.
+                    if (rta_net_tests_disabled() && (grant || (!relogin && !chooseRoot && !connect::openListLoopbackUrl(fields.at("url"))))) {
+                        rta::net::webui_set_status(403);
+                        return "{\"ok\":false,\"error\":\"测试模式只连接本机 OpenList 实例\"}";
+                    }
+                    if (managed && !openListLocal::ownsEndpoint(fields.at("url"))) {
+                        rta::net::webui_set_status(409);
+                        return "{\"ok\":false,\"error\":\"请先启动本机 OpenList，然后返回选择音乐\"}";
+                    }
+                    fields.erase("managed");
+                    int status = 0;
+                    const auto saved = rta::net::json_parse(cc.saveOpenListConfigJson(fields, status, managed, openListLocal::ownsEndpoint));
+                    if (status != 200) {
+                        rta::net::webui_set_status(status >= 400 && status <= 599 ? status : 500);
+                        return connect::encode(saved);
+                    }
+                    if (preview || cancelPreview) return connect::encode(saved);
+                    const auto accountId = saved["activeId"].str;
+                    if (accountId.empty()) {
+                        rta::net::webui_set_status(500);
+                        return "{\"ok\":false,\"error\":\"无法确认 OpenList 连接\"}";
+                    }
+                    cloudLibrary.connectionChanged(accountId);
+                    auto result = connect::object();
+                    result.obj = {{"ok", connect::boolean(true)}, {"status", connect::str("connected")},
+                                  {"mode", connect::str(mode->second)}, {"accountId", connect::str(accountId)}};
+                    return library_cloud_mutation(connect::encode(result));
+                }
+                if (cp == "/api/cloudcore/connect/sync") {
+                    if (fields.size() != 1 || !fields.count("syncId")) return badForm();
+                    if (!rta_net_tests_disabled()) for (const auto& root : rta::platform::cloud_sync::roots()) {
+                        if (root.id != fields["syncId"]) continue;
+                        int status = 0;
+                        auto saved = rta::net::json_parse(cc.saveSyncConfigJson(root, status));
+                        if (status != 200) return connect::encode(saved);
+                        const auto accountId = saved["activeId"].str;
+                        cloudLibrary.connectionChanged(accountId);
+                        auto result = connect::object();
+                        result.obj = {{"ok", connect::boolean(true)}, {"status", connect::str("connected")},
+                                      {"mode", connect::str("sync")}, {"accountId", connect::str(accountId)}};
+                        return library_cloud_mutation(connect::encode(result));
+                    }
+                    return "{\"ok\":false,\"status\":\"error\",\"error\":\"找不到选中的官方同步盘\"}";
+                }
+                if (cp == "/api/cloudcore/connect/begin") {
+                    if (!fields.count("provider") ||
+                        (fields.size() != 1 && (fields.size() != 2 || fields["rcloneConsent"] != "1")))
+                        return badForm();
+                    const auto provider = rta::platform::cloud_providers::find(fields["provider"]);
+                    if (!provider || !*rta::platform::cloud_providers::officialUrl(provider->id)) return badForm();
+                    return connect::encode(connections.begin(*provider,
+                        "http://127.0.0.1:" + std::to_string(g_uiPort), rta_net_tests_disabled(), &cc, fields.count("rcloneConsent") != 0));
+                }
+                if (fields.size() != 1 || !fields.count("connectionId")) return badForm();
+                if (cp == "/api/cloudcore/connect/cancel")
+                    return connect::encode(connections.cancel(fields["connectionId"]));
+                const auto result = connections.poll(fields["connectionId"], cc);
+                if (result["status"].str == "connected") {
+                    cloudLibrary.connectionChanged(result["accountId"].str);
+                    return library_cloud_mutation(connect::encode(result));
+                }
+                return connect::encode(result);
+            }
+            if (libraryOperation) {
+                if (cp == "/api/cloudcore/library/pick") {
+                    if (fields.size() != 2 || !fields.count("accountId") || !fields.count("kind")) return badForm();
+                    return library_cloud_mutation(cloudLibrary.pickJson(fields["accountId"], fields["kind"]));
+                }
+                if (cp == "/api/cloudcore/library/selection") {
+                    if (fields.size() == 2 && fields.count("accountId") && fields.count("paths"))
+                        return library_cloud_mutation(cloudLibrary.selectBatchJson(fields["accountId"], fields["paths"]));
+                    if (fields.size() != 4 || !fields.count("accountId") || !fields.count("path") ||
+                        !fields.count("kind") || (fields["selected"] != "1" && fields["selected"] != "0"))
+                        return badForm();
+                    return library_cloud_mutation(cloudLibrary.selectJson(fields["accountId"], fields["path"],
+                                                                         fields["kind"], fields["selected"] == "1"));
+                }
+                if (fields.size() > 1 || (!fields.empty() && !fields.count("accountId"))) return badForm();
+                if (cp == "/api/cloudcore/library/scan") return cloudLibrary.scanJson(fields["accountId"]);
+                return library_cloud_mutation(cloudLibrary.cancelJson(fields["accountId"]));
+            }
+
+            if (cp == "/api/cloudcore/auth/start") {
+                if (rta_net_tests_disabled()) return "{\"ok\":false,\"error\":\"测试模式不连接官方授权服务\"}";
+                const auto provider = rta::platform::cloud_providers::find(fields["provider"]);
+                if (!provider || !provider->oauth || !provider->ready)
+                    return "{\"ok\":false,\"error\":\"此网盘当前未提供内置官方授权\"}";
+                rta::platform::CloudCore::Fields inputs;
+                const bool mobilePartner = std::string_view(provider->id) == "139";
+                for (const auto& entry : fields) {
+                    if (entry.first == "provider") continue;
+                    if (entry.first == "rememberApp" && entry.second == "1") continue;
+                    if (mobilePartner) {
+                        if (entry.first == "id") continue;
+                        if (entry.first != "field.app_id" && entry.first != "field.app_key" &&
+                            entry.first != "field.app_secret" && entry.first != "field.app_title" &&
+                            entry.first != "field.channel_id" && entry.first != "field.device_id" &&
+                            entry.first != "field.approved_redirect") return badForm();
+                    } else if (entry.first != "field.client_id" && entry.first != "field.client_secret" &&
+                        entry.first != "field.tenant" && entry.first != "field.scope" &&
+                        entry.first != "field.region") return badForm();
+                    inputs.emplace(entry.first.substr(6), entry.second);
+                }
+                if (mobilePartner && !cc.fillMobileAuthorization(fields["id"], inputs))
+                    return "{\"ok\":false,\"error\":\"找不到对应的中国移动云盘连接\"}";
+                auto started = auth::start(provider->id, inputs, "http://127.0.0.1:" + std::to_string(g_uiPort));
+                if (!fields.count("rememberApp")) return started;
+                auto result = rta::net::json_parse(started);
+                if (result["ok"].b)
+                    result.obj["applicationSaved"] = connect::boolean(connect::rememberApplication(*provider, inputs));
+                return connect::encode(result);
+            }
+            if (cp == "/api/cloudcore/auth/poll") {
+                if (fields.size() != 1 || !fields.count("authId")) return badForm();
+                return auth::poll(fields["authId"]);
+            }
+            int status = 200;
+            std::string json;
+            if (cp == "/api/cloudcore/switch") {
+                if (fields.size() != 1 || !fields.count("id")) return badForm();
+                json = cc.switchConfigJson(fields["id"], status);
+            } else {
+                rta::platform::CloudCore::Fields authorized;
+                const auto authId = fields.find("authId");
+                const auto provider = fields.find("provider");
+                if (authId != fields.end() && !authId->second.empty() && provider != fields.end())
+                    authorized = auth::consume(authId->second, provider->second);
+                json = cc.saveConfigJson(std::move(fields), authorized, status);
+            }
+            if (status == 200) {
+                cloudLibrary.connectionChanged(rta::net::json_parse(json)["activeId"].str);
+                json = library_cloud_mutation(std::move(json));
+            }
+            rta::net::webui_set_status(status);
+            return json;
+        }
+        if (cp == "/api/cloudcore/status" && rq.method == "GET") return cc.statusJson();
+        const auto accountId = cover_query_value(rq.path, "accountId");
+        if (cp == "/api/cloudcore/list" && rq.method == "GET") {
+            const auto path = cover_query_value(rq.path, "path");
+            const auto value = cover_query_value(rq.path, "offset");
+            if (value.empty()) return cloudLibrary.listJson(accountId, path);
+            int offset = -1;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), offset);
+            if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() || offset < 0 ||
+                offset > 1000000) {
+                rta::net::webui_set_status(400);
+                return "{\"ok\":false,\"error\":\"无效的网盘目录分页\"}";
+            }
+            return cloudLibrary.listPageJson(accountId, path, offset);
+        }
+        if (cp == "/api/cloudcore/link" && rq.method == "GET")
+            return cc.linkJson(cover_query_value(rq.path, "path"), accountId);
+        if (cp == "/api/cloudcore/fetch" && rq.method == "GET")
+            return cc.fetchJson(cover_query_value(rq.path, "path"), accountId);
+        if (cp == "/api/cloudcore/prepare" && rq.method == "POST")
+            return cloudLibrary.prepareJson(accountId, cover_query_value(rq.path, "path"));
+        if (cp == "/api/cloudcore/reset" && rq.method == "POST") return cc.resetJson();
+        rta::net::webui_set_status(404);
+        return "{\"ok\":false,\"error\":\"cloudcore 端点不存在\"}";
+    }
+
+    // ---------------- 性能与核心（3.5.9）----------------
+    if (rq.path.rfind("/api/perf/", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        if (rq.path == "/api/perf/status" && rq.method == "GET") return perf_status_json();
+        if (rq.path == "/api/perf/apply" && rq.method == "POST") return perf_apply_api(rq.body);
+        if (rq.path == "/api/perf/restore" && rq.method == "POST") return perf_restore_api();
+        rta::net::webui_set_status(404);
+        return "{\"ok\":false,\"error\":\"perf 端点不存在\"}";
+    }
+
     // ---------------- 播放设置持久化 ----------------
     // 没有这个，用户每次重启都要重新选滤波器/抖动/缓冲 —— 日常用起来很烦。
     if (rq.path.rfind("/api/settings", 0) == 0) {
@@ -15487,7 +18676,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             std::vector<std::string> order;
             {
                 std::set<std::string> seen_keys;
-                std::ifstream in(sp);
+                std::ifstream in(fs::u8path(sp));
                 std::string line;
                 while (std::getline(in, line)) {
                     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -15514,9 +18703,10 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                                            "device", "bits", "taps", "atten", "transition", "phase",
                                            "modfamily", "oobgain", "ahmbits", "modcut", "moddith", "ir", "irgpu", "ramp", "theme", "eq",
                                            "gpuvendor", "dsdnative", "directsdm", "dsdkind", "dsdconv", "dsd2stage",
-                                           "cleanup", "cleanup_auto", "cleanup_strength", "cleanup_noise_db", "quickstart", "backend", "upnpdev", "upnpUpsample", "upnpForceRate", "upnpRateCeiling", "channels", "trim",
+                                           "cleanup", "cleanup_auto", "cleanup_strength", "cleanup_noise_db", "quickstart", "backend", "upnpdev", "upnpUpsample", "upnpForceRate", "upnpRateCeiling", "upnpDsdToPcm", "channels", "trim",
                                            "inbackend", "indev", "inoffset", "inbuf", "inmon",
                                            "inseconds", "inout",
+                                           "perf_power", "perf_cores", "perf_isolate",
                                            "sdmfilt", "sdmfiltnx", "streamdecode",
                                            // 大文件流式播放（2026-10-25）：阈值与峰值预扫窗口
                                            "stream_threshold_mb", "isp_prescan_sec",
@@ -15563,6 +18753,9 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     }
                     clean=(clean=="1"||clean=="true")?"1":"0";
                 }
+                if (k == "upnpDsdToPcm" && clean != "0" && clean != "1") {
+                    return workbench::error(400, "upnpDsdToPcm 必须为 0 或 1");
+                }
                 if (k == "scanThreads" || k == "scanthreads") {
                     const int st = atoi(clean.c_str());
                     if (st > 0) Library::instance().setScanThreads((size_t)st);
@@ -15584,6 +18777,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             }
             if (!rta::meta::meta_write_atomic(fs::u8path(sp), settingsBytes.str()))
                 return "{\"ok\":false,\"error\":\"写入失败\"}";
+            refresh_gpu_preference();
             // sessionMx still owns the committed settings and profile update.
             // Readers may take file mutex under ps.mtx, so release file mutex
             // before the workbench callback can acquire the live-state lock.
@@ -15596,7 +18790,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 rta::net::i18n_resolve(merged.count("uilang") ? merged["uilang"] : std::string("auto")));
             return "{\"ok\":true,\"merged\":true}";
         }
-        std::ifstream f(sp);
+        std::ifstream f(fs::u8path(sp));
         std::ostringstream j;
         j << "{\"ok\":true,\"kv\":{";
         std::string line; bool first = true;
@@ -15634,12 +18828,16 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         injectKv("cleanup", "0");injectKv("cleanup_strength", "0.5");injectKv("cleanup_noise_db", "-101.1");
         injectKv("cleanup_auto", "1");injectKv("quickstart", "1");
         injectKv("upnpUpsample", "0");injectKv("upnpForceRate", "0");injectKv("upnpRateCeiling", "192000");
+        injectKv("upnpDsdToPcm", "0");
         injectKv("autoanl", "1");
         // 2026-10-28：模块总开关缺省「开」（老配置里没有这个键，不能让升级用户突然丢功能）
         injectKv("anlmaster", "1");
         // B3：房间校正自动应用缺省「开」（用户原话「接上就是了」）。老配置没有这个键 ⟹ 也该自动生效，
         // 否则升级上来的用户永远看不到自己测过的校正集被用上。
         injectKv("roomcorrauto", "1");
+        injectKv("perf_power", "off");
+        injectKv("perf_cores", "auto");
+        injectKv("perf_isolate", "0");
         injectKv("stream_threshold_mb", "200");
         injectKv("isp_prescan_sec", "20");
         for (const rta::meta::ProviderDesc& pd : rta::meta::provider_registry()) {
@@ -15691,11 +18889,11 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             // VBMatrix In 2，微调却只有 L/R 两行，根因就是前端只会用固定值 2。
             // 字段：channels（混音声道数）/ mixRate（混音采样率）/ mixBits（容器位深）/ mixFmt。
             // 探测失败的设备如实给 0，前端回退到「跟随源」的旧行为，绝不编造数字。
-            int devCh = 0, devBits = 0; uint32_t devRate = 0; std::string devFmtName = "unknown";
+            int devCh = 0, devBits = 0; uint32_t devRate = 0, mixChannelMask = 0; std::string devFmtName = "unknown";
             {
                 uint32_t mr = 0; int mc = 0; bool mf = false; std::string me;
                 rta::audio::SharedSampleFmt fmt = rta::audio::SharedSampleFmt::Unsupported;
-                if (WasapiSharedOutput::query_mix_format(d.id, mr, mc, mf, me, &fmt)) {
+                if (WasapiSharedOutput::query_mix_format(d.id, mr, mc, mf, me, &fmt, &mixChannelMask)) {
                     devRate = mr; devCh = mc;
                     switch (fmt) {
                         case rta::audio::SharedSampleFmt::Float32: devBits = 32; devFmtName = "float32"; break;
@@ -15710,6 +18908,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             j << "{\"id\":\"" << jesc(d.id) << "\",\"name\":\"" << jesc(d.name) << "\""
               << ",\"default\":" << (d.isDefault ? "true" : "false")
               << ",\"channels\":" << devCh
+              << ",\"mixChannelMask\":" << mixChannelMask
               << ",\"mixRate\":" << devRate
               << ",\"mixBits\":" << devBits
               << ",\"mixFmt\":\"" << jesc(devFmtName) << "\"}";
@@ -16548,8 +19747,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                << ",\"os\":\"" << jesc(rta::diag::os_version_string()) << "\""
                << ",\"cpu\":\"" << jesc(rta::diag::cpu_brand()) << "\""
                << ",\"tester\":\"" << jesc(rta::diag::read_tester()) << "\""
-               << ",\"gpu\":\"" << jesc(std::string(rta::dsp::GpuBridge::instance().available() ? "可用" : "不可用") +
-                                        std::string("(") + rta::dsp::GpuBridge::instance().status() + ")") << "\""
+               << ",\"gpu\":\"" << jesc(rta::dsp::gpu_status_snapshot().status) << "\""
                << ",\"port\":" << g_uiPort
                << ",\"lan\":" << (g_lanOn ? "true" : "false") << "}";
             rta::zip::Entry e;
@@ -16665,8 +19863,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
           << ",\"uptime\":" << (long long)upSec
           << ",\"os\":\"" << jesc(rta::diag::os_version_string()) << "\""
           << ",\"cpu\":\"" << jesc(rta::diag::cpu_brand()) << "\""
-          << ",\"gpu\":\"" << jesc(std::string(rta::dsp::GpuBridge::instance().available() ? "可用" : "不可用") +
-                                   std::string("(") + rta::dsp::GpuBridge::instance().status() + ")") << "\""
+          << ",\"gpu\":\"" << jesc(rta::dsp::gpu_status_snapshot().status) << "\""
           << ",\"tester\":\"" << jesc(rta::diag::read_tester()) << "\"";
         // 端点：每端点给友好名/ID/活状态 + 16/24/32 各自的支持率数。
         // F3：probe 结果走 60s TTL 缓存（probeAge = 本次响应所用探活的最大年龄秒数，
@@ -17159,42 +20356,27 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         return std::string("{\"ok\":true,\"app\":\"RLPlayer\",\"version\":\"") + RLPLAYER_VERSION + "\"}";
     }
 
-    // GPU 后端实际情况：后端 DLL 与 HIP 运行库是否在本目录、当前能不能用
-    // （设置页要用它把"AMD"标成可用或未构建，而不是让用户选了才发现没后端）
+    // Automatic settings/status requests inspect files and the probe cache only.
     if (rq.path.rfind("/api/gpu", 0) == 0) {
         ct = "application/json; charset=utf-8";
         auto dll_here = [](const char* n) {
-            const DWORD a = GetFileAttributesA(path_in_exe_dir(n).c_str());
-            return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+            std::error_code ec;
+            return fs::is_regular_file(fs::u8path(path_in_exe_dir(n)), ec);
         };
-        const bool amd  = dll_here("rtagpu.dll");
-        const bool hip  = dll_here("amdhip64_7.dll");
-        const bool cuda = dll_here("rtagpu_cuda.dll");   // 1.3.10 起正式包内置（可选组件）
-        // 2026-10-23（协作者交回 CUDA DLL 后）：光看"文件在不在"会骗人 ——
-        //   把 rtagpu_cuda.dll 放在 AMD 机器上也有文件，但 rta_gpu_available() 返回 0。
-        //   这里真加载一次并调用该导出函数，给 UI 一个"在位但本机不可用"的如实状态。
-        auto dll_usable = [](const char* n) -> bool {
-            const std::string p = path_in_exe_dir(n);
-            const DWORD a = GetFileAttributesA(p.c_str());
-            if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
-            HMODULE h = ::LoadLibraryA(p.c_str());
-            if (!h) return false;
-            using AvailFn = int (*)();
-            AvailFn fn = (AvailFn)(void*)::GetProcAddress(h, "rta_gpu_available");
-            const bool usable = (fn != nullptr) && (fn() != 0);
-            ::FreeLibrary(h);
-            return usable;
-        };
-        const bool cuda_usable = dll_usable("rtagpu_cuda.dll");
+        const auto gpu = rta::dsp::gpu_status_snapshot();
+        const bool gpuInUse = ps.playing.load() && (ps.gpu_resampled() || ps.gpuConvUsed.load());
         std::ostringstream j;
         j << "{\"ok\":true"
-          << ",\"vendor\":\"" << jesc(rta::dsp::gpu_vendor()) << "\""
-          << ",\"amd\":" << (amd ? "true" : "false")
-          << ",\"cuda\":" << (cuda ? "true" : "false")
-          << ",\"cudaUsable\":" << (cuda_usable ? "true" : "false")
-          << ",\"hip\":" << (hip ? "true" : "false")
-          << ",\"available\":" << (rta::dsp::GpuBridge::instance().available() ? "true" : "false")
-          << ",\"status\":\"" << jesc(rta::dsp::GpuBridge::instance().status()) << "\"}";
+          << ",\"vendor\":\"" << rta::dsp::gpu_vendor_name(gpu.vendor) << "\""
+          << ",\"amd\":" << (dll_here(rta::dsp::kHipGpuDll) ? "true" : "false")
+          << ",\"cuda\":" << (dll_here(rta::dsp::kCudaGpuDll) ? "true" : "false")
+          << ",\"cudaUsable\":" << (gpu.cudaState == rta::dsp::GpuProbeState::Available ? "true" : "false")
+          << ",\"cudaProbeState\":\"" << rta::dsp::gpu_probe_state_name(gpu.cudaState) << "\""
+          << ",\"hip\":" << (dll_here("amdhip64_7.dll") ? "true" : "false")
+          << ",\"available\":" << (gpu.available() ? "true" : "false")
+          << ",\"currentPlaybackUsesGpu\":" << (gpuInUse ? "true" : "false")
+          << ",\"probeState\":\"" << rta::dsp::gpu_probe_state_name(gpu.state) << "\""
+          << ",\"status\":\"" << jesc(gpu.status) << "\"}";
         return j.str();
     }
 
@@ -17216,6 +20398,33 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
 
     if (rq.path.rfind("/api/signal", 0) == 0) {
         ct = "application/json; charset=utf-8";
+        if (g_cdActive.load()) {
+            std::string path;
+            { std::lock_guard<std::mutex> lock(ps.mtx); path = g_cdPath; }
+            const auto cd = cd_state();
+            std::ostringstream signal;
+            signal << R"({"ok":true,"cd":true,"cdNoDsp":true,"codec":"CD-DA","inRate":44100,"inBits":16,"inCh":2,"outMode":"pcm","cdSourceRate":44100,"cdClockVerified":false,"gpu":false,"gpuUsed":false,"eq":false)"
+                   << ",\"src\":\"" << jesc(path) << "\""
+                   << ",\"cdTransport\":\"" << cd.transport() << "\""
+                   << ",\"outAccess\":\"" << cd.outputAccess() << "\""
+                   << ",\"outBackend\":\"" << cd.outputBackend() << "\""
+                   << ",\"cdTitle\":\"" << jesc(cd.title) << "\""
+                   << ",\"cdCanSeek\":" << (cd.canSeek() ? "true" : "false")
+                   << ",\"outDeviceName\":\"" << jesc(cd.renderEndpointName) << "\""
+                   << ",\"outShared\":" << (cd.usesSharedPcm() ? "true" : "false")
+                   << ",\"outRate\":" << cd.renderRate << ",\"outBits\":" << cd.renderBits
+                   << ",\"outContainerBits\":" << cd.renderContainerBits << ",\"outChannels\":" << cd.renderChannels
+                   << ",\"outFormat\":\"" << jesc(cd.renderFormat) << "\""
+                   << ",\"cdOutputEndpoint\":\"" << jesc(cd.renderEndpoint) << "\""
+                   << ",\"cdOutputName\":\"" << jesc(cd.renderEndpointName) << "\""
+                   << ",\"resample\":" << (cd.resamples() ? "true" : "false")
+                   << ",\"bitPerfect\":\"" << cd.bitPerfect() << "\""
+                   << ",\"bitPerfectWhy\":\"" << jesc(cd.bitPerfectWhy()) << "\""
+                   << ",\"volume\":" << cd.volumeDbObserved
+                   << R"(,"note":"CD 直接读取音轨。保留数字曲目的均衡与升频设置。")";
+            const auto fields = signal.str();
+            return fields + ",\"path\":" + fields + "}}";
+        }
         std::lock_guard<std::mutex> lk(ps.mtx);
         if (ps.signal.empty()) return "{\"ok\":false}";
         const long long dspCnt = ps.dspChunks.load();
@@ -17245,8 +20454,18 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         if (!s.empty() && s.back() == '}') {
             s.pop_back();
             std::ostringstream dyn;
+            const auto& backend = ps.actualOutBackend;
+            const char* access = backend=="wasapi-shared" ? "shared" : backend=="wasapi-exclusive" ? "exclusive" : "";
+            dyn << ",\"outAccess\":\"" << access << "\""
+                << ",\"outBackend\":\"" << jesc(backend) << "\""
+                << ",\"outDeviceName\":\"" << jesc(ps.actualOutDevice) << "\"";
             if (s.find("\"twoStageRequested\":") != std::string::npos) {
+                const auto gpu = rta::dsp::gpu_status_snapshot(ps.playbackGpuVendor);
                 dyn << ",\"resamplerObserved\":" << (ps.resamplerObserved.load() ? "true" : "false")
+                    << ",\"gpuAvailable\":" << (gpu.available() ? "true" : "false")
+                    << ",\"gpuProbeState\":\"" << rta::dsp::gpu_probe_state_name(gpu.state) << "\""
+                    << ",\"gpuVendor\":\"" << rta::dsp::gpu_vendor_name(gpu.vendor) << "\""
+                    << ",\"gpuStatus\":\"" << jesc(gpu.status) << "\""
                     << ",\"twoStage\":" << (ps.twoStageObserved.load() ? "true" : "false")
                     << ",\"taps\":" << ps.resamplerCoefficientCount.load()
                     << ",\"stage1TapsPerPhase\":" << ps.resamplerStage1T.load()
@@ -17277,8 +20496,8 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 //   gpuUsed     = 二者之一（旧字段 irGpu 仍是"用户勾了卷积走 GPU"的设置值，
                 //                 两者并存：irGpu=true & convGpu=false 表示勾了但没跑起来）
                 << ",\"convGpu\":" << (ps.gpuConvUsed.load() ? "true" : "false")
-                << ",\"gpuResample\":" << (ps.gpu ? "true" : "false")
-                << ",\"gpuUsed\":" << ((ps.gpu || ps.gpuConvUsed.load()) ? "true" : "false")
+                << ",\"gpuResample\":" << (ps.gpu_resampled() ? "true" : "false")
+                << ",\"gpuUsed\":" << ((ps.gpu_resampled() || ps.gpuConvUsed.load()) ? "true" : "false")
                 << "}";
             s += dyn.str();
         }
@@ -17412,27 +20631,37 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
 
     if (rq.path.rfind("/api/volume", 0) == 0) {
         ct = "application/json; charset=utf-8";
-        const size_t q = rq.path.find("?db=");
-        if (q == std::string::npos) {
+        const auto params = roomcorr_params(rq);
+        const auto volume = params.find("db");
+        if (volume == params.end()) {
             rta::net::webui_set_status(400);
             return "{\"ok\":false,\"error\":\"缺少 db 参数：必须明确提供 -120..+20 dB 音量\"}";
         }
         double db = 0.0;
-        if (q != std::string::npos) {
-            // ★ F34：非法数字必须明确失败、且**不改状态**（旧实现会把 NaN 存进去）
-            const std::string raw = urlDecode(rq.path.substr(q + 4));
-            if (!parse_num_strict(raw, db)) {
-                rta::net::webui_set_status(400);
-                return "{\"ok\":false,\"error\":\"db 参数非法：必须是有限数字（范围 -120..+20 dB）\"}";
-            }
-            if (db > 20.0) db = 20.0;
-            if (db < -120.0) db = -120.0;
+        if (!parse_num_strict(volume->second, db)) {
+            rta::net::webui_set_status(400);
+            return "{\"ok\":false,\"error\":\"db 参数非法：必须是有限数字（范围 -120..+20 dB）\"}";
         }
+        db = std::clamp(db, -120.0, 20.0);
         std::lock_guard<std::mutex> sessionLock(ps.sessionMx);
-        std::lock_guard<std::mutex> volumeLock(ps.mtx);
-        if (!write_live_volume_locked(db)) {
+        const auto expected = params.find("ifRevision");
+        if (expected != params.end() && expected->second != std::to_string(ps.mobileHandoffEpoch.load())) {
             rta::net::webui_set_status(409);
-            return "{\"ok\":false,\"error\":\"原始 DSD 码流不支持软件音量；请使用设备音量，或切换到支持音量处理的 DoP。\",\"volumeWritable\":false,\"rawVolumeLocked\":true,\"db\":0}";
+            return R"({"ok":false,"error":"当前曲目已变化，请刷新播放状态后重试。"})";
+        }
+        if (g_cdActive.load()) {
+            if (!g_cdPcmActive.load()) return cd_error_reply("当前 CD 播放状态无法调整软件音量。");
+            const auto active = cd_snapshot();
+            if (expected != params.end() && expected->second != std::to_string(active.revision))
+                return cd_error_reply("当前曲目已变化，请刷新播放状态后重试。");
+            if (!g_cdPcm.setVolume(db, active.disc.track))
+                return cd_error_reply("当前 CD 播放状态无法调整软件音量。");
+        } else {
+            std::lock_guard<std::mutex> volumeLock(ps.mtx);
+            if (!write_live_volume_locked(db)) {
+                rta::net::webui_set_status(409);
+                return "{\"ok\":false,\"error\":\"原始 DSD 码流不支持软件音量；请使用设备音量，或切换到支持音量处理的 DoP。\",\"volumeWritable\":false,\"rawVolumeLocked\":true,\"db\":0}";
+            }
         }
         char nb[32];
         std::snprintf(nb, sizeof(nb), "%.6f", db);      // 保证是合法 JSON 数字
@@ -17441,18 +20670,20 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
 
     if (rq.path.rfind("/api/seek", 0) == 0) {
         ct = "application/json; charset=utf-8";
+        const auto params = roomcorr_params(rq);
+        const auto position = params.find("pos");
         double frac = 0.0;
-        const size_t q = rq.path.find("?pos=");
-        if (q != std::string::npos) {
-            // ★ F34：同一套严格解析（NaN 会让下面两句夹紧全部失效，跳转到垃圾位置）
-            const std::string raw = urlDecode(rq.path.substr(q + 5));
-            if (!parse_num_strict(raw, frac)) {
-                rta::net::webui_set_status(400);
-                return "{\"ok\":false,\"error\":\"pos 参数非法：必须是 0..1 的有限数字\"}";
-            }
+        if (position != params.end() && !parse_num_strict(position->second, frac)) {
+            rta::net::webui_set_status(400);
+            return "{\"ok\":false,\"error\":\"pos 参数非法：必须是 0..1 的有限数字\"}";
         }
-        if (frac < 0.0) frac = 0.0;
-        if (frac > 1.0) frac = 1.0;
+        frac = std::clamp(frac, 0.0, 1.0);
+        std::lock_guard<std::mutex> handoffSession(ps.sessionMx);
+        const auto expected = params.find("ifRevision");
+        if (expected != params.end() && expected->second != std::to_string(ps.mobileHandoffEpoch.load())) {
+            rta::net::webui_set_status(409);
+            return R"({"ok":false,"error":"当前曲目已变化，请刷新播放进度后重试。"})";
+        }
         // 后端 = UPnP（261024-01 #9）：进度条跳转转交投放会话（worker 里发 AVTransport Seek REL_TIME）。
         // 时长未知（渲染器还没报）时不瞎跳，如实返回。
         if (g_upnpPlayer.load()) {
@@ -17463,6 +20694,20 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             }
             return "{\"ok\":true,\"upnp\":true,\"skipped\":true}";
         }
+        if (g_cdActive.load()) {
+            const auto active = cd_snapshot();
+            if (expected != params.end() && expected->second != std::to_string(active.revision))
+                return cd_error_reply("当前曲目已变化，请刷新播放进度后重试。");
+            if (!active.disc.canSeek()) return cd_error_reply("当前 CD 播放路径不支持进度条定位。");
+            if (!g_cdPcm.seekFraction(frac, active.disc.track)) {
+                const auto failed = cd_state();
+                return cd_error_reply(failed.error.empty() ? "CD 定位失败，光驱可能尚未就绪。" : failed.error);
+            }
+            const auto positioned = cd_state();
+            return "{\"ok\":true,\"cd\":true,\"paused\":" + std::string(positioned.paused ? "true" : "false")
+                + ",\"pos\":" + std::to_string(positioned.positionSeconds()) + "}";
+        }
+        ps.mobileHandoffEpoch.fetch_add(1);
         ps.seekReq.store(frac);
         return "{\"ok\":true}";
     }
@@ -17477,25 +20722,27 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             rta::net::CastManager::instance().set_paused(on != 0);
             return std::string("{\"ok\":true,\"paused\":") + ((on != 0) ? "true" : "false") + ",\"upnp\":true}";
         }
-        // CD 音轨走 MCI，ps.pauseReq 只对本地播放线程有效；旧实现把 CD 的暂停
-        // 请求丢进一个没有播放线程消费的标志 ⟹ UI 有反应、CD 照放。这里直接投 MCI。
+        std::lock_guard<std::mutex> handoffSession(ps.sessionMx);
+        // The active CD transport acknowledges the pause before reporting success.
         if (g_cdActive.load()) {
-            if (on != 0) g_cdPlayer.pause(); else g_cdPlayer.resume();
+            const bool paused = on != 0;
+            const bool changed = g_cdPcmActive.load() ? g_cdPcm.setPaused(paused)
+                : (paused ? g_cdPlayer.pause() : g_cdPlayer.resume());
+            if (!changed) {
+                const auto failed = cd_state();
+                return cd_error_reply(failed.error.empty() ? "CD 未能切换暂停状态。" : failed.error);
+            }
             return std::string("{\"ok\":true,\"paused\":") + ((on != 0) ? "true" : "false") + ",\"cd\":true}";
         }
+        ps.mobileHandoffEpoch.fetch_add(1);
         ps.pauseReq.store(on != 0);
         return std::string("{\"ok\":true,\"paused\":") + ((on != 0) ? "true" : "false") + "}";
     }
 
     if (rq.path.rfind("/api/stop", 0) == 0) {
         ct = "application/json; charset=utf-8";
-        // CD 音轨：MCI 停播 + 关设备，然后照常走下面的管线停止（两条路互不干扰）
-        if (g_cdActive.exchange(false)) {
-            g_cdPlayer.close();   // 内部投到 MCI 工作线程
-            play_log("CDSTOP mci");
-        }
-        // ★ F05：停止请求同样走会话锁
         std::lock_guard<std::mutex> lkSession(ps.sessionMx);
+        if (!close_cd_locked("stop")) return cd_busy_reply();
         ps.pauseReq.store(false);
         ps.seekReq.store(-1.0);
         ps.session_stop_join_locked();
@@ -17528,6 +20775,9 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 ps.paused.store(false);
             }
         }
+        const bool cdMode = g_cdActive.load();
+        const auto activeCd = cdMode ? cd_snapshot() : CdSnapshot{};
+        const auto& cd = activeCd.disc;
         std::lock_guard<std::mutex> lk(ps.mtx);
         // 2026-10-29（261029-01 #11）：投放中每轮跟随真实探测结果，别让底栏停在旧结论上；
         // 投放失败原因也不许被吞（旧实现 running=false 之后 error 直接消失）。
@@ -17540,38 +20790,44 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         std::ostringstream j;
         const size_t pl2 = ps.played.load(), tt = ps.total.load();
         // CD 音轨（MCI）模式：状态全部来自 MCI，不能拿上一首本地播放的残留值冒充
-        const bool cdMode = g_cdActive.load();
-        bool  cdPlaying = false, cdPaused = false; long long cdPosMs = 0, cdLenMs = 0;
+        bool  cdPlaying = false, cdPaused = false;
         int   cdTracks = 0, cdTrackNo = 0;
         std::string cdTitle;
-        static std::string cdRawMode, cdRawPos;
+        std::string cdRawMode, cdRawPos;
         if (cdMode) {
             // state() 内部把查询投到 MCI 工作线程（alias 是线程局部的，不能在 HTTP 线程直接查）
-            const rta::audio::CdaState cs = g_cdPlayer.state();
+            const auto& cs = cd;
             cdPlaying = cs.playing;
             cdPaused  = cs.paused;
             cdTitle   = cs.title;
-            cdPosMs   = cs.posMs;
-            cdLenMs   = cs.lenMs;
             cdTracks  = cs.tracks;
             cdTrackNo = cs.track;
             cdRawMode = cs.rawMode;
             cdRawPos  = cs.rawPos;
         }
-        const uint32_t timelineRate = ps.timelineRate ? ps.timelineRate : (uint32_t)std::max(0.0, ps.outRate);
-        const double pos = cdMode ? (double)cdPosMs / 1000.0
+        const bool cloudPreparing = !cdMode && !castMode && ps.playing.load() &&
+            rta::platform::CloudCore::isSource(ps.current) &&
+            (ps.actualOutBackend.empty() || (pl2==0 && !ps.paused.load()));
+        const uint32_t timelineRate = cloudPreparing ? 0 :
+            (ps.timelineRate ? ps.timelineRate : (uint32_t)std::max(0.0, ps.outRate));
+        const double pos = cdMode ? cd.positionSeconds()
                                     : (castMode ? castSt.positionSec
                                                 : (timelineRate > 0 ? (double)pl2 / timelineRate : 0.0));
-        const double dur = cdMode ? (double)cdLenMs / 1000.0
+        const double dur = cdMode ? cd.durationSeconds()
                                     : (castMode ? castSt.durationSec
                                                 : (timelineRate > 0 ? (double)tt / timelineRate : 0.0));
-        const bool playingStat = cdMode ? (cdPlaying || cdPaused) : (castMode ? true : ps.playing.load());
+        const bool playingStat = cdMode ? (cdPlaying || cdPaused) : (castMode ? true : ps.playing.load() && !cloudPreparing);
         const bool pausedStat = cdMode ? cdPaused : (castMode ? castSt.paused : ps.paused.load());
-        const std::string curStat = castMode ? castSt.sourceFile : ps.current;
-        const std::string errStat = castMode ? castSt.error : ps.error;
+        const std::string curStat = cdMode ? activeCd.path : castMode ? castSt.sourceFile : ps.current;
+        const std::string errStat = cdMode ? cd.error : castMode ? castSt.error : ps.error;
         // CD 是红皮书标准：44100 Hz / 16 bit / 2ch
-        const uint32_t rateStat = cdMode ? 44100u : (castMode ? castSt.sampleRate : ps.outRate);
-        const int bitsStat = cdMode ? 16 : (castMode ? castSt.bits : ps.outBits);
+        const uint32_t rateStat = cdMode ? cd.renderRate : (castMode ? castSt.sampleRate : cloudPreparing ? 0 : ps.outRate);
+        const int bitsStat = cdMode ? cd.renderBits : (castMode ? castSt.bits : cloudPreparing ? 0 : ps.outBits);
+        const auto outBackend = cdMode ? cd.outputBackend()
+            : castMode ? std::string("upnp") : playingStat ? ps.actualOutBackend : std::string{};
+        const char* outAccess = outBackend=="wasapi-shared" ? "shared" : outBackend=="wasapi-exclusive" ? "exclusive" : "";
+        const auto outDevice = cdMode ? cd.renderEndpointName : castMode ? castSt.device
+            : playingStat ? ps.actualOutDevice : std::string{};
         // 2026-10-24（用户 261024-04 #8）：GPU 语义拆分。组合语义的唯一事实源 =
         // rta::meta::playback_gpu_flags（src/meta/statusflags.h，带真值表与单测）：
         //   gpu         = GPU 可用性（与本次播放无关，旧字段名保留）
@@ -17579,21 +20835,37 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         //   gpuResample / gpuConv = 两条路径各自的实测结果
         // 投放（UPnP）模式下渲染在远端设备上，本地这两个实测标志必须归零 ——
         // 否则会拿"上一首本地播放"的残留值冒充本次远程播放的事实。
+        const auto gpu = rta::dsp::gpu_status_snapshot();
         rta::meta::PlaybackGpuInput gpuIn;
-        gpuIn.gpuAvailable = rta::dsp::GpuBridge::instance().available();
-        gpuIn.resampleGpu  = castMode ? false : ps.gpu;
-        gpuIn.convGpu      = castMode ? false : ps.gpuConvUsed.load();
+        gpuIn.gpuAvailable = !cdMode && gpu.available();
+        gpuIn.resampleGpu  = !(castMode || cdMode) && ps.gpu_resampled();
+        gpuIn.convGpu      = (castMode || cdMode) ? false : ps.gpuConvUsed.load();
         const rta::meta::PlaybackGpuFlags gpuF = rta::meta::playback_gpu_flags(gpuIn);
         const ProcMemInfo memNow = proc_mem();   // 内存遥测（大文件卡死判据：峰值内存）
         j << "{\"ok\":true"
           << ",\"wsMb\":" << memNow.wsMb
+          << ",\"coverEditRevision\":" << g_cover_edit_epoch.load()
+          << ",\"lyricEditRevision\":" << g_lyric_edit_epoch.load()
           << ",\"wsPeakMb\":" << memNow.peakMb
           << ",\"playing\":" << (playingStat ? "true" : "false")
+          << ",\"cloudPreparing\":" << (cloudPreparing ? "true" : "false")
+          << ",\"cloudBytes\":" << ps.cloudBytes << ",\"cloudTotal\":" << ps.cloudTotal
+          << ",\"cloudCacheReused\":" << (ps.cloudCacheReused ? "true" : "false")
           << ",\"cd\":" << (cdMode ? "true" : "false")
           << ",\"cdTrack\":" << cdTrackNo
           << ",\"cdTracks\":" << cdTracks
           << ",\"cdNoDsp\":" << (cdMode ? "true" : "false")
+          << ",\"cdSourceRate\":" << (cdMode ? 44100 : 0)
+          << ",\"cdClockVerified\":false"
           << ",\"cdRawMode\":\"" << jesc(cdRawMode) << "\""
+          << ",\"cdTransport\":\"" << (cdMode ? cd.transport() : "") << "\""
+          << ",\"cdCanSeek\":" << (cdMode && cd.canSeek() ? "true" : "false")
+          << ",\"seekWritable\":" << ((cdMode ? cd.canSeek() : playingStat && !ps.rlnetOutput && dur > 0.0) ? "true" : "false")
+          << ",\"cdRevision\":\"" << (cdMode ? std::to_string(activeCd.revision) : "") << "\""
+          << ",\"cdRenderedFrames\":" << (cdMode ? cd.renderedFrames : 0)
+          << ",\"cdSharedMixRate\":" << (cdMode ? cd.renderRate : 0)
+          << ",\"cdOutputEndpoint\":\"" << jesc(cd.renderEndpoint) << "\""
+          << ",\"cdOutputName\":\"" << jesc(cd.renderEndpointName) << "\""
           << ",\"cdRawPos\":\"" << jesc(cdRawPos) << "\""
           << ",\"cdTitle\":\"" << jesc(cdTitle) << "\""
           << ",\"current\":\"" << jesc(curStat) << "\""
@@ -17601,33 +20873,44 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
           << ",\"cueEnd\":" << ((castMode||cdMode)?-1:ps.activeCueEnd)
           << ",\"queueIndex\":" << ((castMode||cdMode||ps.activeQueueIndex==std::string::npos)?-1LL:(long long)ps.activeQueueIndex)
           << ",\"error\":\"" << jesc(errStat) << "\""
-          << ",\"info\":\"" << jesc(ps.info) << "\""
+          << ",\"info\":\"" << jesc(cdMode ? std::string{} : ps.info) << "\""
           << ",\"paused\":" << (pausedStat ? "true" : "false")
-          << ",\"rawVolumeLocked\":" << (playingStat && ps.rawVolumeLocked ? "true" : "false")
-          << ",\"volumeWritable\":" << (playingStat && ps.rawVolumeLocked ? "false" : "true")
+          << ",\"rawVolumeLocked\":" << (!cdMode && playingStat && ps.rawVolumeLocked ? "true" : "false")
+          << ",\"volumeWritable\":" << ((cdMode ? cd.canSeek() : !(playingStat && ps.rawVolumeLocked)) ? "true" : "false")
           << ",\"pos\":" << pos
           << ",\"dur\":" << dur
           // 2026-11-02：共享输出（含独占失败回退）—— 界面据此给一次性提示，
           // 并让底栏「bit-perfect」结论与原因跟实际输出模式一致。
-          << ",\"outShared\":" << (g_outShared.load() ? "true" : "false")
+          << ",\"outShared\":" << (outBackend=="wasapi-shared" ? "true" : "false")
+          << ",\"outAccess\":\"" << outAccess << "\""
+          << ",\"outBackend\":\"" << jesc(outBackend) << "\""
+          << ",\"outDeviceName\":\"" << jesc(outDevice) << "\""
+          << ",\"inRate\":" << (cdMode ? 44100 : !castMode && playingStat ? ps.actualInRate : 0)
           << ",\"qa\":" << ([&]{ const char* v = std::getenv("RLPLAYER_QA"); return (v && v[0] && std::string(v) != "0"); }() ? "true" : "false")
           << ",\"outRate\":" << rateStat
           << ",\"outBits\":" << bitsStat
+          << ",\"outChannels\":" << (ps.rlnetOutput ? ps.rlnetChannels : cd.renderChannels)
+          << ",\"outContainerBits\":" << (ps.rlnetOutput ? ps.rlnetContainerBits : cd.renderContainerBits)
+          << ",\"outFormat\":\"" << jesc(cd.renderFormat) << "\""
+          << ",\"resample\":" << (cdMode && cd.resamples() ? "true" : "false")
           << ",\"quantizationBits\":" << ((!playingStat||castMode||cdMode)?0:ps.quantizationBits.load())
           << ",\"pcmShaper\":\"" << (playingStat&&!castMode&&!cdMode&&ps.pcmObserved.load()?rta::dsp::shaper_name((rta::dsp::Shaper)ps.pcmShaper.load()):"") << "\""
-          << ",\"volumeDbObserved\":" << ps.volumeDbObserved.load()
+          << ",\"volumeDbObserved\":" << (cdMode ? cd.volumeDbObserved : ps.volumeDbObserved.load())
           << ",\"crossfeed\":" << (playingStat&&!castMode&&!cdMode&&ps.crossfeedUsed.load()?"true":"false")
           // ReplayGain（261027-01 #2）：rg = 模式（off/track/album），rgDb = 本次实际乘的 dB，
           // rgClip = 是否被防削波改过。mode=off 时 rgDb 必须是 0（= 一个样本都没碰）。
-          << ",\"rg\":\"" << jesc(castMode ? std::string("off") : ps.rgMode) << "\""
-          << ",\"rgDb\":" << (castMode ? 0.0 : ps.rgDb)
-          << ",\"rgClip\":" << ((!castMode && ps.rgClip) ? "true" : "false")
+          << ",\"rg\":\"" << jesc((castMode || cdMode) ? std::string("off") : ps.rgMode) << "\""
+          << ",\"rgDb\":" << ((castMode || cdMode) ? 0.0 : ps.rgDb)
+          << ",\"rgClip\":" << ((!castMode && !cdMode && ps.rgClip) ? "true" : "false")
           << ",\"gpu\":" << (gpuF.gpu ? "true" : "false")
+          << ",\"gpuProbeState\":\"" << rta::dsp::gpu_probe_state_name(gpu.state) << "\""
+          << ",\"gpuCudaProbeState\":\"" << rta::dsp::gpu_probe_state_name(gpu.cudaState) << "\""
+          << ",\"gpuPreference\":\"" << rta::dsp::gpu_vendor_name(gpu.vendor) << "\""
           << ",\"gpuUsed\":" << (gpuF.gpuUsed ? "true" : "false")
           << ",\"gpuResample\":" << (gpuF.gpuResample ? "true" : "false")
           << ",\"gpuConv\":" << (gpuF.gpuConv ? "true" : "false")
-          << ",\"volDb\":" << ps.volDb.load()
-          << ",\"startDb\":" << ps.startDb.load()
+          << ",\"volDb\":" << (cdMode && cd.renderRate ? cd.volumeDb : ps.volDb.load())
+          << ",\"startDb\":" << (cdMode && cd.renderRate ? cd.startDb : ps.startDb.load())
           << ",\"pad\":" << ps.dbgPad.load() << ",\"skips\":" << ps.dbgSkips.load()
           << ",\"w0\":" << g_dbgW0.load() << ",\"wr\":" << g_dbgWr.load()
           << ",\"peak\":" << g_dbgPeak.load() << ",\"clip\":" << g_dbgClip.load()
@@ -17649,20 +20932,20 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
           << ",\"scanMs\":" << Library::instance().lastScanMs()
           // 2026-10-23（用户 261023-02 #1）：status 也带上 bit-perfect 结论，
           // 让底栏徽标不用额外请求 /api/signal 就能显示（轮询已经是 400ms 一次）。
-          << ",\"bitPerfect\":\"" << jesc(ps.bpState) << "\""
-          << ",\"bitPerfectWhy\":\"" << jesc(ps.bpWhy) << "\""
+          << ",\"bitPerfect\":\"" << jesc(cdMode ? cd.bitPerfect() : ps.bpState) << "\""
+          << ",\"bitPerfectWhy\":\"" << jesc(cdMode ? cd.bitPerfectWhy() : ps.bpWhy) << "\""
           // ---- 输出格式自证（用户 261025-02 #2/#4/#5）----
           // 底栏只拿到 outRate 时，DoP 的载波率（DSD128 48k 族 = 384000）必然被误读成"PCM 升频"。
           // 这五个字段是唯一的真相源：outMode=dop + dsdRate=6144000 就能一眼看出是真 DSD。
-          << ",\"outMode\":\"" << jesc(castMode ? std::string("pcm") : ps.outMode) << "\""
-          << ",\"dsd\":" << (castMode ? 0 : ps.outDsdLevel)
-          << ",\"dsdRate\":" << (castMode ? 0u : ps.outDsdRate)
-          << ",\"modFamily\":\"" << jesc(castMode ? std::string() : ps.outModFamily) << "\""
-          << ",\"modOrder\":" << (castMode ? 0 : ps.outModOrder)
+          << ",\"outMode\":\"" << jesc((castMode||cdMode) ? std::string("pcm") : ps.outMode) << "\""
+          << ",\"dsd\":" << ((castMode||cdMode) ? 0 : ps.outDsdLevel)
+          << ",\"dsdRate\":" << ((castMode||cdMode) ? 0u : ps.outDsdRate)
+          << ",\"modFamily\":\"" << jesc((castMode||cdMode) ? std::string() : ps.outModFamily) << "\""
+          << ",\"modOrder\":" << ((castMode||cdMode) ? 0 : ps.outModOrder)
           << ",\"fallbackWhy\":\""
           << jesc(castMode
                   ? std::string("UPnP 投放：输出格式与采样率由远端渲染器决定（本机 DSP 未介入，无法自证）")
-                  : ps.outFallbackWhy) << "\"";
+                  : (cdMode ? std::string{} : ps.outFallbackWhy)) << "\"";
         const MetaSettings msStat = meta_settings_load();
         bool hasKeyStat = false;
         {
@@ -17951,7 +21234,271 @@ static void filter_prewarm_bg() {
     });
 }
 
+// 2026-11-19：启动横幅里的端点枚举与 GPU 探测都属于"可选能力"。
+// 探针在个别机器上会崩（HIP 运行库/音频驱动），绝不能因此让播放器起不来：
+// 用 SEH 各包一层，失败就按 0 / 不可用记录，进程继续。
+static std::atomic<bool> g_endpointProbeFault{false};
+static size_t endpoints_count_raw() { return rta::audio::WasapiOutput::enumerate().size(); }
+static size_t endpoints_count_guarded() {
+#if defined(_MSC_VER)
+    __try { return endpoints_count_raw(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { g_endpointProbeFault.store(true); return 0; }
+#else
+    return endpoints_count_raw();
+#endif
+}
+
+#include <bcrypt.h>
+#include <iphlpapi.h>
+#include "net/mobile_remote.h"
+
+// ================= 3.5.9 性能与核心 =================
+static std::string perf_power_backup_path() { return path_in_exe_dir("rlplayer-perf-power.txt"); }
+static std::string perf_iso_backup_path() { return path_in_exe_dir("rlplayer-perf-isolation.txt"); }
+
+static uint64_t perf_parse_mask(const std::string& text, bool& ok) {
+    ok = false;
+    if (text.empty() || text == "auto") { ok = true; return rta::platform::all_cpu_mask(); }
+    errno = 0;
+    char* end = nullptr;
+    const bool prefixed = text.rfind("0x", 0) == 0 || text.rfind("0X", 0) == 0;
+    const unsigned long long v = std::strtoull(text.c_str(), &end, prefixed ? 0 : 16);
+    if (errno != 0 || !end || *end != 0 || v == 0) return 0;
+    const uint64_t mask = (uint64_t)v & rta::platform::all_cpu_mask();
+    if (!mask) return 0;
+    ok = true;
+    return mask;
+}
+
+static int perf_pick_audio_core(uint64_t mask, bool autoMode) {
+    // 自动：优先 Core1 的主逻辑 CPU（CPU2），保持历史默认；手动：取所选最后一个
+    // 物理核的主逻辑 CPU，不再让用户单独选“播放线程核心”。
+    if (autoMode) {
+        if (rta::platform::mask_has(mask, 2)) return 2;
+        return rta::platform::first_cpu(mask);
+    }
+    int chosen = -1;
+    for (const auto& c : rta::platform::physical_cores()) {
+        if (!(mask & c.mask) || c.logical.empty()) continue;
+        const int primary = c.logical.front();
+        if (rta::platform::mask_has(mask, primary)) chosen = primary;
+    }
+    return chosen >= 0 ? chosen : rta::platform::first_cpu(mask);
+}
+
+static void perf_ecoqos_off() {
+    PROCESS_POWER_THROTTLING_STATE st{};
+    st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    st.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    st.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof(st));
+}
+
+static std::string perf_status_json() {
+    std::lock_guard<std::mutex> lk(g_perfMx);
+    const uint64_t all = rta::platform::all_cpu_mask();
+    DWORD_PTR procMask = 0, sysMask = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask);
+    const std::string pb = perf_power_backup_path();
+    const std::string ib = perf_iso_backup_path();
+    const auto ps = rta::platform::power_status(pb);
+    std::ostringstream j;
+    j << "{\"ok\":true,\"elevated\":" << (rta::platform::is_elevated() ? "true" : "false")
+      << ",\"processMask\":\"" << rta::platform::mask_hex((uint64_t)procMask) << "\""
+      << ",\"allMask\":\"" << rta::platform::mask_hex(all) << "\""
+      << ",\"audioCore\":" << g_perfAudioCore.load()
+      << ",\"config\":{\"power\":\"" << jesc(conf_get("perf_power", "off"))
+      << "\",\"cores\":\"" << jesc(conf_get("perf_cores", "auto"))
+      << "\",\"coreMask\":\"" << rta::platform::mask_hex((uint64_t)procMask)
+      << "\",\"isolate\":" << (conf_get("perf_isolate", "0") == "1" ? "true" : "false") << "}"
+      << ",\"power\":{\"activeGuid\":\"" << jesc(ps.activeGuid) << "\""
+      << ",\"lockActive\":" << (ps.lockActive ? "true" : "false")
+      << ",\"mode\":\"" << jesc(ps.mode) << "\""
+      << ",\"baseMhz\":" << ps.baseMhz
+      << ",\"minAc\":" << ps.minAc << ",\"maxAc\":" << ps.maxAc << ",\"boost\":" << ps.boost
+      << ",\"backup\":" << (ps.backup ? "true" : "false") << "}"
+      << ",\"isolation\":{\"active\":" << (rta::platform::isolation_count(ib) > 0 ? "true" : "false")
+      << ",\"moved\":" << rta::platform::isolation_count(ib) << "}"
+      << ",\"topology\":[";
+    const auto cores = rta::platform::physical_cores();
+    for (size_t i = 0; i < cores.size(); ++i) {
+        if (i) j << ",";
+        j << "{\"core\":" << cores[i].index << ",\"efficiency\":" << cores[i].efficiency
+          << ",\"mask\":\"" << rta::platform::mask_hex(cores[i].mask) << "\",\"logical\":[";
+        for (size_t k = 0; k < cores[i].logical.size(); ++k) {
+            if (k) j << ",";
+            j << cores[i].logical[k];
+        }
+        j << "]}";
+    }
+    j << "],\"warning\":\"" << jesc("Windows 用户态只能做亲和性隔离；系统/内核/中断仍可能使用这些核心。") << "\"}";
+    return j.str();
+}
+
+static std::string perf_apply_api(const std::string& body) {
+    const auto f = preset_query("?" + body);
+    std::string mode = f.count("power") ? f.at("power") : "off";
+    if (mode != "off" && mode != "50" && mode != "80" && mode != "100" && mode != "boost") {
+        rta::net::webui_set_status(400);
+        return "{\"ok\":false,\"error\":\"power 必须是 off/50/80/100/boost\"}";
+    }
+    bool maskOk = false;
+    uint64_t mask = perf_parse_mask(f.count("cores") ? f.at("cores") : "auto", maskOk);
+    if (!maskOk || !mask) {
+        rta::net::webui_set_status(400);
+        return "{\"ok\":false,\"error\":\"cores 必须是 auto 或有效的十六进制掩码\"}";
+    }
+    const bool autoMode = !f.count("cores") || f.at("cores").empty() || f.at("cores") == "auto";
+    const int audio = perf_pick_audio_core(mask, autoMode);
+    const bool isolate = f.count("isolate") && (f.at("isolate") == "1" || f.at("isolate") == "true");
+    if ((mode != "off" || isolate) && !rta::platform::is_elevated()) {
+        rta::net::webui_set_status(403);
+        return "{\"ok\":false,\"error\":\"需要以管理员身份运行才能锁定电源方案或隔离其他进程\"}";
+    }
+    if (!SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)mask)) {
+        rta::net::webui_set_status(500);
+        return "{\"ok\":false,\"error\":\"SetProcessAffinityMask 失败\"}";
+    }
+    g_perfMask.store(mask);
+    g_perfAudioCore.store(audio);
+    perf_ecoqos_off();
+
+    std::string err;
+    const std::string pb = perf_power_backup_path();
+    const std::string ib = perf_iso_backup_path();
+    if (rta::platform::backup_exists(pb)) {
+        if (!rta::platform::power_restore(pb, err)) {
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"恢复旧电源方案失败：" + jesc(err) + "\"}";
+        }
+    }
+    if (mode != "off") {
+        if (!rta::platform::power_apply(mode, pb, err)) {
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"应用电源方案失败：" + jesc(err) + "\"}";
+        }
+    }
+    int moved = 0, skipped = 0;
+    if (isolate) {
+        if (!rta::platform::apply_isolation(mask, ib, moved, skipped, err)) {
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"实验性隔离失败：" + jesc(err) + "\"}";
+        }
+    } else {
+        int restored = 0;
+        rta::platform::restore_isolation(ib, restored, skipped, err);
+    }
+    std::map<std::string, std::string> kv;
+    kv["perf_power"] = mode;
+    kv["perf_cores"] = rta::platform::mask_hex(mask);
+    kv["perf_isolate"] = isolate ? "1" : "0";
+    std::string werr;
+    if (!preset_write_conf(kv, werr)) {
+        rta::net::webui_set_status(500);
+        return "{\"ok\":false,\"error\":\"设置已应用，但保存失败：" + jesc(werr) + "\"}";
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_perfMx);
+        g_perfPowerMode = mode;
+    }
+    return perf_status_json();
+}
+
+static std::string perf_restore_api() {
+    const std::string pb = perf_power_backup_path();
+    const std::string ib = perf_iso_backup_path();
+    if ((rta::platform::backup_exists(pb) || rta::platform::backup_exists(ib)) && !rta::platform::is_elevated()) {
+        rta::net::webui_set_status(403);
+        return "{\"ok\":false,\"error\":\"恢复电源方案/隔离需要管理员权限\"}";
+    }
+    std::string err;
+    if (rta::platform::backup_exists(pb)) {
+        if (!rta::platform::power_restore(pb, err)) {
+            rta::net::webui_set_status(500);
+            return "{\"ok\":false,\"error\":\"恢复电源方案失败：" + jesc(err) + "\"}";
+        }
+    }
+    int restored = 0, skipped = 0;
+    rta::platform::restore_isolation(ib, restored, skipped, err);
+    const uint64_t all = rta::platform::all_cpu_mask();
+    SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)all);
+    g_perfMask.store(all);
+    g_perfAudioCore.store(-1);
+    std::map<std::string, std::string> kv;
+    kv["perf_power"] = "off";
+    kv["perf_cores"] = "auto";
+    kv["perf_isolate"] = "0";
+    std::string werr;
+    preset_write_conf(kv, werr);
+    {
+        std::lock_guard<std::mutex> lk(g_perfMx);
+        g_perfPowerMode = "off";
+    }
+    return perf_status_json();
+}
+
+static bool g_perfShutdown = false;
+static void perf_shutdown() {
+    if (g_perfShutdown) return;
+    g_perfShutdown = true;
+    std::string err;
+    const std::string pb = perf_power_backup_path();
+    const std::string ib = perf_iso_backup_path();
+    if (rta::platform::backup_exists(pb)) rta::platform::power_restore(pb, err);
+    int r = 0, s = 0;
+    if (rta::platform::backup_exists(ib)) rta::platform::restore_isolation(ib, r, s, err);
+}
+
+static void perf_init() {
+    const uint64_t all = rta::platform::all_cpu_mask();
+    bool maskOk = false;
+    uint64_t mask = perf_parse_mask(conf_get("perf_cores", "auto"), maskOk);
+    if (!maskOk || !mask) mask = all;
+    if (!SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)mask)) {
+        play_log("PERF affinity failed, fallback all");
+        mask = all;
+        SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)mask);
+    }
+    g_perfMask.store(mask);
+    const bool autoMode = conf_get("perf_cores", "auto") == "auto";
+    const int audio = perf_pick_audio_core(mask, autoMode);
+    g_perfAudioCore.store(audio);
+    perf_ecoqos_off();
+    play_log("PERF init mask=" + rta::platform::mask_hex(mask) + " audio_core=" + std::to_string(audio) +
+             " elevated=" + (rta::platform::is_elevated() ? "1" : "0"));
+
+    std::string err;
+    const std::string pb = perf_power_backup_path();
+    const std::string ib = perf_iso_backup_path();
+    if (rta::platform::backup_exists(pb)) {
+        if (rta::platform::power_restore(pb, err)) play_log("PERF stale power restored");
+        else play_log("PERF stale power restore failed: " + err);
+    }
+    if (rta::platform::backup_exists(ib)) {
+        int r = 0, s = 0;
+        rta::platform::restore_isolation(ib, r, s, err);
+        play_log("PERF stale isolation restored=" + std::to_string(r));
+    }
+    const std::string pm = conf_get("perf_power", "off");
+    g_perfPowerMode = pm;
+    if ((pm == "50" || pm == "80" || pm == "100" || pm == "boost") && rta::platform::is_elevated()) {
+        if (!rta::platform::power_apply(pm, pb, err)) play_log("PERF power apply failed: " + err);
+        else play_log("PERF power applied mode=" + pm);
+    } else if (pm != "off") {
+        play_log("PERF power requested but not elevated");
+    }
+    std::atexit(perf_shutdown);
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--openlist-shutdown-worker")
+        return rta::platform::openlist_local::shutdownWorker();
+    if (argc == 5 && std::string_view(argv[1]) == "--openlist-stock-shutdown-worker")
+        return rta::platform::openlist_stock::shutdownWorker(argv[2], argv[3], argv[4]);
+    rta::platform::CloudCore::instance().setOpenListEndpointCheck(rta::platform::openlist_local::ownsEndpoint);
+    rta::platform::CloudCore::instance().setOpenListStockRuntime(rta::platform::openlist_stock::runtime,
+                                                               rta::platform::openlist_stock::available,
+                                                               rta::platform::openlist_stock::owns);
     // 2026-10-29（261029-01 #9 连带）：把投放链路日志接进播放日志。
     // 此前投放一行日志都没有，投流失败时日志里查不到任何痕迹，运维上等于瞎。
     rta::net::CastManager::instance().set_logger([](const std::string& s) { play_log(s); });
@@ -17969,6 +21516,10 @@ int main(int argc, char** argv) {
     // 测试模式强制回环：即使某个测试误传 --lan，也绝不把控制面绑到 0.0.0.0，
     // 避免每份临时 rtaweb.exe 都触发 Windows 防火墙弹窗。
     if (lan && rta_net_tests_disabled()) { lan = false; play_log("TEST_MODE_FORCE_LOOPBACK"); }
+    if (lan) {
+        play_log("Legacy LAN listener disabled; open local Settings > 手机遥控");
+        lan = false;
+    }
     g_lanOn  = lan;
     // 2026-10-23：把端口写进环境，供 Library 选择实例私有的库配置/索引文件名
     //（非 8899 实例用 .p<port> 后缀，避免自检沙箱与用户实例互相覆盖库根）。
@@ -17976,10 +21527,26 @@ int main(int argc, char** argv) {
         char pb[16]; std::snprintf(pb, sizeof(pb), "%u", (unsigned)port);
         _putenv_s("RLPLAYER_PORT", pb);
     }
+    // 2026-11-19：启动前可用环境变量强制 GPU 后端（RLPLAYER_GPU=off|amd|nvidia|auto）。
+    // 现场用途：某台机器"一探测 GPU 就崩"时，先关掉 GPU 再启动，先能听音再谈修复。
+    if (const char* gv = std::getenv("RLPLAYER_GPU")) {
+        std::string v(gv);
+        for (auto& ch : v) ch = (char)std::tolower((unsigned char)ch);
+        if (v == "off" || v == "amd" || v == "nvidia" || v == "cuda" || v == "auto") {
+            g_gpuVendorOverride = v;
+            play_log("BOOT gpu_vendor=" + v + " (env RLPLAYER_GPU)");
+        } else {
+            play_log("BOOT gpu_vendor env 非法，忽略: " + v);
+        }
+    }
+    refresh_gpu_preference();
+    play_log("BOOT stage=args port=" + std::to_string((unsigned)port) + " lan=" + (lan ? "1" : "0"));
+
     // 系统级调优：提高进程优先级 + 把系统定时器精度提到 1ms。
     // 默认 15.6ms 的定时器粒度会让喂数节奏变粗（Round 6 实测过这个问题）。
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     timeBeginPeriod(1);
+    perf_init();
 
     // 2026-11-02：AI 资料输出语言 = 界面语言（提示词里追加对应语言指令，字典管不到 LLM）
     rta::meta::pp_set_output_lang(rta::net::i18n_resolve(conf_get("uilang", "auto")));
@@ -18009,7 +21576,17 @@ int main(int argc, char** argv) {
         rta::meta::EntityStore::instance().setBaseDir(metaBase);
     }
     Library::instance().load();               // 载入音乐库索引
-    artwork_history_import_now();             // Exact tagged/user-assigned bindings; history stays separately typed.
+    auto& cloudLibrary = rta::platform::CloudLibrary::instance();
+    libraryCloudWorker = std::thread(library_cloud_work);
+    cloudLibrary.setIndexRefresh(library_cloud_request);
+    library_cloud_request(false);
+    if (!library_cloud_wait(cloudLibrary.generation(), std::chrono::seconds(15)))
+        play_log("CLOUD_INDEX_STARTUP_PENDING");
+    rta::platform::CloudTagProbeService::instance().start({
+        [] { return g_ps.playing.load() || g_inputSession.running.load(); },
+        [] { return !rta_net_tests_disabled() && meta_settings_load().on; },
+        [] { rta::platform::CloudLibrary::instance().notifyMetadataUpdated(); }
+    });
     filter_prewarm_bg();                      // 只预热已知队列源；前台/改设置/退出可取消
     // 261027-05 A2：历史上落盘的平台默认头像先清掉（判据见 artwork.h 9.3b），
     // 否则"曾经补错过"的艺人会一直被那张占位图占着，闸再也管不到它。
@@ -18057,12 +21634,14 @@ int main(int argc, char** argv) {
     // 以前只有"曲目数为 0"才扫；而 v4 旧索引载入后曲目数不为 0 ⟹ 标签修复/专辑归并永远不生效
     // （用户实测：装 1.5.2 后仍是 296 张、满屏问号）。现在索引版本低于 v5 也强制扫一次，
     // 由 startScan 里的 retagOld 分支重新解析标签。655 首约 0.1 s，用户基本无感。
-    if (Library::instance().trackCount() == 0 || Library::instance().indexNeedsRetag()) {
-        printf("音乐库为空或索引需升级，开始扫描（根目录见 rlplayer-library.conf）…\n");
+    const bool hasLibraryRoots = !Library::instance().roots().empty();
+    if ((hasLibraryRoots && (Library::instance().trackCount() == 0 || Library::instance().indexNeedsRetag())) ||
+        Library::instance().indexRootsChanged()) {
+        printf("音乐库为空、目录有变更或索引需升级，开始扫描（根目录见 rlplayer-library.conf）…\n");
         play_log(std::string("LIBSCAN auto-upgrade reason=") +
-                 (Library::instance().trackCount() == 0 ? "empty" : "index_v<5"));
+                 (Library::instance().trackCount() == 0 ? "empty" :
+                  Library::instance().indexNeedsRetag() ? "metadata_version" : "roots_changed"));
         Library::instance().startScan();
-        artwork_history_import_after_scan();
     }
     // 261027-02 #5：在线更新收尾 —— 确认「上一轮换文件成功」（台账 applied 且版本对上 ⟹ done，清 staging），
     // 并把「上一轮下完但还没装」的暂存恢复出来（用户重启后 UI 仍能显示「立即更新并重启」）。
@@ -18075,34 +21654,46 @@ int main(int argc, char** argv) {
     rta::net::WebUi ui;
     if (!ui.start(port, handle, !lan)) {
         printf("!! 端口 %u 启动失败（被占用？）\n", (unsigned)port);
+        library_cloud_stop();
         return 1;
     }
+    artwork_history_import_after_scan();      // 已发布的封面保持可读，历史匹配在后台完成。
+    mobile_remote::restore();
     // 启动横幅（1.0.5 可观测性）：版本/构建时间/PID/端口/OS/CPU/GPU/端点数/内测标识。
     // 现场排查第一眼就有的信息：日志里的 v 字样只能说明版本，说明不了"跑在谁的哪台机器上"。
     {
         std::ostringstream b;
+        const auto gpu = rta::dsp::gpu_status_snapshot();
         b << "STARTUP v" << RLPLAYER_VERSION
           << " build=" << g_buildTime
           << " pid=" << (unsigned long)GetCurrentProcessId()
           << " port=" << (unsigned)ui.port()
           << " os=" << rta::diag::os_version_string()
           << " cpu=" << rta::diag::cpu_brand()
-          << " gpu=" << (rta::dsp::GpuBridge::instance().available() ? "available" : "unavailable")
-          << "(" << rta::dsp::GpuBridge::instance().status() << ")"
-          << " endpoints=" << WasapiOutput::enumerate().size();
+          << " gpu=" << rta::dsp::gpu_probe_state_name(gpu.state)
+          << "(" << gpu.status << ")"
+          << " endpoints=" << endpoints_count_guarded()
+          << (g_endpointProbeFault.load() ? "(probe-fault)" : "");
         const std::string tester = rta::diag::read_tester();
         if (!tester.empty()) b << " tester=" << tester;
         play_log(b.str());
         printf("%s\n", b.str().c_str());
     }
+    play_log("BOOT stage=ready port=" + std::to_string((unsigned)ui.port()));
     printf("RLPlayer 网页播放器\n");
     printf("  打开浏览器访问: http://127.0.0.1:%u/\n", (unsigned)ui.port());
     printf("  （只监听本机；播放会以独占模式接管音频设备）\n");
     printf("  按 Ctrl+C 退出\n");
     while (!g_exitReq.load()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    cd_queue_transition::shutdown();
+    { std::lock_guard<std::mutex> session(g_ps.sessionMx); close_cd_locked("quit"); }
     g_ps.stop.store(true);
     g_ps.joinIfDone();
     ui.stop();
+    library_cloud_stop();
+    mobile_remote::disable();
+    rta::platform::CloudCore::instance().finishOpenListStock();
+    rta::platform::openlist_stock::stop();
     // ---- 2026-10-25：退出崩溃（0xC0000409 / __fastfail）取证 + 收尾 ----
     // 现象：/api/quit 后约 1.9~2.1 秒进程以 0xC0000409 退出（无工作、有工作都一样）。
     // 该码在 MSVC/CRT 里最常见的来源是 **std::terminate**（例如 joinable 的 std::thread 被析构）。
@@ -18125,6 +21716,8 @@ int main(int argc, char** argv) {
     if (g_wb.th.joinable())  g_wb.th.detach();
     // 其余一次性 detached 任务（summary / knowledge）在 g_shutdown 后自行收尾；
     // 这里用 _Exit 跳过静态析构 —— 文件与日志都已 flush，继续跑析构只会和 detached 线程抢全局。
+    // 3.5.9：_Exit 不会跑 atexit，必须显式恢复性能方案/隔离，否则会把全局电源方案留在锁定态。
+    perf_shutdown();
     std::fflush(nullptr);
     std::_Exit(0);
 }

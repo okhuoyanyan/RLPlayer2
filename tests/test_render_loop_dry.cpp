@@ -16,6 +16,7 @@
 //    本测试【仅 mock 验证】。STARVING 判据本身不在这里重测（test_renderfail 的 8 号用例
 //    已钉住「健康设备不误报」），本文件的用例显式关闭 starveEnabled，避免两套判据互相干扰。
 #include "audio/render_loop.h"
+#include "audio/render_log.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -196,13 +197,13 @@ struct Bench {
         h.statPeriodSec = 1.0;       // 虚拟时钟下 1 秒一条 STAT，便于断言字段
         return h;
     }
-    void feed_frames(size_t frames, size_t chunk = 4096) {
+    void feed_frames(size_t frames, size_t chunk = 4096, int32_t sample = 0) {
         size_t left = frames;
         while (left > 0) {
             const size_t n = left < chunk ? left : chunk;
             rta::audio::AudioBuffer b;
             b.rate = 96000; b.channels = 2; b.bits = 24;
-            b.raw.assign(n * 2, 0);
+            b.raw.assign(n * 2, sample);
             rq.q.emplace_back(std::move(b), rq.epoch.load());
             left -= n;
         }
@@ -260,6 +261,86 @@ struct DrainingSink : OutSink {
     long long padFull_ = 0;
     std::string e_;
 };
+
+static void test_blocked_stat_writer(bool async) {
+    using namespace std::chrono;
+    constexpr size_t frames = 96000 * 4;
+    struct SlowWriter {
+        bool entered = false;
+        std::atomic<bool> blocked{false};
+        steady_clock::time_point started;
+        std::vector<std::string> lines;
+        void write(const std::string& line) {
+            if (!entered && line.starts_with("STAT ")) {
+                entered = true;
+                started = steady_clock::now();
+                blocked.store(true, std::memory_order_release);
+                std::this_thread::sleep_for(milliseconds(2500));
+                blocked.store(false, std::memory_order_release);
+            }
+            lines.push_back(line);
+        }
+    } writer;
+    struct TimedSink : ScriptSink {
+        SlowWriter& writer;
+        size_t delivered = 0;
+        std::array<size_t, 2> duringBlock{};
+        steady_clock::time_point next = steady_clock::now();
+        TimedSink(double* clock, SlowWriter& slow)
+            : ScriptSink(clock, 9600, 960, 1920), writer(slow) {}
+        bool wait_event(int timeout) override {
+            next += milliseconds(20);
+            std::this_thread::sleep_until(next);
+            return ScriptSink::wait_event(timeout);
+        }
+        size_t write_available(const int32_t* pcm, size_t frames) override {
+            const size_t got = ScriptSink::write_available(pcm, frames);
+            // The renderer can pad the last device buffer with valid silence.
+            // Count only the tagged source frames in the mock's actual writes.
+            size_t sourceFrames = 0;
+            for (size_t i = 0; i < got; ++i)
+                if (pcm[i * 2] == 1 && pcm[i * 2 + 1] == 1) ++sourceFrames;
+            delivered += sourceFrames;
+            if (writer.blocked.load(std::memory_order_acquire)) {
+                const auto second = duration_cast<seconds>(steady_clock::now() - writer.started).count();
+                if (second >= 0 && second < static_cast<long long>(duringBlock.size()))
+                    duringBlock[static_cast<size_t>(second)] += sourceFrames;
+            }
+            return got;
+        }
+    };
+    rta::render::RenderLog log([&](const rta::render::RenderLog::Batch& lines, size_t count) {
+        for (size_t i = 0; i < count; ++i) writer.write(lines[i]);
+    });
+    Bench bench;
+    bench.feed_frames(frames, 4096, 1);
+    auto host = bench.make(96000);
+    host.statPeriodSec = 0.015;
+    host.log = [&](const std::string& line) {
+        if (async) log.submit(line);
+        else writer.write(line);
+    };
+    TimedSink sink(&bench.clock, writer);
+    rta::render::render_loop(sink, host);
+    sink.close();
+    log.finish();
+
+    const std::string delivery = "first=" + std::to_string(sink.duringBlock[0]) +
+                                 " second=" + std::to_string(sink.duringBlock[1]);
+    std::printf("  STAT %s write blocked 2.5s %s delivered=%zu dropped=%zu\n",
+                async ? "background" : "synchronous", delivery.c_str(), sink.delivered, log.dropped());
+    ck(writer.entered && !writer.lines.empty() && sink.delivered == frames && host.normalEnd && !host.renderFail,
+       "STAT writer blocked for 2.5s and the renderer ultimately delivered every source frame");
+    if (async) {
+        ck(sink.duringBlock[0] >= 60000 && sink.duringBlock[1] >= 60000,
+           "background STAT flush allows playback in each blocked second", delivery);
+        ck(log.dropped() > 0, "saturated telemetry queue reports drops without stopping playback",
+           std::to_string(log.dropped()));
+    } else {
+        ck(sink.duringBlock[0] == 0 && sink.duringBlock[1] == 0,
+           "control with synchronous STAT stops all delivery during the same write", delivery);
+    }
+}
 
 int main() {
 #ifdef _WIN32
@@ -467,6 +548,8 @@ int main() {
            "slow=" + std::to_string(dryMsSlow) + "ms fast=" + std::to_string(dryMsFast) + "ms");
     }
 
+    test_blocked_stat_writer(false);
+    test_blocked_stat_writer(true);
     std::printf("\n%s（失败 %d 项）\n", g_fail == 0 ? "render_loop_dry 全部通过" : "存在失败", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

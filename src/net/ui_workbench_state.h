@@ -107,7 +107,7 @@ var rlCompare = {
     'taps','atten','transition','phase','modorder','modfamily','modcut','moddith','oobgain','ahmbits',
     'sdmfilt','sdmfiltnx','isp','eq','ir','irgpu','roomcorrauto','loudness','rgmode','rgclip','cleanup',
     'cleanup_auto','cleanup_strength','cleanup_noise_db','dsdkind','dsdconv','dsd2stage','bits','channels','trim',
-    'backend','device','buffer','upnpdev'],
+    'backend','device','buffer','upnpdev','volume'],
   subscribe:function(fn){if(this.listeners.indexOf(fn)<0)this.listeners.push(fn);},
   notify:function(){this.listeners.forEach(function(fn){try{fn();}catch(e){console.error('Comparison UI',e);}});},
   copy:function(value){return JSON.parse(JSON.stringify(value));},
@@ -138,7 +138,7 @@ var rlCompare = {
       var slot=old&&self.slots.find(function(s){return s.id===old.id;});
       if(!slot||slot.migrated||!old.settings||typeof old.settings!=='object')return;
       var keys=Object.keys(old.settings);
-      if(!keys.length||!keys.every(function(k){return self.keys.indexOf(k)>=0&&['string','number','boolean'].indexOf(typeof old.settings[k])>=0&&String(old.settings[k]).length<32768;}))return;
+      if(!keys.length||!keys.every(function(k){return k!=='volume'&&self.keys.indexOf(k)>=0&&['string','number','boolean'].indexOf(typeof old.settings[k])>=0&&String(old.settings[k]).length<32768;}))return;
       var patch=self.selectedSettings(old.settings);patch.action='migrate';patch.id=old.id;patch.name=String(old.name||old.id).slice(0,48);
       if(old.peq&&Array.isArray(old.peq.bands)&&old.peq.bands.length<=20)patch.peq=old.peq;
       chain=chain.then(function(){return apiAct('/api/workbench/profile',self.form(patch).toString()).then(function(j){
@@ -166,6 +166,11 @@ var rlCompare = {
   update:function(patch,id){
     var self=this;if(id&&id!==self.activeId)return Promise.reject(Error(t('当前组已切换，请重新操作')));
     var body=self.copy(patch);body.action='update';body.id=id||self.activeId;return self.mutate(body);
+  },
+  saveVolume:function(id,db){
+    if(!['A','B','C','D'].includes(id))return Promise.reject(Error(t('未知的对比配置')));
+    if(id===this.activeId)return this.update({volume:String(db)},id);
+    return this.mutate({action:'save',id:id,volume:String(db)},false);
   },
   move:function(delta){var ids=['A','B','C','D'],index=ids.indexOf(this.activeId);return this.load(ids[(Math.max(0,index)+(delta<0?-1:1)+4)%4]);},
   setLoop:function(loop){var self=this,body=self.form(loop);

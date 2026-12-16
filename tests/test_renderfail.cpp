@@ -175,6 +175,25 @@ private:
     long long pad_ = 9600;
 };
 
+// Null-like pacing: the sink accepts every submitted frame. A separate
+// injected stall can delay the renderer but does not make this sink reject writes.
+struct FakePacedSink : rta::render::OutSink {
+    explicit FakePacedSink(double& clock) : clock_(clock) {}
+    bool open(const SinkOpenOpts&, uint32_t, int, int) override { return true; }
+    bool start() override { return true; }
+    size_t buffer_frames() const override { return 9600; }
+    size_t write_one_period(const int32_t*, size_t frames) override {
+        written_ += frames;
+        clock_ = std::max(clock_, written_ / 96000.0);
+        return frames;
+    }
+    const std::string& last_error() const override { return error_; }
+private:
+    double& clock_;
+    size_t written_ = 0;
+    std::string error_;
+};
+
 // ---- mock：把「写不进去」的成因计数摆到 OutSink 接口上 ----
 // 真机上这些数由 WasapiOutput::write_available（内部 ZeroAttrib）统计，再由 rtaweb 的
 // WasapiSink 转发（⚠️ 截至 2026-10-22 尚未转发，见 分析.md「未完成项」）。
@@ -467,6 +486,8 @@ int main() {
         ck(h.failThroughput > 0.75 && h.failThroughput < 0.90,
            "mock 吞吐份额 = 0.833 形态（现场 0.39；两者都 < 0.90 阈值）",
            "throughput=" + std::to_string(h.failThroughput));
+        ck(b.clock >= 4.0 && contains(h.failMsg, "3.000 秒"),
+           "持续不足在起播窗口之后至少经过三次完整观察");
         bool logged = false;
         for (const auto& s : b.logs) if (s.find("STARVING") != std::string::npos) logged = true;
         ck(logged, "STARVING 同步进播放日志（play_log 钩子）");
@@ -487,6 +508,32 @@ int main() {
         ck(!h.renderFail, "健康设备（duty 仅 20% 但吞吐 100%）不被误判为饥饿", h.failMsg);
         ck(h.failMsg.empty(), "健康设备没有 failMsg");
         ck(b.clock > 4.0, "健康用例确实跑满了判据所需的时长", "clock=" + std::to_string(b.clock));
+    }
+
+    // A single delayed observation cannot establish three continuous windows.
+    {
+        Bench b;
+        const size_t frames = 96000u * 6u;
+        b.feed_frames(frames, 9600);
+        auto h = b.make_starve(96000);
+        h.totalOut = frames;
+        h.statPeriodSec = 2.0;
+        bool injected = false;
+        h.log = [&](const std::string& line) {
+            b.logs.push_back(line);
+            if (!injected && line.rfind("STAT ", 0) == 0) {
+                injected = true;
+                b.clock += 3.2;
+            }
+        };
+        FakePacedSink sink(b.clock);
+        rta::render::render_loop(sink, h);
+        ck(injected && b.w0.load() == 0, "只注入一次长日志阻塞，所有写入均被接收");
+        ck(h.normalEnd && !h.renderFail && b.played.load() == frames,
+           "一次跨越多个统计周期的间隔不能中止播放", h.failMsg);
+        ck(std::any_of(b.logs.begin(), b.logs.end(), [](const std::string& line) {
+            return line.rfind("STAT ", 0) == 0 && contains(line, "stat_log_ms=3200");
+        }), "下一条 STAT 记录上一次日志回调的阻塞时间");
     }
 
     // ---- 9. 判据可关闭（starveEnabled=false 时行为与旧版一致）----

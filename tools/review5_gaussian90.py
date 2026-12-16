@@ -1,21 +1,44 @@
 """Serial 15 Gaussian presets x 3 rates x 2 actual Pipeline builds.
 Rejected preparations remain factual rows, never fabricated frequency responses.
 """
-import argparse,hashlib,json,subprocess,time,difflib
+import argparse,hashlib,json,subprocess,time
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--baseline',type=Path,required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
+from project_test_temp import historical_review, require_review_output
+p=argparse.ArgumentParser();p.add_argument('--baseline',type=Path,required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args();a.output=require_review_output(a.output)
 def sha(p):
  h=hashlib.sha256()
  with p.open('rb') as f:
   while b:=f.read(1048576):h.update(b)
  return h.hexdigest()
+archive=historical_review('RLPlayer-Develop-20261103')
+baseline=archive/'baseline/src'
+candidate=archive/'source/src'
+frozen=archive/'evidence/spectrum/gaussian90-frozen'
+diff=(frozen/'baseline-instrumentation.diff').read_text(encoding='utf8')
+expected=json.loads((frozen/'identity.json').read_text(encoding='utf8'))['baseline']
+pipeline=baseline/'engine/pipeline.h'
+original=pipeline.read_bytes()
+def source_hashes(root):
+ return {str(f.relative_to(root)):sha(f) for f in sorted(root.rglob('*.h'))}
+# The old build cache was retired. Recreate the sole instrumentation edit in
+# memory and confirm the exact recorded baseline fingerprints before using it.
+line=b'    explicit Pipeline(const PipelineConfig& cfg) : cfg_(cfg) {}'
+added=[x[1:].encode() for x in diff.splitlines() if x.startswith('+') and not x.startswith('+++')]
+removed=[x for x in diff.splitlines() if x.startswith('-') and not x.startswith('---')]
+assert len(added)==1 and not removed and original.count(line)==1
+# The recorded instrumented file inserted a LF before the new line and
+# otherwise retained the immutable Windows file byte for byte.
+patched=original.replace(line,line+b'\n'+added[0],1)
+baseline_hashes=source_hashes(baseline)
+baseline_hashes[str(Path('engine/pipeline.h'))]=hashlib.sha256(patched).hexdigest()
+assert baseline_hashes==expected['source_files'], 'Archived baseline instrumentation does not reproduce the recorded hashes'
+flags='clang++ -std=c++20 -O2 -ffp-contract=off; CPU scalar measurement; no device'
+identity={'baseline':{'binary_sha256':sha(a.baseline),'source_files':baseline_hashes,
+          'compile_flags':flags,'instrumentation_diff':diff,'original_pipeline_sha256':sha(pipeline)},
+          'candidate':{'binary_sha256':sha(a.candidate),'source_files':source_hashes(candidate),'compile_flags':flags}}
+a.output.mkdir(parents=True,exist_ok=True)
 catalog=a.output/'catalog.json';subprocess.run([str(a.candidate),'--catalog',str(catalog)],check=True);names=json.loads(catalog.read_text());assert len(names)==15,names
-roots={'baseline':Path('D:/RLPlayer-Develop-20261103/build-cache/gaussian-baseline-src/src'),'candidate':Path('D:/RLPlayer-Develop-20261103/source/src')}
-identity={}
-for version,root in roots.items():
- identity[version]={'binary_sha256':sha(getattr(a,version)),'source_files':{str(f.relative_to(root)):sha(f) for f in sorted(root.rglob('*.h'))},'compile_flags':'clang++ -std=c++20 -O2 -ffp-contract=off; CPU scalar measurement; no device'}
-old=Path('D:/RLPlayer-Develop-20261103/baseline/src/engine/pipeline.h');copy=roots['baseline']/'engine/pipeline.h';diff=''.join(difflib.unified_diff(old.read_text(encoding='utf-8-sig').splitlines(True),copy.read_text(encoding='utf-8-sig').splitlines(True),fromfile='immutable baseline',tofile='instrumented baseline'))
-(a.output/'baseline-instrumentation.diff').write_text(diff);identity['baseline']['instrumentation_diff']=diff;identity['baseline']['original_pipeline_sha256']=sha(old)
+(a.output/'baseline-instrumentation.diff').write_text(diff)
 (a.output/'identity.json').write_text(json.dumps(identity,indent=2));rows=[];start=time.perf_counter()
 for name in names:
  for ir,orr in [(44100,96000),(44100,384000),(96000,384000)]:

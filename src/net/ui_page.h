@@ -9,6 +9,7 @@
 #pragma once
 #include <string>
 #include "ui_modes_styles.h"
+#include "ui_mobile_remote.h"
 #include "ui_listening_settings_styles.h"
 #include "ui_studio.h"
 #include "ui_waveform.h"
@@ -280,8 +281,18 @@ inline std::string rta_ui_page() {
     // 顶栏与内容同底色、无分隔线：整块界面连成一片（QQ 音乐式一体化）。
     h += ".top{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:0 10px 0 16px;background:var(--bg);border-bottom:0;position:relative;z-index:9;min-width:0}";
     h += ".hsep{width:1px;height:18px;background:var(--line);margin:0 2px;flex:none}";
+    h += "#app{--side-width:212px;grid-template-columns:var(--side-width) minmax(0,1fr) 378px}#app.noq{grid-template-columns:var(--side-width) minmax(0,1fr) 0}"
+         ".top-brand{box-sizing:border-box;display:flex;align-items:center;gap:10px;width:calc(var(--side-width) - 16px);flex:none;min-width:0}.top-brand .ttl{min-width:0;overflow:hidden}"
+         ".top>.hsep{position:absolute;inset-inline-start:calc(var(--side-width) - 1px);top:50%;transform:translateY(-50%);margin:0;pointer-events:none}.queue-drawer-toggle{position:relative;border-radius:9px}.queue-drawer-toggle[aria-expanded=true]{background:var(--acc-weak);color:var(--acc-text)}"
+         "#npQueueDrawer{position:absolute;z-index:81;right:16px;top:16px}.queue-drawer-close{margin-inline-start:4px}"
+         "#app.queue-revealed.noq #right,#npPage #right.queue-visible{display:flex;position:absolute;right:0;top:52px;bottom:88px;width:min(380px,calc(100% - 14px));z-index:80;box-shadow:0 8px 24px #0005}"
+         "#npPage #right{display:none}#npPage #right.queue-visible{bottom:0;max-height:calc(100% - 52px)}.queue-spacer{pointer-events:none}"
+         ".qi.q-rich{height:64px;display:grid;grid-template-columns:20px 45px minmax(0,1fr) auto 24px;gap:8px;align-items:center;box-sizing:border-box}.q-rich .q-art{width:45px;height:45px;object-fit:cover;border-radius:5px;background:var(--hov)}"
+         ".q-rich .q-art-placeholder{display:grid;place-items:center;color:var(--mut2)}.q-rich [hidden]{display:none}.q-rich .q-text{min-width:0;text-align:start;border:0;background:none;color:inherit;padding:0}.q-rich .q-text>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.q-rich strong{font-size:14px;line-height:17px}.q-rich .q-id,.q-rich time{font-size:12px;line-height:14px;color:var(--mut2)}"
+         "@media(max-width:1240px){#app{--side-width:200px;grid-template-columns:var(--side-width) minmax(0,1fr) 0}#app.queue-revealed #right{display:flex;position:absolute;right:0;top:52px;bottom:88px;width:min(380px,calc(100% - 14px));z-index:80}}";
     h += ".ptitle{font-weight:650;font-size:14px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;min-width:0;flex:0 1 auto}";
     h += ".pcnt{font-size:11px;color:var(--mut2);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}";
+    h += "#cloudLibraryUpdated{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--acc-text)}#cloudLibraryUpdated[hidden]{display:none}";
     h += "@media(max-width:1100px){.top .pcnt{display:none}.top .ptitle{max-width:180px}}";
     h += ".ptools{display:flex;align-items:center;gap:4px;flex:none}";
     h += ".wctl{display:none;align-items:center;margin-left:2px;margin-right:-10px;flex:none}";
@@ -597,7 +608,9 @@ h += ".npanal-det{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;mi
     h += ".trow.on{background:var(--acc-weak)}";
     h += ".trow .n{color:var(--mut2);text-align:right;font-variant-numeric:tabular-nums;font-size:11.5px}";
     h += ".trow .tt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
+    h += "img.rl-library-art{visibility:hidden}img.rl-library-art.ok{visibility:visible}.track-cloud-art{position:relative;display:grid;place-items:center;color:var(--mut2);font-size:16px}.track-cloud-art img{position:absolute;inset:0}#artProgWrap[hidden]{display:none}";
     h += ".album-song-title{display:flex;align-items:center;gap:8px}.album-song-art{width:30px;height:30px;flex:none;border-radius:4px;background:var(--bg3);overflow:hidden}.album-song-art img{width:100%;height:100%;object-fit:cover;visibility:hidden}.album-song-label{min-width:0;overflow:hidden;text-overflow:ellipsis}";
+    h += ".track-source{display:inline-block;flex:none;margin-right:5px;padding:0 4px;border:1px solid var(--line);border-radius:4px;color:var(--mut2);font-size:10px;line-height:1.45;white-space:nowrap;vertical-align:baseline}.album-source-badges{margin:4px 9px 7px}.album-song-title .track-source{margin-right:0}";
     h += ".trow .ar{color:var(--mut2);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px}";
     // 261027-04 #2：.du 原来**只有 text-align:right**，没有 nowrap/ellipsis ⟹ 长专辑名在窄列里
     // 自动折 2~3 行，把最近播放的行撑成 32/50/68px 各不相同（用户：「每一行的行距不一样」）。
@@ -624,6 +637,51 @@ h += ".npanal-det{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;mi
     h += ".pin:focus{outline:0;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-weak)}";
     h += ".psel{max-width:200px;padding:7px 9px;border-radius:8px;border:1px solid var(--line);background:var(--field);font-size:12px}";
     h += ".frows{padding-bottom:20px}";
+    h += ".folder-row{gap:10px}.folder-row .nm strong,.folder-row .nm small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+         ".folder-row .nm strong{font-weight:550}.folder-row .nm small{font-size:11px;color:var(--mut2);margin-block-start:2px}"
+         ".folder-row [data-folder-check]{flex:none;accent-color:var(--acc)}"
+         ".folder-row:has([data-folder-check]:checked),.folder-row:focus-within{background:var(--hov)}"
+         ".folder-row [data-folder-open]{flex:none;min-width:32px;min-height:30px;padding:0 7px;font-size:15px}"
+         ".folder-row [data-folder-open]:focus-visible,.folder-row [data-folder-check]:focus-visible{outline:2px solid var(--acc);outline-offset:2px}"
+         ".folder-note,.folder-pager{padding:6px 18px;margin:0;color:var(--mut2);font-size:12px}"
+         ".folder-pager{display:flex;align-items:center;gap:10px}.folder-pager[hidden]{display:none}";
+    h += ".cloud-library{max-width:850px;margin-inline:auto;padding:clamp(12px,3vw,26px)}"
+         ".cloud-library-toolbar,.cloud-connect-actions,.cloud-manage-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 14px}"
+         "#list>.cloud-library-toolbar[hidden]{display:none}"
+         ".cloud-manage-header{justify-content:space-between}.cloud-panel-title,.cloud-manage-header h2{font-size:19px;margin:12px 0}.cloud-panel-title:focus{outline:none}"
+         ".cloud-vendors{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));grid-auto-rows:1fr;gap:8px;padding:0;border:0;margin:14px 0 20px;min-inline-size:0}"
+         ".cloud-vendors legend,.cloud-vendor input{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}"
+         ".cloud-vendor{position:relative;display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;cursor:pointer;border:1px solid var(--line);border-radius:9px;padding:9px 16px 9px 9px;background:var(--card);overflow-wrap:anywhere}"
+         ".cloud-vendor:has(:checked){outline:2px solid var(--rl-accent);outline-offset:-2px}"
+         ".cloud-vendor:has(:focus-visible){outline:2px solid var(--rl-accent);outline-offset:2px}"
+         ".cloud-vendor:has(:checked)::after{content:'\\2713';position:absolute;inset-block-start:3px;inset-inline-end:5px;color:var(--rl-accent);font-size:11px}"
+         ".cloud-provider-mark{display:grid;place-items:center;flex:none;width:29px;height:29px;border-radius:7px;background:#34475e;color:white;font-size:11px;font-weight:700}"
+         ".cloud-provider-baidu,.cloud-provider-onedrive{background:#234eae}.cloud-provider-quark{background:#4e39ad}.cloud-provider-aliyun{background:#7b40b0}.cloud-provider-139{background:#006a69}.cloud-provider-google{background:#256244}"
+         ".cloud-account-list,.cloud-library-tracks{list-style:none;padding:0;margin:6px 0}"
+         ".cloud-account-row{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 10px;margin:5px 0;background:var(--card);border:1px solid var(--line);border-radius:8px}"
+         ".cloud-account-main{cursor:pointer;text-align:start;padding:3px;border:0;background:none;color:inherit;min-width:0}"
+         ".cloud-account-main strong,.cloud-account-main span{display:block;overflow-wrap:anywhere}.cloud-account-main span,.cloud-account-row small{font-size:11px;color:var(--mut2)}"
+         ".cloud-account-menu summary,.cloud-more summary{cursor:pointer}.cloud-account-menu summary{list-style:none;font-size:18px;padding:1px 6px}"
+         ".cloud-account-menu[open] div{position:absolute;inset-inline-end:8px;top:calc(100% - 4px);z-index:2;display:grid;gap:5px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--card)}"
+         ".cloud-account-error{grid-column:2/-1;margin:0;color:var(--mut2);overflow-wrap:anywhere;font-size:12px}"
+         ".cloud-account-error p{margin:3px 0}.cloud-account-error p:empty,#cloudPickerError:empty,#cloudPickerNotice:empty,#cloudPickerChosenKind:empty{display:none}"
+         ".cloud-more{flex-basis:100%;margin:10px 0}.cloud-empty{color:var(--mut2)}"
+         ".cloud-openlist-form{max-width:520px;margin-top:12px}.cloud-openlist-form label{display:grid;gap:5px;margin:9px 0}.cloud-openlist-form input{min-width:0}"
+         ".cloud-grant-flow{inline-size:min(100%,560px);min-inline-size:0;overflow-wrap:anywhere}"
+         ".cloud-grant-step{display:grid;justify-items:start;gap:8px;min-inline-size:0;padding-block:14px;border-block-end:1px solid var(--line)}"
+         ".cloud-grant-step h3{font-size:14px;font-weight:650;margin:0;color:var(--txt)}"
+         ".cloud-grant-flow .hint{margin:0;line-height:1.55}.cloud-grant-details{padding-block:5px}.cloud-grant-details summary{cursor:pointer;color:var(--txt2)}"
+         ".cloud-grant-details[open]>*:not(summary){margin-block-start:7px}.cloud-grant-flow>.cloud-grant-details{margin-block-start:7px}"
+         ".cloud-grant-step input,.cloud-grant-step select{box-sizing:border-box;max-inline-size:100%;min-width:0;padding:8px 10px;color:var(--txt);background:var(--field);border:1px solid var(--line);border-radius:8px;font:inherit}"
+         ".cloud-grant-step input{inline-size:100%}.cloud-grant-step input:focus,.cloud-grant-step select:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-weak)}"
+         ".cloud-grant-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.cloud-grant-actions .btn,.cloud-grant-step>.btn{white-space:normal}"
+         ".cloud-grant-link{padding:4px;border:0;background:none;color:var(--txt2);cursor:pointer;text-decoration:underline;text-underline-offset:2px}"
+         ".cloud-qr-img{display:block;width:180px;height:180px;border-radius:10px;background:#fff;padding:8px;box-sizing:border-box}"
+         "#cloudGrantChoice{max-inline-size:100%}#cloudGrantChoice label{display:grid;gap:4px}#cloudGrantStatus:empty{display:none}"
+         ".cloud-library-tracks{max-height:190px;overflow:auto}.cloud-library-tracks li,.cloud-picker-line{display:flex;gap:8px;padding:5px 0;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}"
+         ".cloud-library-tracks li span,.cloud-picker-line span{overflow-wrap:anywhere;min-width:0}.cloud-picker-line span{flex:1}"
+         ".cloud-picker-line{padding:5px 8px;min-height:34px}.cloud-picker-line.rowdir,.cloud-root-choice{cursor:pointer}"
+         ".cloud-picker-items{max-height:340px;overflow:auto}.cloud-picker-line button,.cloud-library-tracks button{flex:none}";
     h += ".row .nm.dir{color:var(--acc-text);font-weight:550}";
     // 播放队列主视图
     h += ".qlist2{padding:4px 0 24px}";
@@ -668,7 +726,7 @@ h += ".npanal-det{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;mi
     h += ".qaddr .qa2{flex:none;max-width:38%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--mut2)}";
     h += ".qaddr .qd{flex:none;width:52px;text-align:right;font-size:11px;color:var(--mut2);font-variant-numeric:tabular-nums}";
     // 拖拽提示
-    h += "#dropmask{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;background:rgba(8,9,12,.72);backdrop-filter:blur(2px)}";
+    h += "#dropmask{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;background:rgba(8,9,12,.72);backdrop-filter:blur(2px);pointer-events:none}";
     h += "#dropmask.on{display:flex}";
     h += "#dropmask>div{border:2px dashed var(--acc);border-radius:16px;padding:42px 64px;font-size:16px;color:var(--acc-text);background:rgba(59,130,246,.08)}";
     // 右侧
@@ -824,6 +882,9 @@ h += "#npPage .npedge{display:none}";
     h += ".nphero{display:grid;grid-template-columns:auto minmax(0,1fr);gap:26px;align-items:center;min-height:0}";
     h += ".npcover{height:clamp(132px,24vh,236px)}";
     h += ".npcover img{height:100%;width:auto;aspect-ratio:1/1;object-fit:cover;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.6);display:block}";
+    h += ".np-media-trigger{display:inline-flex;align-items:center;gap:6px;min-height:32px;margin-top:8px;padding:5px 10px;font-size:12px}.np-media-trigger:disabled{opacity:.45;cursor:default}";
+    h += ".media-picker{display:grid;gap:14px}.media-picker-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.media-picker-track{font-weight:600;min-width:0;overflow-wrap:anywhere}.media-picker-tabs{display:flex;gap:3px;padding:3px;border-radius:9px;border:1px solid var(--line);background:var(--field)}.media-picker-tabs button{padding:5px 14px;border-radius:6px;font-size:12px;color:var(--mut2)}.media-picker-tabs button[aria-pressed=true]{background:var(--card);color:var(--txt);box-shadow:0 1px 3px var(--shadow)}.media-picker button:focus-visible{outline:2px solid currentColor;outline-offset:2px}";
+    h += ".media-picker-status{font-size:12px;color:var(--mut2);min-height:14px}.media-picker-status:empty{display:none}.media-picker-options{display:grid;gap:10px}.media-picker-options.cover{grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr))}.media-choice{display:grid;gap:7px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);text-align:start}.media-choice[aria-current=true]{border-color:currentColor}.media-choice img{display:block;width:100%;aspect-ratio:1;object-fit:contain;border-radius:6px;background:var(--field)}.media-choice small{color:var(--mut2);overflow-wrap:anywhere}.media-choice-footer{display:flex;justify-content:space-between;gap:8px;align-items:center}.media-choice p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.55}.media-picker-auto{justify-self:start}.media-picker .btn:disabled{opacity:.55;cursor:default}";
     h += ".npinfo{min-width:0}";
     h += ".npkind{font-size:10px;letter-spacing:1.6px;color:var(--mut2);font-weight:600;margin-bottom:8px}";
     h += ".nptitleline{display:flex;align-items:center;gap:10px;min-width:0}";
@@ -1014,13 +1075,24 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
     // 弹层
     h += "#modal{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.45);backdrop-filter:blur(3px);display:none;place-items:center;padding:12px;box-sizing:border-box;overflow:auto}";
     h += "#modal.on{display:grid}";
+    h += "#modal.on:has(.media-picker){z-index:80}";
     h += ".mcard{width:min(600px,92vw);max-height:calc(100vh - 56px);display:flex;flex-direction:column;overflow:hidden;background:var(--bg2);border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 70px var(--shadow)}";
     h += ".mhead{display:flex;align-items:center;gap:9px;padding:14px 18px;border-bottom:1px solid var(--line);font-weight:650;flex:none}";
     h += ".mbody{padding:16px 18px 22px;flex:1;min-height:0;overflow:auto}";
     h += ".chain{display:flex;flex-direction:column;gap:0}";
     h += ".cnode{display:flex;gap:12px;align-items:flex-start;padding:9px 0}";
-    h += ".cnode .dot{width:9px;height:9px;border-radius:50%;background:var(--acc);margin-top:6px;flex:none;box-shadow:0 0 12px var(--acc-weak)}";
-    h += ".cnode.gpu .dot{background:var(--ok);box-shadow:0 0 12px var(--ok-line)}";
+    h += ".cnode .dot{width:9px;height:9px;border-radius:50%;background:var(--mut2);margin-top:6px;flex:none;box-shadow:none}";
+    h += ".cnode.pass .dot{background:var(--ok);box-shadow:0 0 10px var(--ok-line)}";
+    h += ".cnode.gpu .dot{background:#fbbf24;box-shadow:0 0 10px #fbbf2455}";
+    h += ".cnode.break .dot{background:#ef4444;box-shadow:0 0 10px #ef444455}";
+    h += ".cnode.lossy .dot{background:#38bdf8;box-shadow:0 0 10px #38bdf855}";
+    h += ".cnode.neutral .dot{background:var(--mut2);box-shadow:none}";
+    h += ".chainlegend{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--mut2);margin:0 0 10px}";
+    h += ".chainlegend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}";
+    h += ".chainTag{display:inline-block;margin-left:6px;padding:1px 5px;border-radius:4px;font-size:9px;letter-spacing:.4px;vertical-align:1px}";
+    h += ".chainTag.break{background:#ef444422;color:#f87171}";
+    h += ".chainTag.gpu{background:#fbbf2422;color:#fbbf24}";
+    h += ".chainTag.lossy{background:#38bdf822;color:#38bdf8}";
     h += ".cnode .k{font-size:10px;letter-spacing:1.1px;color:var(--mut2);font-weight:600;white-space:nowrap}";
     h += ".cnode > div:last-child{min-width:0}";
     h += ".cnode .v{font-size:12.5px;color:var(--txt);margin-top:1px}";
@@ -1210,6 +1282,10 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
     h += ".srvempty{padding:16px;text-align:center;color:var(--mut2);font-size:12px;border:1px dashed var(--line);border-radius:10px;background:var(--hov)}";
     h += ".srvform{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 18px;margin-top:12px;padding:14px 15px;border:1px solid var(--acc);border-radius:10px;background:var(--hov)}";
     h += ".srvform .sfld.wide{grid-column:1/-1}";
+    h += ".streamingPage{display:grid;gap:16px;max-width:1100px;margin:0 auto;padding:14px clamp(12px,2.8vw,28px) 24px}";
+    h += ".streamingPanel,.streamingCast{background:var(--phbg);border:1px solid var(--line);border-radius:12px;padding:16px}";
+    h += ".streamingHeader{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:12px}.streamingHeader h2{font-size:15px;margin:0;color:var(--txt);font-weight:650}";
+    h += ".streamingNotice{padding:14px 8px;color:var(--mut);font-size:13px}.streamingBrowse{display:grid;gap:3px}.streamingItem{width:100%;text-align:left;border:0;color:inherit;font:inherit;background:transparent}.streamingCast summary{cursor:pointer;color:var(--mut);font-size:13px}";
     h += ".srvform .mh{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:650;color:var(--txt);margin-bottom:2px}";
     h += "@media (max-width:820px){.srvrow{grid-template-columns:9px minmax(0,1fr)}.srvacts{grid-column:2/-1;justify-content:flex-start}}";
     // 本地音乐库统计条（信息密度：一眼看到规模与上次扫描结果，不再靠一段说明）
@@ -1272,6 +1348,7 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
 @media(max-width:650px){.qs-intro,.qs-device,.qs-preview{align-items:flex-start;flex-direction:column}.qs-caps{grid-template-columns:1fr}.qs-cap{border-right:0;border-bottom:1px solid var(--line)}}
 )QSCSS";
     h += rta_ui_modes_css();
+    h += rta_ui_mobile_remote_css();
     h += rta_ui_listening_settings_css();
     h += R"ANALINE(
 html[data-rl-mode=listen] .side .nav[data-v=settings],html[data-rl-mode=listen] #rlSystemSection{display:none!important}
@@ -1312,13 +1389,21 @@ html[data-rl-mode] .rlVolumeControl input[type=range],.npvol.rlVolumeControl inp
 .rlVolKnob .rlVolTick.major{stroke:var(--txt2);stroke-width:1.7;opacity:.95}
 .rlVolKnob .rlVolNeedle{display:none}
 .rlVolKnob .rlVolCap{fill:var(--bg2,var(--card));stroke:var(--line);stroke-width:1}
-.rlVolKnob .rlVolVal{display:none}
+.rlVolCenter{position:absolute;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);width:40px;height:12px;pointer-events:auto}
+.rlVolKnob .rlVolVal{display:block;width:40px;min-width:40px;height:12px;padding:0;border:0;background:transparent;color:var(--txt);font:600 10.5px/12px inherit;text-align:center;appearance:textfield;pointer-events:auto;cursor:text;font-variant-numeric:tabular-nums}
+.rlVolKnob .rlVolVal::-webkit-inner-spin-button,.rlVolKnob .rlVolVal::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.rlVolKnob .rlVolVal:focus{outline:1px solid var(--acc);outline-offset:1px;border-radius:3px}
+.rlVolKnob .rlVolUnit{position:absolute;left:50%;top:calc(100% + 4px);transform:translateX(-50%);font-size:8px;line-height:1;color:var(--mut);font-weight:400;white-space:nowrap;pointer-events:none}
 .rlVolKnob[data-locked=true]{opacity:.45;cursor:default}
-.rlVolKnob .rlVolMute{position:absolute;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:28px;height:28px;min-width:28px;padding:0;border:1px solid transparent;border-radius:50%;background:var(--bg2,var(--card));color:var(--txt2);cursor:pointer;transition:background .12s,color .12s,border-color .12s}
-.rlVolKnob .rlVolMute:hover{color:var(--txt);border-color:var(--line);background:var(--field)}
-.rlVolKnob .rlVolMute[aria-pressed=true]{color:var(--acc);border-color:var(--acc)}
-.rlVolKnob .rlVolMute:disabled{opacity:.5;cursor:default}
-.rlVolKnob .rlVolMute svg{width:15px;height:15px;overflow:visible}
+.rlVolumeControl .rlVolMute{display:inline-grid;place-items:center;width:28px;min-width:28px;height:28px;padding:0;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--txt2);cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.rlVolumeControl .rlVolMute:hover{color:var(--txt);border-color:var(--line);background:var(--field)}
+.rlVolumeControl .rlVolMute[aria-pressed=true]{color:var(--acc);border-color:var(--acc)}
+.rlVolumeControl .rlVolMute:disabled{opacity:.5;cursor:default}
+.rlVolumeControl .rlVolMute svg{width:15px;height:15px;overflow:visible}
+.rlVolumeControl .rlVolZero{display:inline-grid;place-items:center;width:28px;min-width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--txt2);cursor:pointer}
+.rlVolumeControl .rlVolZero:hover{color:var(--txt);background:var(--field)}
+.rlVolumeControl .rlVolZero:disabled{opacity:.5;cursor:default}
+.rlVolumeControl .rlVolZero svg{width:16px;height:16px;overflow:visible}
 /* 3.3.9：旋钮与读数同一帧更新；禁止浏览器做 SVG 形状插值，避免拖动时弧线“错位”。 */
 .rlVolKnob svg,.rlVolKnob svg *{shape-rendering:geometricPrecision;transition:none!important}
 .rlVolKnob .rlVolArc,.rlVolKnob .rlVolTick{will-change:auto}
@@ -1349,20 +1434,21 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
 
     // ---------- 顶栏 ----------
     // #7（2026-10-27 用户 261026-09）：左上角不再是字母 R，而是官方图标（折纸音符，data URI 内嵌，零请求）
-    h += "<div class=top id=topbar><div class=logo id=brandLogo><img class=logoimg alt='RLPlayer' width=27 height=27 draggable=false src='";
+    h += "<div class=top id=topbar><div class=top-brand><div class=logo id=brandLogo><img class=logoimg alt='RLPlayer' width=27 height=27 draggable=false src='";
     h += rta_logo_data_uri();
-    h += "'></div><div class=ttl>RLPlayer<small>HIGH-FIDELITY ENGINE</small></div>";
+    h += "'></div><div class=ttl>RLPlayer<small>HIGH-FIDELITY ENGINE</small></div></div>";
     h += "<span class=hsep></span><b id=pth class=ptitle>专辑</b><span id=cnt class=pcnt></span>";
+    h += "<button class=btn id=cloudLibraryUpdated type=button hidden></button>";
     h += "<div class=search><svg width=14 height=14 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.5-3.5'/></svg>";
     h += "<input id=q placeholder='搜索专辑 / 艺术家 / 曲目…' autocomplete=off spellcheck=false>";
     h += "<button id=qClear class=q-clear title='清空搜索' style='display:none'>&times;</button></div><div class=sp></div>";
     h += "<span id=tools class=ptools></span>";
-    h += "<div id=rlViewModes role=group aria-label='界面模式'><button type=button data-rl-mode=listen aria-pressed=true>聆听模式</button><button type=button data-rl-mode=pro aria-pressed=false>专业模式</button></div>";
+    h += "<div id=rlViewModes role=group aria-label='界面模式'><button type=button data-rl-mode=listen aria-pressed=true>聆听模式</button><button type=button data-rl-mode=pro aria-pressed=false>专业模式</button><button type=button id=rlMobileOpen aria-haspopup=dialog aria-controls=rlMobileDialog aria-expanded=false>手机控制</button></div>";
     h += "<div class=themes><button class='sw on' data-theme=dark title='深色'></button>";
     h += "<button class=sw data-theme=light title='白色'></button><button class=sw data-theme=blue title='浅蓝'></button></div>";
     h += "<button class=ibtn id=bHelp title='快捷键与技巧'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><circle cx='12' cy='12' r='9'/><path d='M9.5 9a2.5 2.5 0 015 .5c0 1.5-2.5 2-2.5 3.5'/><circle cx='12' cy='17' r='.7' fill='currentColor'/></svg></button>";
     h += "<button class=ibtn id=bScan title='重新扫描音乐库'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M21 12a9 9 0 1 1-3-6.7'/><path d='M21 4v5h-5'/></svg></button>";
-    h += "<button class=ibtn id=tq title='显示或隐藏队列' style='position:relative'><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M4 6h16M4 12h16M4 18h10'/></svg><span id=tqBadge class=nav-badge style='display:none'></span></button>";
+    h += "<button type=button class='ibtn queue-drawer-toggle' id=tq title='队列和歌词' aria-label='队列和歌词' aria-controls=right aria-expanded=false><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M3 6h11M3 12h11M3 18h7M18 8v11a2 2 0 1 1-2-2h2m0-9 3-1'/></svg><span id=tqBadge class=nav-badge style='display:none'></span></button>";
     h += "<div class=wctl><button class=wbtn id=wMin title='最小化'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M5 12h14'/></svg></button>";
     h += "<button class=wbtn id=wMax title='最大化'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><rect x='6' y='6' width='12' height='12' rx='1.5'/></svg></button>";
     h += "<button class='wbtn close' id=wClose title='关闭'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M6 6l12 12M18 6L6 18'/></svg></button></div></div>";
@@ -1380,6 +1466,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     // 分析改挂在单曲页（#npAnal，见下方 markup）并在播放开始时自动跑一次。
     h += "<div class=nav data-v=files><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8'><path d='M3 7.5a2 2 0 012-2h4l1.8 2H19a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z'/></svg>文件夹</div>";
     h += "<div class=nav data-v=remote><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8'><path d='M7 18a4.5 4.5 0 010-9 6 6 0 0111.6 1.6A3.7 3.7 0 0118 18z'/></svg>流媒体</div>";
+    h += "<div class=nav data-v=cloud><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8'><path d='M7 18a4.5 4.5 0 010-9 6 6 0 0111.6 1.6A3.7 3.7 0 0118 18z'/><path d='M12 14v4M10 16h4'/></svg>网盘</div>";
     // 2026-10-23 用户 261023-04 #2：EQ 与房间校正**不再留在左导航**，改为设置页的一个页签（data-g=eq）。
     // （261023-03 曾把它做成独立主导航页；本轮用户明确要求「放到设置里面单开一页，不是放到主页里面」。）
     h += "<div class=sec>播放</div>";
@@ -1410,7 +1497,8 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<div id=right><div class=rhead>";
     h += "<button class='rtab on' data-t=q>队列</button><button class=rtab data-t=l>歌词</button>";
     h += "<span class=sp></span><span class=cnt id=rcnt></span>";
-    h += "<button class=ibtn id=qclr title='清空队列' style='width:26px;height:26px'><svg width=13 height=13 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M18 6L6 18M6 6l12 12'/></svg></button></div>";
+    h += "<button type=button class=ibtn id=qclr aria-label='清空队列' title='清空队列' style='width:26px;height:26px'><svg width=14 height=14 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.8 aria-hidden=true><path d='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v6m4-6v6'/></svg></button>";
+    h += "<button type=button class='ibtn queue-drawer-close' id=queueDrawerClose aria-label='关闭队列和歌词' title='关闭队列和歌词'>&times;</button></div>";
     h += "<div class=rbody><div id=qlist></div><div id=lyricbox style='display:none'></div></div>";
     h += "</div>";
 
@@ -1464,7 +1552,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<button id=bAddRoot></button><button id=bRescan></button>";
     h += "<div id=roots2></div>";
     h += "<button id=bUpnp></button><button id=bNet></button><div id=upnpList></div><div id=netMsg></div>";
-    // 流媒体服务器控件已移到「高级」页（这里不再保留副本，避免重复 id）
+    // 流媒体服务器控件由侧栏「流媒体」视图渲染。
     h += "</div>";
 
     // ---------- 播放条 ----------
@@ -1498,9 +1586,9 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<span id=volumePending class=rlVolumePending>音量尚未读取</span>";
     // 2026-11-12（3.3.8）：静音键移到圆心；旋钮外圈拖动调音量，圆心点击静音/恢复。
     // 隐藏的 #vol range 仍是唯一状态镜像（键盘/测试/静音都读它），旋钮只负责手势和读数。
-    h += "<div class=rlVolKnob id=volKnob role=slider tabindex=0 aria-label='音量旋钮' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'><svg viewBox='0 0 64 64' aria-hidden=true><path class=rlVolTrack d='M15.03 48.97 A24 24 0 1 1 48.97 48.97'/><g class=rlVolTicks id=volKnobTicks></g><path class=rlVolArc id=volKnobArc d=''/><circle class=rlVolCap cx=32 cy=32 r=20/></svg><button type=button id=volFloor class=rlVolMute disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button><span class=rlVolVal id=volKnobVal>--</span></div>";
+    h += "<div class=rlVolKnob id=volKnob role=slider tabindex=0 aria-label='音量旋钮' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'><svg viewBox='0 0 64 64' aria-hidden=true><path class=rlVolTrack d='M15.03 48.97 A24 24 0 1 1 48.97 48.97'/><g class=rlVolTicks id=volKnobTicks></g><path class=rlVolArc id=volKnobArc d=''/><circle class=rlVolCap cx=32 cy=32 r=20/></svg><span class=rlVolCenter><input class=rlVolVal id=volKnobVal type=number min=-120 max=20 step=0.1 value=0 aria-label='音量（dB）'><span class=rlVolUnit>dB</span></span></div><button type=button id=volFloor class=rlVolMute disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button><button type=button id=volZero class=rlVolZero disabled aria-label='音量归 0 dB' title='音量归 0 dB'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></svg></button>";
     h += "<input id=vol class=rlSrOnly type=range min=-120 max=20 step=0.1 value=0 disabled aria-busy=true aria-label='音量（dB）'>";
-    h += "<label class=rlVolumeValue><input id=barVolInput type=number min=-120 max=20 step=0.1 value=0 disabled aria-label='精确音量（dB）'><span>dB</span></label><output class=rlSrOnly for=vol id=barVolDb aria-live=off hidden></output></div></div></div>";
+    h += "</div></div></div>";
     h += "<div id=playbackSettingsNotice role=status aria-live=polite style='position:fixed;z-index:200;left:50%;bottom:96px;transform:translateX(-50%);max-width:calc(100% - 32px);padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--phbg);color:var(--txt)'>";
     h += "<span id=playbackSettingsMsg>正在读取播放设置，完成后请再次点击播放。</span> <button class='btn pri' id=playbackSettingsRetry hidden>重新读取播放设置</button></div>";
     // ---------- 正在播放（点封面/曲名打开） ----------
@@ -1517,6 +1605,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     //   chrome.webview.postMessage("drag") 交给 launcher 的 WM_NCLBUTTONDOWN/HTCAPTION。
     h += "<div class=npgrip id=npGrip title='拖拽移动窗口'></div>";
     h += "<button class=npclose id=npClose title='返回'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M15 5l-7 7 7 7'/></svg></button>";
+    h += "<button type=button class='ibtn queue-drawer-toggle' id=npQueueDrawer aria-label='队列和歌词' title='队列和歌词' aria-controls=right aria-expanded=false><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M3 6h11M3 12h11M3 18h7M18 8v11a2 2 0 1 1-2-2h2m0-9 3-1'/></svg></button>";
     h += "<div class=npgrid id=npGrid>";
     // 行1：封面 + 标题区（标题/副题/元数据芯片/EQ 芯片）
     h += "<div class=nphero>";
@@ -1527,7 +1616,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
          "</div><input type=file id=npCoverFile accept='image/*' style='display:none'></div>";
     h += "<div class=npinfo>";
     h += "<div class=npkind id=npKind>正在播放</div>";
-    h += "<div class=nptitleline><div class=nptit id=npTitle>未播放</div>";
+    h += "<div class=nptitleline><div class=nptit id=npTitle>未播放</div><span id=npTrackSource></span>";
     h += "<button class=fav-btn id=npFavBtn title='收藏' style='padding:4px;display:none'><svg width=20 height=20 viewBox='0 0 24 24' fill=none stroke='currentColor' stroke-width=2><path d='M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z'/></svg></button></div>";
     // ★ 261027-03 #3（用户：「我根本没有添加进入队列的方法」）：单曲页给一个**常显**的入队按钮。
     //   这里进的是"正在播的这一首"，语义 = 追加到队列末尾（不改当前播放、不动已在队列里的歌）。
@@ -1538,6 +1627,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<div class=npnext id=npNextTrackHero style='display:none;font-size:12px;color:var(--mut2);margin-top:4px'></div>";
     // npMeta：元数据补全芯片（year/genre/albumArtist/已补全）+ 当前 EQ/IR 芯片，由 renderNp 填充
     h += "<div class=npmline id=npMeta></div>";
+    h += "<button class='btn np-media-trigger' id=npSource disabled><svg width=15 height=15 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.7 stroke-linecap=round aria-hidden=true><rect x='3' y='4' width='18' height='16' rx='2'/><path d='m6 16 4-4 3 3 2-2 3 3'/><circle cx='9' cy='9' r='1'/></svg>封面与歌词</button>";
     h += "</div></div>";
     // 行2（261024-01 #3b ②③）：**左歌词 / 右资料标签栏**，左右排列，绝不上下堆叠。
     //   资料默认完全隐藏，右侧只露「歌曲 / 专辑 / 艺术家 / 作品」标签；
@@ -1578,8 +1668,8 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "</div>";   // .npkeys —— 音量必须和 npkeys 同级，才是"同一行"
     // 音量并入同一控制行（#3b ①）；滑块本身是 #vol 的镜像（同一个 S.vol 真相源，见 setVol）
     h += "<div class='npvol rlVolumeControl' role=group aria-label='音量（dB）'>";
-    h += "<div class=rlVolKnob id=npVolKnob role=slider tabindex=0 aria-label='音量旋钮' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'><svg viewBox='0 0 64 64' aria-hidden=true><path class=rlVolTrack d='M15.03 48.97 A24 24 0 1 1 48.97 48.97'/><g class=rlVolTicks id=npVolKnobTicks></g><path class=rlVolArc id=npVolKnobArc d=''/><circle class=rlVolCap cx=32 cy=32 r=20/></svg><button type=button class=rlVolMute id=npVolFloor disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button><span class=rlVolVal id=npVolKnobVal>--</span></div><input id=npVol class=rlSrOnly type=range min=-120 max=20 step=0.1 value=0 disabled aria-label='音量（dB）'>";
-    h += "<label class=rlVolumeValue><input id=npVolInput type=number min=-120 max=20 step=0.1 value=0 disabled aria-label='精确音量（dB）'><span>dB</span></label><span class='vlab rlSrOnly' id=npVolLab>音量尚未读取</span><span id=npRawVolumeNotice class=rlRawVolumeNotice role=note hidden></span></div>";
+    h += "<div class=rlVolKnob id=npVolKnob role=slider tabindex=0 aria-label='音量旋钮' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'><svg viewBox='0 0 64 64' aria-hidden=true><path class=rlVolTrack d='M15.03 48.97 A24 24 0 1 1 48.97 48.97'/><g class=rlVolTicks id=npVolKnobTicks></g><path class=rlVolArc id=npVolKnobArc d=''/><circle class=rlVolCap cx=32 cy=32 r=20/></svg><span class=rlVolCenter><input class=rlVolVal id=npVolKnobVal type=number min=-120 max=20 step=0.1 value=0 aria-label='音量（dB）'><span class=rlVolUnit>dB</span></span></div><button type=button class=rlVolMute id=npVolFloor disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button><button type=button id=npVolZero class=rlVolZero disabled aria-label='音量归 0 dB' title='音量归 0 dB'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></svg></button><input id=npVol class=rlSrOnly type=range min=-120 max=20 step=0.1 value=0 disabled aria-label='音量（dB）'>";
+    h += "<span class='vlab rlSrOnly' id=npVolLab>音量尚未读取</span><span id=npRawVolumeNotice class=rlRawVolumeNotice role=note hidden></span></div>";
     h += "</div>";   // .npctlrow
     h += "</div>";   // .npctl2
     // 关：.npgrid → #npPage
@@ -1604,6 +1694,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     // 版本号 + **编译时间**：只带版本号不够 —— 开发期 version.h 长期不变（本轮实测 ?v=1.5.3
     // 与上一次完全相同 ⟹ WebView2 仍命中旧缓存，改动继续不生效）。带上 __DATE__/__TIME__
     // 后每次重新编译 URL 必变，保证「改了前端就一定看得到」，正式发版时版本号本身也会变。
+    h += rta_ui_mobile_remote_html();
     h += "<script src=/app.js?v=";
     h += RLPLAYER_VERSION;
     h += "-";

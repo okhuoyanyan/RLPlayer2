@@ -20,14 +20,17 @@
 #include "audio/media_info.h"
 #include "net/scan_pool.h"
 #include "meta/entities.h"
+#include "meta/cloud_path_identity.h"
 #include "meta/cue.h"          // CUE 整轨分轨解析（仅头文件；library 侧把它变成虚拟曲目）
 #include "meta/tags_native.h"   // 原生标签快速通道（FLAC/WAV/MP3/OGG；lib_probe_one 的原生分支）
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <mutex>
 #include <iterator>
 #include <atomic>
@@ -38,6 +41,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <tuple>
+#include <optional>
 
 namespace rta::net {
 
@@ -92,9 +97,33 @@ struct LibAlbumIdentity {
     int dirAlbums = 1;
 };
 
+struct LibOrigin {
+    std::string source, id, label, provider;
+    bool operator==(const LibOrigin&) const = default;
+    bool operator<(const LibOrigin& other) const {
+        return std::tie(source,id,label,provider)<std::tie(other.source,other.id,other.label,other.provider);
+    }
+};
+
+inline bool lib_cloud_uri(std::string_view path) { return path.starts_with("rlcloud://"); }
+
+inline std::string lib_default_source(std::string_view path, bool (*isRemoteDrive)(char) = rta::platform::is_remote_drive) {
+    if (lib_cloud_uri(path)) return "cloud";
+    if (path.starts_with("\\\\?\\UNC\\") || path.starts_with("\\\\?\\unc\\")) return "remote";
+    if (path.starts_with("\\\\?\\")) path.remove_prefix(4);
+    else if (path.starts_with("\\\\") || path.starts_with("//") || path.find("://") != std::string_view::npos) return "remote";
+    if (path.size() >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/') && isRemoteDrive(path[0]))
+        return "remote";
+    return "local";
+}
+
 struct LibTrack {
     std::string path;         // 绝对路径（UTF-8）
     std::string title, artist, album, albumArtist, genre, codec;
+    LibOrigin origin;
+    LibOrigin effectiveOrigin() const {
+        return origin.source.empty() ? LibOrigin{lib_default_source(path), {}, {}, {}} : origin;
+    }
     int    trackNo = 0, discNo = 0, year = 0;
     int    sampleRate = 0, bits = 0, channels = 0;
     double duration = 0;
@@ -235,7 +264,14 @@ struct LibAlbum {
     LibAlbumIdentitySource identitySource = LibAlbumIdentitySource::LegacyUnknown;
     bool onlineCoverEligible = false;
     std::vector<size_t> idx;  // tracks_ 下标，已按 disc/track 排序
+    std::set<LibOrigin> origins;
+    std::vector<std::string> directoryCoverFiles; // Verified directory ownership, independent of card art.
 };
+
+inline int lib_shared_album_cover_source(const LibAlbum& album) {
+    if(album.coverSrc==kCoverEmbedded && album.onlineCoverEligible)return kCoverEmbedded;
+    return album.directoryCoverFiles.empty()?kCoverNone:kCoverDirFile;
+}
 
 // 封面在线抓取（2026-10-26）：「专辑键 → 专辑名 + 艺术家 + 拼好的搜索词」。
 // 为什么需要反查：抓取线程只拿到 key，而网易云的专辑搜索接口吃的是**文字**（s=专辑名 艺术家）；
@@ -269,7 +305,6 @@ inline std::string lib_valid_utf8_impl_placeholder();   // 占位避免误用（
 inline bool lib_valid_utf8(const std::string& s);
 inline fsx::path p8(const std::string& s);
 inline bool lib_path_under(const std::string& a, const std::string& b);
-inline bool lib_file_exists(const std::string& p);
 
 class Library {
 public:
@@ -284,6 +319,8 @@ public:
     addRootResult addRootEx(const std::string& dir) {
         if (dir.empty()) return { false, "目录为空" };
         if (!lib_valid_utf8(dir)) return { false, "路径编码非 UTF-8" };
+        if (dir.find_first_of("\r\n") != std::string::npos || dir.find('\0') != std::string::npos)
+            return { false, "目录路径包含无效字符" };
         std::error_code ec;
         bool ok = false;
         try {
@@ -295,7 +332,10 @@ public:
         std::lock_guard<std::mutex> lk(mtx_);
         for (auto& r : roots_) if (r == dir) return { true, "" };
         roots_.push_back(dir);
-        saveRootsLocked();
+        if (!saveRootsLocked()) {
+            roots_.pop_back();
+            return {false, "无法保存曲库目录，请检查文件写入权限"};
+        }
         return { true, "" };
     }
     bool addRoot(const std::string& dir) { return addRootEx(dir).ok; }
@@ -303,8 +343,13 @@ public:
         std::lock_guard<std::mutex> lk(mtx_);
         auto it = std::find(roots_.begin(), roots_.end(), dir);
         if (it == roots_.end()) return false;
+        const auto offset = it - roots_.begin();
+        auto previous = std::move(*it);
         roots_.erase(it);
-        saveRootsLocked();
+        if (!saveRootsLocked()) {
+            roots_.insert(roots_.begin() + offset, std::move(previous));
+            return false;
+        }
         return true;
     }
 
@@ -317,7 +362,7 @@ public:
     int  scanned()  const { return scanned_.load(); }
     int  scanTotal() const { return total_.load(); }
     std::string scanMsg() const { std::lock_guard<std::mutex> lk(msgMtx_); return scanMsg_; }
-    size_t trackCount() const { return trackCount_.load(); }
+    size_t trackCount() const { return trackCount_.load() + cloudTrackCount_.load(); }
     // 费用高（会触发专辑整理）；交互热路径请用 albumCountFast()
     size_t albumCount() const { std::lock_guard<std::mutex> lk(mtx_); return albumVecLocked().size(); }
     size_t albumCountFast() const { return albumCount_.load(); }
@@ -337,7 +382,7 @@ public:
         s.scanning = scanning_.load();
         s.scanned  = scanned_.load();
         s.total    = total_.load();
-        s.tracks   = trackCount_.load();
+        s.tracks   = trackCount();
         s.albums   = albumCount_.load();
         s.lastScanMs = lastScanMs_.load();
         s.probed   = lastScanProbed_.load();
@@ -350,7 +395,7 @@ public:
     void setScanThreads(size_t n) { scanThreads_.store(n); }
     size_t scanThreads() const {
         const size_t n = scanThreads_.load();
-        return n > 0 ? n : defaultScanThreads();
+        return n > 0 ? std::min<size_t>(n, 32) : defaultScanThreads();
     }
     static size_t defaultScanThreads() {
         unsigned int h = std::thread::hardware_concurrency();
@@ -361,40 +406,94 @@ public:
     int lastScanCached() const { return lastScanCached_.load(); }
     // 2026-10-26：索引是否需要重新解析标签（v5 之前写的索引）。启动时用它决定要不要自动扫一次。
     bool indexNeedsRetag() const { return idxHasHeader && (!idxIsV6 || idxHasUnknownSource || !idxHasSourceDepth || idxHasUnverifiedWav); }
+    bool indexRootsChanged() const;
 
     // ---- 查询 ----
+    size_t cloudViewEpoch() const noexcept { return cloudViewEpoch_.load(); }
+    void invalidateCloudView() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        ++cloudViewEpoch_;
+    }
+    bool replaceCloudTracks(std::vector<LibTrack> tracks, std::optional<size_t> expectedEpoch = {}) {
+        std::lock_guard<std::mutex> building(cloudBuildMutex_);
+        Library draft;
+        draft.cloudTracks_ = std::move(tracks);
+        for (;;) {
+            size_t localRevision;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                if (expectedEpoch && cloudViewEpoch_ != *expectedEpoch) return false;
+                draft.tracks_ = tracks_;
+                draft.embedMemo_ = embedMemo_;
+                localRevision = localRevision_;
+            }
+            draft.rebuildCloudViewLocked();
+            draft.albumsDirty_ = true;
+            draft.albumVecLocked();
+
+            std::lock_guard<std::mutex> lk(mtx_);
+            if (expectedEpoch && cloudViewEpoch_ != *expectedEpoch) return false;
+            if (localRevision_ != localRevision) continue;
+            cloudTracks_.swap(draft.cloudTracks_);
+            extraCloudTracks_.swap(draft.extraCloudTracks_);
+            sharedCloudTracks_.swap(draft.sharedCloudTracks_);
+            albums_.swap(draft.albums_);
+            cloudCoverDirectories_.swap(draft.cloudCoverDirectories_);
+            albumKeys_.swap(draft.albumKeys_);
+            embedMemo_.swap(draft.embedMemo_);
+            albumsDirty_ = false;
+            ++cloudRevision_;
+            cloudTrackCount_.store(extraCloudTracks_.size());
+            albumCount_.store(albums_.size());
+            return true;
+        }
+    }
     std::vector<LibAlbum> albums() const {
         std::lock_guard<std::mutex> lk(mtx_);
         return albumVecLocked();
     }
     bool album(const std::string& key, LibAlbum& out) const {
         std::lock_guard<std::mutex> lk(mtx_);
-        const auto& v = albumVecLocked();
-        for (auto& a : v) if (a.key == key) { out = a; return true; }
-        return false;
+        const auto* found = albumByKeyLocked(key);
+        if (!found) return false;
+        out = *found;
+        return true;
     }
     // Keep album identity and its path/CUE membership in one in-memory snapshot.
     bool albumTracksSnapshot(const std::string& key,LibAlbum& out,std::vector<LibTrack>& members) const {
-        std::lock_guard<std::mutex> lk(mtx_);members.clear();
-        for(const auto& album:albumVecLocked())if(album.key==key){
-            out=album;members.reserve(album.idx.size());
-            for(size_t ix:album.idx){if(ix>=tracks_.size()){members.clear();return false;}members.push_back(tracks_[ix]);}
-            return true;
+        std::lock_guard<std::mutex> lk(mtx_);
+        members.clear();
+        const auto* found = albumByKeyLocked(key);
+        if (!found) return false;
+        out = *found;
+        members.reserve(found->idx.size());
+        for (size_t index : found->idx) {
+            if (index >= viewSizeLocked()) { members.clear(); return false; }
+            members.push_back(viewTrackLocked(index));
         }
-        return false;
+        return true;
     }
     bool trackAt(size_t i, LibTrack& out) const {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (i >= tracks_.size()) return false;
-        out = tracks_[i];
+        if (i >= viewSizeLocked()) return false;
+        out = viewTrackLocked(i);
         // 索引里没有 codec 这一列（v5 的 20 列里没有），所以 .iso 的「需转换」标签在**重启后**会是空的。
         // 这里按扩展名补一条**纯内存**标签（不读盘、不占锁做 I/O）：UI 靠这个字段就能一直显示
         // "需转换"。更细的「SACD 还是普通数据盘」要读镜像 → 用 Library::isoKindOf()（见那里的说明）。
         if (out.codec.empty() && out.needsConvert()) out.codec = "ISO 镜像（需转换）";
         return true;
     }
+    // Hold the published local/cloud view stable for a bounded page or an index
+    // lookup. The supplied accessor is valid only during the call.
+    template <typename Visitor>
+    decltype(auto) withTrackView(Visitor&& visitor) const {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return visitor(localRevision_, cloudRevision_, viewSizeLocked(),
+            [this](size_t i) -> const LibTrack& { return viewTrackLocked(i); });
+    }
     // 返回命中曲目的下标（最多 limit 条）
     std::vector<size_t> search(const std::string& q, size_t limit = 300) const;
+    std::vector<LibTrack> searchTracks(const std::string& query, size_t limit = 300, std::string_view source = {}, size_t offset = 0, size_t* outTotal = nullptr) const;
 
     // 某专辑的封面（字节 + mime），失败返回空
     bool albumCover(const std::string& key, std::vector<unsigned char>& bytes, std::string& mime);
@@ -431,8 +530,9 @@ public:
     // 一目录多专辑时它会把别人的图发给这一首 —— 与 /api/lib/cover 完全同源的那个 BUG
     // （2026-10-27「专辑名对、封面严重错误」，见 lib_has_cover_file 上方的现场记录）。
     bool trackCover(const std::string& path, std::vector<unsigned char>& bytes, std::string& mime) const;
-    bool trackAlbumIdentity(const std::string& path, LibAlbumIdentity& out) const;
+    bool trackAlbumIdentity(const std::string& path,LibAlbumIdentity& out,double cueStart=-2,LibTrack* track=nullptr) const;
     bool albumIdentity(const std::string& key, LibAlbumIdentity& out) const;
+    bool cloudDirectoryCoverAllowed(const std::string& path) const;
 
     // 2026-10-28（用户「所有曲目都没封面」的**第二个**真因）：
     // 曲目 → 它所属专辑的键（就是 /api/lib/cover?k= 用的那个 key）。
@@ -483,9 +583,15 @@ public:
 
     // ---- 扫描 ----
     void load();            // 读配置与索引
-    void startScan(bool forceFull = false);
+    bool startScan(bool forceFull = false);
     void stopScan() {
-        cancel_.store(true);
+        {
+            std::lock_guard<std::mutex> lk(scanMutex_);
+            scanPending_ = false;
+            pendingFull_ = false;
+            cancel_.store(true);
+        }
+        scanWake_.notify_all();
         std::shared_ptr<ScanPool> p;
         {
             std::lock_guard<std::mutex> lk(mtx_);
@@ -506,7 +612,7 @@ public:
 private:
     Library() = default;
 
-    void saveRootsLocked();
+    bool saveRootsLocked();
     // 2026-10-26：升级迁移记录（首次启动沿用旧版本目录的库根时置位，用于日志与 UI 提示）
     mutable bool confMigrated_ = false;
     // 2026-10-26：索引版本标记。idxIsV5=false 且确有版本头 ⟹ 旧索引，标签必须重探（否则修复永远不生效）。
@@ -518,18 +624,21 @@ private:
     bool idxIsV4 = false;
     bool idxHasHeader = false;
     mutable std::string confMigratedFrom_;
-    void saveIndexLocked();
     std::string indexTextLocked() const;          // 持锁只做内存序列化（写盘放到锁外）
-    LibCleanResult pruneMissingLocked();          // 扫描线程内部用：调用方已持锁 */
     void applyCleanLocked(std::vector<LibTrack>&& kept, int removed);
     const std::vector<LibAlbum>& albumVecLocked() const;
+    const LibAlbum* albumByKeyLocked(const std::string& key) const {
+        const auto& albums = albumVecLocked();
+        const auto found = albumKeys_.find(key);
+        return found == albumKeys_.end() ? nullptr : &albums[found->second];
+    }
     // 「这首歌自己有内嵌封面吗」——带 memo（同一次库生命周期内每文件只探一次）。
     // 只在「一目录多专辑 + 目录里有封面文件」时才会被调用，所以这层缓存只是防止
     // 反复重建专辑表时重复起 ffprobe；结果在每次扫描/载入索引时清空（见 albumsDirty_ 的两处 swap）。
     // 调用方必须已持 mtx_（与 albumVecLocked 同一约定）。
     bool embeddedCoverLocked(const std::string& path) const;
     static std::string readFile(const std::string& p);
-    static void writeFile(const std::string& p, const std::string& s);
+    static bool writeFile(const std::string& p, const std::string& s);
     static std::string exeDirOrEmpty();   // 2026-10-23：库配置/索引固定落 exe 目录（见 confPath 注释）
     static std::string libDataDir();      // 同样可被 RLPLAYER_LIBRARY_DIR 覆盖（测试/多实例）
     static std::string confLeaf(const char* base);   // 非默认端口加 .p<port> 后缀，避免实例互相踩库
@@ -538,14 +647,37 @@ private:
 
     mutable std::mutex mtx_;
     std::vector<std::string> roots_;
+    std::string indexedRoots_;
     std::vector<LibTrack> tracks_;
+    std::vector<LibTrack> cloudTracks_; // The cloud index owns persistence independently of local filesystem scans.
+    size_t cloudRevision_ = 0, localRevision_ = 0;
+    std::atomic<size_t> cloudViewEpoch_{0};
+    std::mutex cloudBuildMutex_;
+    std::mutex indexWriteMutex_;
+    std::atomic<size_t> cloudTrackCount_{0};
+    std::vector<size_t> extraCloudTracks_;
+    std::map<size_t, LibTrack> sharedCloudTracks_;
+    void rebuildCloudViewLocked();
+    size_t viewSizeLocked() const { return tracks_.size()+extraCloudTracks_.size(); }
+    const LibTrack& viewTrackLocked(size_t i) const {
+        if (i >= tracks_.size()) return cloudTracks_[extraCloudTracks_[i-tracks_.size()]];
+        const auto shared = sharedCloudTracks_.find(i);
+        return shared == sharedCloudTracks_.end() ? tracks_[i] : shared->second;
+    }
     mutable std::vector<LibAlbum> albums_;
+    mutable std::unordered_map<std::string, size_t> albumKeys_;
+    mutable std::set<std::string> cloudCoverDirectories_;
     mutable bool albumsDirty_ = true;
     mutable std::map<std::string, std::pair<std::vector<unsigned char>, std::string>> coverCache_;
     // 路径 → 1/0：这首歌自己有没有内嵌封面（见 embeddedCoverLocked）。不落盘、不占索引列。
     mutable std::map<std::string, signed char> embedMemo_;
 
     std::thread th_;
+    std::mutex scanMutex_;
+    std::condition_variable scanWake_;
+    bool scanPending_ = false, pendingFull_ = false, scanShutdown_ = false;
+    void scanLoop();
+    void runScan(bool forceFull);
     std::atomic<bool> scanning_{false};
     std::atomic<bool> cancel_{false};
     std::atomic<int>  scanned_{0};
@@ -570,9 +702,12 @@ public:
     // 走 return 的退出路径就会踩。这里做成幂等收尾：停扫描 → 汇总 → join（try/catch 兜底）。
     ~Library() {
         try {
-            cancel_.store(true);
             stopScan();
-            joinScan();
+            {
+                std::lock_guard<std::mutex> lk(scanMutex_);
+                scanShutdown_ = true;
+            }
+            scanWake_.notify_all();
             if (th_.joinable()) th_.join();
         } catch (...) {
             // 退出路径上绝不能让异常逃出去（那同样是 std::terminate）
@@ -650,7 +785,8 @@ inline bool lib_path_under(const std::string& a, const std::string& b) {
 }
 
 // 同目录是否存在独立封面文件（与 get_cover 的候选顺序/扩展名保持一致；只 stat）
-inline bool lib_has_cover_file(const std::string& trackPath) {
+inline std::string lib_directory_cover_file(const std::string& trackPath) {
+    if (lib_cloud_uri(trackPath)) return {};
     std::error_code ec;
     const fsx::path dir = p8(trackPath).parent_path();
     static const char* kNames[] = { "cover", "folder", "front", "Cover", "Folder" };
@@ -659,8 +795,34 @@ inline bool lib_has_cover_file(const std::string& trackPath) {
     // 否则将来有人把常量改成别的东西，又回到 ACP 那条会抛异常的路径上。
     for (const char* n : kNames)
         for (const char* e : kExts)
-            if (fsx::exists(dir / rta::audio::widen(std::string(n) + e), ec)) return true;
-    return false;
+            if (const auto candidate=dir / rta::audio::widen(std::string(n)+e);fsx::is_regular_file(candidate,ec))
+                return u8s(candidate.u8string());
+    return {};
+}
+inline bool lib_has_cover_file(const std::string& trackPath) {
+    return !lib_directory_cover_file(trackPath).empty();
+}
+inline std::vector<unsigned char> lib_directory_cover_bytes(const std::string& file,std::string& mime) {
+    std::ifstream in(p8(file),std::ios::binary|std::ios::ate);
+    if(!in)return {};
+    const auto size=in.tellg();
+    if(size<=128 || size>24*1024*1024)return {};
+    std::vector<unsigned char> bytes(static_cast<size_t>(size));
+    if(!in.seekg(0) || !in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return {};
+    const std::string_view header(reinterpret_cast<const char*>(bytes.data()),16);
+    if(header.starts_with("\xff\xd8\xff"))mime="image/jpeg";
+    else if(header.starts_with("\x89PNG\r\n\x1a\n"))mime="image/png";
+    else if(header.starts_with("RIFF") && header.substr(8,4)=="WEBP")mime="image/webp";
+    else if(header.starts_with("GIF8"))mime="image/gif";
+    else return {};
+    return bytes;
+}
+inline std::vector<unsigned char> lib_first_directory_cover(const std::vector<std::string>& files,std::string& mime) {
+    for(const auto& file:files){
+        auto bytes=lib_directory_cover_bytes(file,mime);
+        if(!bytes.empty())return bytes;
+    }
+    return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -769,6 +931,7 @@ inline bool lib_is_audio(const fsx::path& p) {
 // （tests/test_cue.cpp 用例 16：cue 写 ALBUM.WAV、磁盘是 album.wav）。
 // **只用于比较/查找，绝不拿它去打开文件**（真名要保留，否则播放侧拿到的是错的拼写）。
 inline std::string lib_path_key(const std::string& p) {
+    if (lib_cloud_uri(p)) return p; // Provider paths preserve spelling and case.
     std::string k = p;
     for (auto& c : k) {
         if (c == '/') c = '\\';
@@ -1236,28 +1399,35 @@ inline std::string Library::readFile(const std::string& p) {
     std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     return s;
 }
-inline void Library::writeFile(const std::string& p, const std::string& s) {
+inline bool Library::writeFile(const std::string& p, const std::string& s) {
     const std::string tmp = p + ".tmp";
     {
         std::ofstream f(rta::audio::widen(tmp).c_str(), std::ios::binary | std::ios::trunc);
-        if (!f) return;
+        if (!f) return false;
         f.write(s.data(), (std::streamsize)s.size());
         // ★ 2026-10-25（索引一致性审查）：必须在 flush 之后才能 rename。
         //   旧实现出了作用域才析构 → 析构时才 flush；写盘出错时剩下的只有"截断的 tmp"，
         //   而 rename 不看内容。这里把"写失败"变成"绝不替换旧索引"，并在 rename 前检查。
         f.flush();
-        if (!f.good()) { f.close(); std::error_code e2; fsx::remove(p8(tmp), e2); return; }
+        if (!f.good()) { f.close(); std::error_code e2; fsx::remove(p8(tmp), e2); return false; }
     }
-    std::error_code ec;
-    fsx::rename(p8(tmp), p8(p), ec);
-    // rename 不能覆盖已存在文件时（个别网络盘/杀软占用），退化为"删旧再改名"；
-    // 仍然失败就保留 tmp（不回滚旧索引 —— 旧索引比没有索引好）。
-    if (ec) {
-        std::error_code e2;
-        fsx::remove(p8(p), e2);
-        ec.clear();
-        fsx::rename(p8(tmp), p8(p), ec);
+    if (rta::platform::atomic_replace(p8(tmp), p8(p))) return true;
+    rta::platform::remove_file(p8(tmp));
+    return false;
+}
+
+inline std::string lib_roots_key(const std::vector<std::string>& roots) {
+    std::string encoded;
+    for (const auto& root : roots) {
+        encoded += root;
+        encoded += '\0';
     }
+    return fnv_hex(encoded);
+}
+
+inline bool Library::indexRootsChanged() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return (!roots_.empty() || !indexedRoots_.empty()) && indexedRoots_ != lib_roots_key(roots_);
 }
 
 inline void Library::load() {
@@ -1361,9 +1531,11 @@ inline void Library::load() {
             std::error_code ec;
             for (const auto& c : cands) {
                 if (!fsx::is_directory(p8(c), ec)) continue;
-                bool dup = false;
-                for (auto& r : roots_) if (r == c) dup = true;
-                if (!dup) roots_.push_back(c);
+                const auto key = lib_path_key(c);
+                const auto duplicate = std::any_of(roots_.begin(), roots_.end(), [&](const std::string& root) {
+                    return lib_path_key(root) == key;
+                });
+                if (!duplicate) roots_.push_back(c);
                 if (roots_.size() >= 4) break;
             }
             if (roots_.empty()) roots_.push_back("C:\\Users\\Public\\Music");
@@ -1408,6 +1580,7 @@ inline void Library::load() {
         std::string line;
         for (size_t i = 0; i <= idx.size(); ++i) {
             if (i == idx.size() || idx[i] == '\n') {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
                 if (!line.empty() && line[0] != '#') {
                     std::vector<std::string> f;
                     size_t s = 0;
@@ -1466,6 +1639,17 @@ inline void Library::load() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
         tracks_.swap(loaded);
+        ++localRevision_;
+        indexedRoots_.clear();
+        if (const auto marker = idx.find("\n#roots-v1\t"); marker != std::string::npos) {
+            const auto begin = marker + 11;
+            auto end = idx.find('\n', begin);
+            if (end != std::string::npos) {
+                if (end > begin && idx[end - 1] == '\r') --end;
+                if (end - begin == 16) indexedRoots_ = idx.substr(begin, end - begin);
+            }
+        }
+        rebuildCloudViewLocked();
         albumsDirty_ = true;
         embedMemo_.clear();            // 换了整份索引 ⟹ 内嵌封面判定必须重问
         trackCount_.store(tracks_.size());
@@ -1494,14 +1678,10 @@ inline void Library::load() {
     }
 }
 
-inline void Library::saveRootsLocked() {
+inline bool Library::saveRootsLocked() {
     std::string s = "# RLPlayer 音乐库根目录，每行一个\n";
     for (auto& r : roots_) s += r + "\n";
-    writeFile(confPath(), s);
-}
-
-inline void Library::saveIndexLocked() {
-    writeFile(indexPath(), indexTextLocked());
+    return writeFile(confPath(), s);
 }
 
 // 持锁只做内存序列化；写盘由调用方在**锁外**做（扫描收尾时 3000+ 行的 tmp+rename 不该
@@ -1516,6 +1696,7 @@ inline std::string Library::indexTextLocked() const {
     // v4 = 2026-10-25 起 CUE 虚拟分轨：**前 16 列逐字不变**，末尾追加 cue / cueN / cueOff / cueLen。
     //      为什么追加而不是插列：老读取路径（含用户手里 v3 索引）只看前 16 列，列序不动才不会串列。
     s += "#libIndexV\t6\n#sourceDepthV\t1\n";
+    if (!indexedRoots_.empty()) s += "#roots-v1\t" + indexedRoots_ + '\n';
     s += "#path\tmtime\tsize\talbum\talbumArtist\tartist\ttitle\ttrack\tdisc\tyear\tsr\tbits\tch\tdur\thasCover\tgenre"
          "\tcue\tcueN\tcueOff\tcueLen\talbumSource\tcodec\twavTextChecked\n";
     char buf[256];
@@ -1669,7 +1850,7 @@ inline bool Library::embeddedCoverLocked(const std::string& path) const {
 inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
     if (!albumsDirty_) return albums_;
     albums_.clear();
-    const size_t n = tracks_.size();
+    const size_t n = viewSizeLocked();
     LibDirAlbumMemo memo;               // 局部 memo：同目录只扫一次
     std::vector<int> discOf(n, 0);      // 预先算好排序用碟号（comparator 里必须零 IO）
 
@@ -1679,12 +1860,17 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
     // 专辑名都算完才知道 ⟹ 不能在同一次循环里边算边判。
     std::vector<std::string> nameOf(n), dirOf(n), dirKeyOf(n);
     std::map<std::string, std::set<std::string>> albumsByDir;   // 目录键 → 该目录出现过的专辑名
+    std::map<std::string, std::set<std::string>> localAlbumsByName, localAlbumsByArtist;
+    std::map<std::string, std::set<int>> localAlbumYears;
     for (size_t i = 0; i < n; ++i) {
-        const auto& t = tracks_[i];
+        const auto& t = viewTrackLocked(i);
+        const bool cloud = i >= tracks_.size();
         std::string aName = t.album;
         int discForSort = t.discNo;
-        const std::string pdir = u8s(p8(t.path).parent_path().u8string());
-        if (aName.empty() || discForSort == 0) {
+        const auto cloudSeparator = t.path.rfind('/');
+        const std::string pdir = cloud && lib_cloud_uri(t.path)
+            ? t.path.substr(0, cloudSeparator) : u8s(p8(t.path).parent_path().u8string());
+        if (!cloud && (aName.empty() || discForSort == 0)) {
             const LibDirAlbum da = memo.get(pdir, t.path);
             if (da.fromDir) {
                 if (aName.empty()) aName = da.album;
@@ -1693,10 +1879,19 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
                 aName = da.album.empty() ? std::string("未知专辑") : da.album;
             }
         }
+        if (aName.empty()) aName = "未知专辑";
         discOf[i] = discForSort;
         nameOf[i] = aName;
         dirOf[i] = pdir;
-        dirKeyOf[i] = lib_dir_album_key(pdir);
+        dirKeyOf[i] = cloud ? rta::meta::cloud_path::strip_disc_subfolders_from_dir(pdir) : lib_dir_album_key(pdir);
+        if (!cloud && aName != "未知专辑") {
+            const auto name = lib_album_norm_key(aName);
+            const auto artist = lib_album_norm_key(t.albumArtist.empty() ? t.artist : t.albumArtist);
+            const auto key = aName + "\x1f" + dirKeyOf[i];
+            localAlbumsByName[name].insert(key);
+            if (!artist.empty()) localAlbumsByArtist[name+"\x1f"+artist].insert(key);
+            if (t.year > 0) localAlbumYears[key].insert(t.year);
+        }
         // 2026-10-28（用户紧急反馈「矫枉过正：所有曲目都没封面」）：
         // 计数用的名字**必须先归一**，否则"同一张专辑"会被鸡毛蒜皮的差异算成多张：
         //   "Album" / "album" / "Album " / 全角空格 / 全角括号 —— 任何一条命中，dirAlbums 就 >1，
@@ -1707,12 +1902,16 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
     }
     std::map<std::string, int> dirAlbumCount;                   // 目录键 → 不同专辑数（≥1）
     for (const auto& kv : albumsByDir) dirAlbumCount[kv.first] = (int)kv.second.size();
+    cloudCoverDirectories_.clear();
+    for (size_t i=tracks_.size();i<n;++i)
+        if (dirAlbumCount.at(dirKeyOf[i])==1) cloudCoverDirectories_.insert(dirOf[i]);
 
     // ---- 第二遍：分组 + 逐曲封面来源 ----
-    std::map<std::string, bool> dirCoverMemo;   // 父目录 → 是否有独立封面文件（每个目录只 stat 一次）
+    std::map<std::string, std::string> dirCoverMemo;   // 父目录 → 独立封面路径（每个目录只 stat 一次）
     std::map<std::string, size_t> byKey;
     for (size_t i = 0; i < n; ++i) {
-        const auto& t = tracks_[i];
+        const auto& t = viewTrackLocked(i);
+        const bool cloud = i >= tracks_.size();
         const std::string& aName = nameOf[i];
         const std::string& dirKey = dirKeyOf[i];
         std::string aArtist = t.albumArtist.empty() ? t.artist : t.albumArtist;
@@ -1723,7 +1922,19 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
         // 新键 = 专辑名 + "\x1f" + 目录（目录做 CD1/Disc 2 归一，保证多碟装仍合成一张）。
         const std::string legacyRawKey = aArtist + "\x1f" + aName;
         const std::string legacyHash = fnv_hex(legacyRawKey);
-        const std::string rawKey = aName + "\x1f" + dirKey;
+        std::string rawKey = aName + "\x1f" + dirKey;
+        if (cloud && aName != "未知专辑") {
+            const auto name = lib_album_norm_key(aName);
+            const auto artist = aArtist=="未知艺人" ? std::string() : lib_album_norm_key(aArtist);
+            const auto& candidates = artist.empty() ? localAlbumsByName : localAlbumsByArtist;
+            const auto matched = candidates.find(artist.empty() ? name : name+"\x1f"+artist);
+            if (matched != candidates.end() && matched->second.size() == 1) {
+                const auto& key = *matched->second.begin();
+                const auto known = localAlbumYears.find(key);
+                if (t.year <= 0 || known == localAlbumYears.end() || (known->second.size() == 1 && known->second.contains(t.year)))
+                    rawKey = key;
+            }
+        }
         auto it = byKey.find(rawKey);
         if (it == byKey.end()) {
             LibAlbum a; a.key = fnv_hex(rawKey); a.name = aName; a.artist = aArtist; a.year = t.year;
@@ -1739,6 +1950,14 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
             it = byKey.find(rawKey);
         }
         LibAlbum& a = albums_[it->second];
+        a.origins.insert(t.effectiveOrigin());
+        if (cloud) {
+            a.idx.push_back(i);
+            a.nTracks = (int)a.idx.size();
+            a.duration += t.duration;
+            if (a.year == 0) a.year = t.year;
+            continue; // A cloud row cannot alter existing physical cover attribution.
+        }
         const auto trackSource = (t.albumFromDir || t.album.empty()) ? LibAlbumIdentitySource::DirectoryInferred : t.albumIdentitySource;
         // Deterministic group summary: unknown outranks inferred, both veto
         // release eligibility; otherwise any explicit assignment marks the group.
@@ -1757,24 +1976,27 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
         //   * 同目录没有封面文件        ⟹ 索引里的 cv=1 只能来自内嵌，不必探测（零开销）
         //   * 一目录一专辑（含多碟装）  ⟹ 那张封面文件就是这张碟的，照旧用它（零探测 ⟹ 覆盖率不回归）
         //   * 一目录多专辑              ⟹ 必须分清"这首自己有没有内嵌"，否则就是 10 张专辑共用一张图
-        const bool dirCov = [&] {
+        const auto& dirCover = [&]() -> const std::string& {
             auto m = dirCoverMemo.find(dirOf[i]);
             if (m != dirCoverMemo.end()) return m->second;
-            const bool v = lib_has_cover_file(t.path);
-            dirCoverMemo.emplace(dirOf[i], v);
-            return v;
+            return dirCoverMemo.emplace(dirOf[i],lib_directory_cover_file(t.path)).first->second;
         }();
+        const bool dirCov=!dirCover.empty();
+        const bool directoryOwnsCover=dirCov && (a.dirAlbums<=1 ||
+            (a.onlineCoverEligible && lib_album_dir_matches(aName,dirOf[i])));
+        if(directoryOwnsCover && a.directoryCoverFiles.size()<3 &&
+           std::find(a.directoryCoverFiles.begin(),a.directoryCoverFiles.end(),dirCover)==a.directoryCoverFiles.end())
+            a.directoryCoverFiles.push_back(dirCover);
         int src = kCoverNone;
         if (t.hasCover) {
             if (dirCov && embeddedCoverLocked(t.path)) src = kCoverEmbedded;
             else if (!dirCov)             src = kCoverEmbedded;
-            else if (a.dirAlbums <= 1) src = kCoverDirFile;
+            else if (directoryOwnsCover) src = kCoverDirFile;
             // 2026-10-28（用户钦定的判据）：多专辑目录**不等于**封面不属于本专辑。
             // 只要文件夹名与这张专辑的名字对得上（归一化后相等或互相包含），那张 cover.jpg
             // 就是这张碟的 —— 继承它。对不上的（文件夹叫 2023、标签是 宴）才判为混装，
             // 交给逐首在线抓。上一版只写 dirAlbums<=1 一条，于是所有一目录多专辑的碟
             // 一起变空白，就是用户说的矫枉过正。
-            else if (a.onlineCoverEligible && lib_album_dir_matches(aName, dirOf[i])) src = kCoverDirFile;
             else src = embeddedCoverLocked(t.path) ? kCoverEmbedded : kCoverNone;
         }
         if (src > a.coverSrc) a.coverSrc = src;
@@ -1784,6 +2006,8 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
         if (a.year == 0) a.year = t.year;
     }
     for (auto& a : albums_) {
+        if(a.dirAlbums>1 && !a.onlineCoverEligible)a.directoryCoverFiles.clear();
+        if(a.coverSrc!=kCoverEmbedded)a.coverSrc=a.directoryCoverFiles.empty()?kCoverNone:kCoverDirFile;
         // hasCover 的语义收紧了：**必须真的有一张属于本专辑的图**。
         // 老实现是"任一曲目 cv=1"（而 cv 又含目录文件）⟹ 本 BUG 里 10 张专辑全部 hasCover=true。
         // Local ownership is independent of release/search eligibility. A
@@ -1794,7 +2018,7 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
         std::sort(a.idx.begin(), a.idx.end(), [&](size_t x, size_t y) {
             const int pDisc = discOf[x], qDisc = discOf[y];
             if (pDisc != qDisc) return pDisc < qDisc;
-            const auto& p = tracks_[x]; const auto& q = tracks_[y];
+            const auto& p = viewTrackLocked(x); const auto& q = viewTrackLocked(y);
             if (p.trackNo != q.trackNo) return p.trackNo < q.trackNo;
             return p.path < q.path;
         });
@@ -1803,9 +2027,36 @@ inline const std::vector<LibAlbum>& Library::albumVecLocked() const {
         const std::string x = a.artist + "\x1f" + a.name, y = b.artist + "\x1f" + b.name;
         return x < y;
     });
+    albumKeys_.clear();
+    albumKeys_.reserve(albums_.size());
+    for (size_t index = 0; index < albums_.size(); ++index)
+        albumKeys_.emplace(albums_[index].key, index);
     albumsDirty_ = false;
     albumCount_.store(albums_.size());
     return albums_;
+}
+
+inline void Library::rebuildCloudViewLocked() {
+    extraCloudTracks_.clear();
+    sharedCloudTracks_.clear();
+    if (!cloudTracks_.empty()) {
+        std::unordered_map<std::string, std::vector<size_t>> localPaths;
+        for (size_t i = 0; i < tracks_.size(); ++i)
+            localPaths[lib_path_key(tracks_[i].path)].push_back(i);
+        for (size_t i = 0; i < cloudTracks_.size(); ++i) {
+            const auto& cloud = cloudTracks_[i];
+            const auto local = localPaths.find(lib_path_key(cloud.path));
+            if (local == localPaths.end()) {
+                extraCloudTracks_.push_back(i);
+                continue;
+            }
+            for (size_t ix : local->second) {
+                auto entry = sharedCloudTracks_.emplace(ix, tracks_[ix]);
+                if (entry.second) entry.first->second.origin = cloud.origin;
+            }
+        }
+    }
+    cloudTrackCount_.store(extraCloudTracks_.size());
 }
 
 inline std::vector<size_t> Library::search(const std::string& q, size_t limit) const {
@@ -1813,13 +2064,48 @@ inline std::vector<size_t> Library::search(const std::string& q, size_t limit) c
     std::string needle = q;
     for (auto& c : needle) c = (char)std::tolower((unsigned char)c);
     std::lock_guard<std::mutex> lk(mtx_);
-    for (size_t i = 0; i < tracks_.size() && hits.size() < limit; ++i) {
+    for (size_t i = 0; i < viewSizeLocked() && hits.size() < limit; ++i) {
         if (needle.empty()) { hits.push_back(i); continue; }
-        std::string hay = tracks_[i].title + " " + tracks_[i].artist + " " + tracks_[i].album + " " + tracks_[i].albumArtist;
+        const auto& t = viewTrackLocked(i);
+        std::string hay = t.title + " " + t.artist + " " + t.album + " " + t.albumArtist;
         for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
         if (hay.find(needle) != std::string::npos) hits.push_back(i);
     }
     return hits;
+}
+
+inline std::vector<LibTrack> Library::searchTracks(const std::string& query, size_t limit, std::string_view source, size_t offset, size_t* outTotal) const {
+    std::string needle = query;
+    for (auto& c : needle) c = (char)std::tolower((unsigned char)c);
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::vector<LibTrack> results;
+    const size_t totalView = viewSizeLocked();
+    if (needle.empty() && source.empty()) {
+        if (outTotal) *outTotal = totalView;
+        for (size_t i=offset; i<totalView && results.size()<limit; ++i) {
+            results.push_back(viewTrackLocked(i));
+            if (results.back().codec.empty() && results.back().needsConvert()) results.back().codec = "ISO 镜像（需转换）";
+        }
+        return results;
+    }
+    size_t matched = 0;
+    for (size_t i=0; i<totalView && (outTotal || results.size()<limit); ++i) {
+        const auto& t = viewTrackLocked(i);
+        if (!source.empty() && t.effectiveOrigin().source != source) continue;
+        if (!needle.empty()) {
+            auto hay = t.title+" "+t.artist+" "+t.album+" "+t.albumArtist;
+            for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
+            if (hay.find(needle)==std::string::npos) continue;
+        }
+        ++matched;
+        if (offset > 0) { --offset; continue; }
+        if (results.size() < limit) {
+            results.push_back(t);
+            if (results.back().codec.empty() && results.back().needsConvert()) results.back().codec = "ISO 镜像（需转换）";
+        }
+    }
+    if (outTotal) *outTotal = matched;
+    return results;
 }
 
 // 261025-02 第 6 条（封面缺失的真根因，实测 145/246 位艺术家只剩首字母）：
@@ -1844,45 +2130,29 @@ inline bool Library::albumCover(const std::string& key, std::vector<unsigned cha
             bytes = it->second.first; mime = it->second.second; return true;
         }
         const auto& v = albumVecLocked();
-        std::vector<std::string> withCv, without;
         for (auto& a : v) {
             if (a.key != key) continue;
             src = a.coverSrc;
+            if(src==kCoverDirFile){order=a.directoryCoverFiles;break;}
+            if(src!=kCoverEmbedded)break;
             size_t probes = 0;                  // 内嵌判定最多问 6 首（防 200 首的合辑把 accept 线程拖住）
             auto candidates=a.idx;
-            if(a.coverSrc==kCoverEmbedded) {
-                // Do not spend the entire bounded probe budget on the first
-                // six known picture-less tracks when track7 owns the image.
-                auto rank=[&](size_t ix){
-                    if(ix>=tracks_.size())return 4;
-                    const auto it=embedMemo_.find(tracks_[ix].path);
-                    if(it!=embedMemo_.end())return it->second>0?0:3;
-                    return tracks_[ix].hasCover?1:2;
-                };
-                std::stable_sort(candidates.begin(),candidates.end(),[&](size_t x,size_t y){return rank(x)<rank(y);});
-            }
+            // Spend the bounded probe budget on indexed picture candidates.
+            auto rank=[&](size_t ix){
+                if(ix>=tracks_.size())return 4;
+                const auto it=embedMemo_.find(tracks_[ix].path);
+                if(it!=embedMemo_.end())return it->second>0?0:3;
+                return tracks_[ix].hasCover?1:2;
+            };
+            std::stable_sort(candidates.begin(),candidates.end(),[&](size_t x,size_t y){return rank(x)<rank(y);});
             for (size_t ix : candidates) {
                 if (ix >= tracks_.size()) continue;
-                if (a.coverSrc == kCoverEmbedded) {
-                    if (withCv.size() >= 3 || probes >= 6) break;
-                    ++probes;
-                }
-                // ★ 2026-10-27：**来源决定"哪几首算有图"**。
-                //   内嵌来源只认"这首自己有内嵌封面"的曲目 —— 否则会把一首"只有同目录封面文件"的
-                //   曲目排到前面，抽出来的又是那张不属于本专辑的图（本 BUG 的原形）。
-                //   目录来源照旧看索引里的 cv（那份 1 本来指的就是目录文件）。
-                const bool has = (a.coverSrc == kCoverEmbedded)
-                                     ? embeddedCoverLocked(tracks_[ix].path)
-                                     : (tracks_[ix].hasCover != 0);
-                if (has) { if (withCv.size() < 3) withCv.push_back(tracks_[ix].path); }
-                else if (a.coverSrc != kCoverEmbedded) {
-                    if (without.size() < 3) without.push_back(tracks_[ix].path);
-                }
+                if(order.size()>=3 || probes>=6)break;
+                ++probes;
+                if(embeddedCoverLocked(tracks_[ix].path))order.push_back(tracks_[ix].path);
             }
             break;
         }
-        order = withCv;
-        if (src != kCoverEmbedded) order.insert(order.end(), without.begin(), without.end());
     }
     // 没有属于本专辑的图 ⟹ 直接判"无"（让 /api/lib/cover 回 404、前端露首字母）。
     // 这里**绝不**回落到同目录封面文件：那正是"10 张专辑共用一张图"的来源。
@@ -1901,10 +2171,10 @@ inline bool Library::albumCover(const std::string& key, std::vector<unsigned cha
     for (const auto& p : order) {
         std::string m;
         // 来源决定抽法（2026-10-27）：
-        //   DirFile  → 照旧走 get_cover（它第 1 步就是同目录封面文件，正是这种来源要的图）；
+        //   DirFile  → 读已确认归属的目录图片，路径只指向图片本身；
         //   Embedded → 只抽内嵌（lib_cover_embedded_bytes），**绝不**碰同目录文件。
         std::vector<unsigned char> cand = (src == kCoverDirFile)
-            ? rta::audio::get_cover(p, m)
+            ? lib_directory_cover_bytes(p, m)
             : lib_cover_embedded_bytes(p, m);
         if (cand.size() >= 1024) { b.swap(cand); mime = m; break; }
         if (small.empty() && !cand.empty()) { small.swap(cand); smallMime = m; }
@@ -1930,8 +2200,8 @@ inline bool Library::albumCover(const std::string& key, std::vector<unsigned cha
 
 // 单文件封面（GET /api/cover?file= 的库内分支）——见声明处的注释。
 // 取图规则与 albumCover 同源（**同一份来源判断**，不重复实现一套）：
-//   embed → 只抽内嵌，先问这一首自己，再退到**同一张专辑**里其它有内嵌的曲目（仍是同一张碟的图）；
-//   dir   → get_cover（它第 1 步就是同目录封面文件，正是这种来源要的）；
+//   embed → 先读本首内嵌图片。发行归属已确认才允许使用别的成员的内嵌图片；
+//   dir   → 只读有归属证据的目录图片；
 //   none  → 空（绝不外借同目录那张，那可能属于同目录里的另一张专辑）。
 inline bool Library::trackCover(const std::string& path, std::vector<unsigned char>& bytes, std::string& mime) const {
     int src = kCoverNone;
@@ -1947,8 +2217,9 @@ inline bool Library::trackCover(const std::string& path, std::vector<unsigned ch
         ownEmbedded = embeddedCoverLocked(tracks_[ix].path);
         for (const auto& a : albumVecLocked()) {
             if (std::find(a.idx.begin(), a.idx.end(), ix) == a.idx.end()) continue;
-            src = a.coverSrc;
-            if (src == kCoverEmbedded && a.onlineCoverEligible) {
+            src = lib_shared_album_cover_source(a);
+            if(src==kCoverDirFile)fallback=a.directoryCoverFiles;
+            if (src == kCoverEmbedded) {
                 size_t probes = 0;
                 for (size_t jx : a.idx) {
                     if (jx == ix || jx >= tracks_.size()) continue;
@@ -1965,7 +2236,7 @@ inline bool Library::trackCover(const std::string& path, std::vector<unsigned ch
         bytes = lib_cover_embedded_bytes(path, mime);
         if (!bytes.empty()) return true;
     }
-    if (src == kCoverDirFile) { bytes = rta::audio::get_cover(path, mime); return true; }
+    if (src == kCoverDirFile) { bytes=lib_first_directory_cover(fallback,mime); return true; }
     for (const auto& file : fallback) {
         bytes = lib_cover_embedded_bytes(file, mime);
         if (!bytes.empty()) return true;
@@ -1982,28 +2253,45 @@ inline bool Library::albumIdentity(const std::string& key, LibAlbumIdentity& out
     }
     out = {}; return false;
 }
-inline bool Library::trackAlbumIdentity(const std::string& path, LibAlbumIdentity& out) const {
+inline bool Library::trackAlbumIdentity(const std::string& path,LibAlbumIdentity& out,double cueStart,LibTrack* track) const {
     std::lock_guard<std::mutex> lk(mtx_);
     const auto want = lib_path_key(path);
+    out={};
+    bool matched=false;
     for (const auto& a : albumVecLocked()) for (size_t ix : a.idx) {
-        if (ix >= tracks_.size() || lib_path_key(tracks_[ix].path) != want) continue;
-        const auto& t = tracks_[ix];
+        if (ix >= viewSizeLocked() || lib_path_key(viewTrackLocked(ix).path) != want) continue;
+        const auto& t = viewTrackLocked(ix);
+        if(cueStart>=-1){
+            double start=-1,end=-1;
+            const bool cue=lib_cue_range_sec(t,start,end);
+            if(cue!=(cueStart>=0) || (cue && std::abs(start-cueStart)>=0.006))continue;
+            if(matched){out={};return false;}
+        }
         const auto source = (t.albumFromDir || t.album.empty())
             ? LibAlbumIdentitySource::DirectoryInferred : t.albumIdentitySource;
         // Group identity is for navigation; confirmation belongs to this track.
         out = {a.key, a.legacyKey, a.name, a.artist, source, a.onlineCoverEligible, a.dirAlbums};
-        return true;
+        if(track)*track=t;
+        if(cueStart< -1)return true;
+        matched=true;
     }
-    out = {}; return false;
+    return matched;
+}
+
+inline bool Library::cloudDirectoryCoverAllowed(const std::string& path) const {
+    const auto directory=lib_cloud_uri(path) ? path.substr(0,path.rfind('/')) : u8s(p8(path).parent_path().u8string());
+    std::lock_guard<std::mutex> lk(mtx_);
+    albumVecLocked();
+    return cloudCoverDirectories_.contains(directory);
 }
 
 inline bool Library::trackAlbumKey(const std::string& path, std::string& key) const {
     std::lock_guard<std::mutex> lk(mtx_);
     const std::string want = lib_path_key(path);
-    size_t ix = tracks_.size();
-    for (size_t i = 0; i < tracks_.size(); ++i)
-        if (lib_path_key(tracks_[i].path) == want) { ix = i; break; }
-    if (ix == tracks_.size()) return false;
+    size_t ix = viewSizeLocked();
+    for (size_t i = 0; i < viewSizeLocked(); ++i)
+        if (lib_path_key(viewTrackLocked(i).path) == want) { ix = i; break; }
+    if (ix == viewSizeLocked()) return false;
     const auto& v = albumVecLocked();
     for (const auto& a : v) {
         if (std::find(a.idx.begin(), a.idx.end(), ix) == a.idx.end()) continue;
@@ -2111,29 +2399,58 @@ inline std::vector<std::string> Library::artistAlbumNames(const std::string& art
 }
 
 inline void Library::joinScan() {
-    if (th_.joinable()) th_.join();
+    std::unique_lock<std::mutex> lk(scanMutex_);
+    scanWake_.wait(lk, [this] { return !scanning_.load(); });
 }
 
-inline void Library::startScan(bool forceFull) {
-    if (scanning_.load()) return;
-    joinScan();
+inline bool Library::startScan(bool forceFull) {
+    std::lock_guard<std::mutex> lk(scanMutex_);
+    if (scanShutdown_) return false;
+    const bool queued = scanning_.load();
+    if (!th_.joinable()) th_ = std::thread([this] { scanLoop(); });
+    scanPending_ = true;
+    pendingFull_ = pendingFull_ || forceFull;
+    scanning_.store(true);
+    scanWake_.notify_all();
+    return queued;
+}
+
+inline void Library::scanLoop() {
+    std::unique_lock<std::mutex> lk(scanMutex_);
+    for (;;) {
+        scanning_.store(scanPending_);
+        scanWake_.notify_all();
+        scanWake_.wait(lk, [this] { return scanPending_ || scanShutdown_; });
+        if (scanShutdown_) return;
+        const bool full = pendingFull_;
+        scanPending_ = false;
+        pendingFull_ = false;
+        cancel_.store(false);
+        lk.unlock();
+        try {
+            runScan(full);
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> msgLock(msgMtx_);
+            scanMsg_ = std::string("扫描失败：") + e.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> msgLock(msgMtx_);
+            scanMsg_ = "扫描失败：未知异常";
+        }
+        lk.lock();
+    }
+}
+
+inline void Library::runScan(bool forceFull) {
     const auto roots = this->roots();
     // 旧索引（增量基准）
     std::vector<LibTrack> old = [&] { std::lock_guard<std::mutex> lk(mtx_); return tracks_; }();
 
-    cancel_.store(false);
-    scanning_.store(true);
     scanned_.store(0);
     total_.store(0);
     { std::lock_guard<std::mutex> lk(msgMtx_); scanMsg_ = "正在遍历目录…"; }
 
     const size_t thCount = this->scanThreads();
 
-    th_ = std::thread([this, roots, old, forceFull, thCount]() {
-        // ★ 整个扫描体包一层 catch：扫描是**后台线程**，任何未捕获异常都会 std::terminate
-        //   （MSVC 报 0xC0000409），进程直接消失 —— 261025-01 一.2「扫描中文路径直接卡死」
-        //   就是这么发生的（根因见 p8 注释）。异常只允许降级成一条错误文案。
-        try {
         const auto tStart = std::chrono::steady_clock::now();
 
         // 老记录按路径建索引，便于复用
@@ -2141,142 +2458,57 @@ inline void Library::startScan(bool forceFull) {
         oldByPath.reserve(old.size() * 2);
         for (size_t i = 0; i < old.size(); ++i) oldByPath[old[i].path] = i;
 
-        // ---- 扫描前先剔除「文件已不存在」的记录并落盘（261025-01 一.3）----
-        // 这样即使本次遍历中途被取消/失败，索引里也不会永久留着已删除文件的行。
-        // ★ 先在**锁外**把存在性问完（N 次 stat，3000 首约 50~150ms），锁内只做一次整体替换 ——
-        //   否则 /api/lib/stats（要走 mtx_ 取 roots）在扫描刚启动时会被这一下堵住上百毫秒。
-        int gone = 0;
-        {
-            std::unordered_map<std::string, bool> existsMemo;
-            existsMemo.reserve(old.size() * 2);
-            std::vector<const std::string*> dead;
-            for (const auto& o : old) {
-                auto itm = existsMemo.find(o.path);
-                bool alive;
-                if (itm == existsMemo.end()) { alive = lib_file_exists(o.path); existsMemo.emplace(o.path, alive); }
-                else alive = itm->second;
-                if (!alive) dead.push_back(&o.path);
-            }
-            if (!dead.empty()) {
-                std::unordered_map<std::string, char> deadSet;
-                deadSet.reserve(dead.size() * 2);
-                for (auto* d : dead) deadSet[*d] = 1;
-                std::string text;
-                {
-                    std::lock_guard<std::mutex> lk(mtx_);
-                    std::vector<LibTrack> kept;
-                    kept.reserve(tracks_.size());
-                    for (auto& t : tracks_) {
-                        if (deadSet.count(t.path)) { ++gone; continue; }
-                        kept.push_back(std::move(t));
-                    }
-                    if (gone > 0) {
-                        tracks_.swap(kept);
-                        albumsDirty_ = true;
-                        albumCount_.store(0);
-                        trackCount_.store(tracks_.size());
-                        text = indexTextLocked();
-                    }
-                }
-                if (gone > 0) writeFile(indexPath(), text);
-            }
-            removedMissing_.store(gone);
-        }
-
         std::vector<LibTrack> fresh;
         std::vector<std::string> walked;
         std::vector<std::string> cueWalked;  // 单独的 .cue 收集（见下方「CUE 认领判定」）
-        std::vector<std::string> badRoots;   // 打不开的根（含所有含非 ASCII 的旧版本症状）
-        std::error_code ec;
+        std::vector<std::string> unavailable;
+        std::unordered_set<std::string> encountered;
         size_t seen = 0;
         auto lastTick = std::chrono::steady_clock::now();
         for (const auto& root : roots) {
-            if (cancel_.load()) break;
-            // ★ p8()：UTF-8 窄串直接喂 fs 会抛 filesystem_error（实测），必须转宽字符
-            bool isDir = false;
-            try {
-                if (!lib_valid_utf8(root)) { badRoots.push_back(root); continue; }
-                isDir = fsx::is_directory(p8(root), ec);
-            } catch (const std::exception&) { isDir = false; }
-            if (!isDir) { badRoots.push_back(root); continue; }
-            for (auto it = fsx::recursive_directory_iterator(
-                     p8(root), fsx::directory_options::skip_permission_denied, ec);
-                 it != fsx::recursive_directory_iterator(); ) {
-                if (cancel_.load()) break;
-                if (ec) { it.increment(ec); continue; }
-                const auto& ep = it->path();
-                std::string name = u8s(ep.filename().u8string());
-                if (!name.empty() && name[0] == '.') { it.disable_recursion_pending(); it.increment(ec); continue; }
-                if (it->is_directory(ec)) { it.increment(ec); continue; }
-                if (lib_is_audio(ep)) {
-                    walked.push_back(u8s(ep.u8string()));
-                    total_.store((int)walked.size());
-                } else if (lib_is_cue(ep)) {
-                    // .cue 不是音频，不进 walked（否则会被当成曲目去 ffprobe）；
-                    // 它只用来「认领整轨」，展开出的虚拟曲目在探测之后追加。
-                    cueWalked.push_back(u8s(ep.u8string()));
-                }
-                // ---- 分片让出（261025-01 一.1：大库扫描不能把机器/界面拖死）----
-                // 每 200 个目录项让出一次时间片，并且每 150ms 汇报一次「已发现多少首」，
-                // 用户至少能看到进度在动；遍历本身是单线程 I/O，让出成本可忽略。
-                if ((++seen & 0x3F) == 0) {
-                    const auto now = std::chrono::steady_clock::now();
-                    if (std::chrono::duration<double, std::milli>(now - lastTick).count() >= 150.0) {
-                        lastTick = now;
-                        std::lock_guard<std::mutex> lk(msgMtx_);
-                        scanMsg_ = "正在遍历目录… " + std::to_string(walked.size()) + " 首";
+            if (cancel_.load()) return;
+            if (!lib_valid_utf8(root)) { unavailable.push_back(root); continue; }
+            std::vector<fsx::path> pending{p8(root)};
+            while (!pending.empty() && !cancel_.load()) {
+                auto directory = std::move(pending.back());
+                pending.pop_back();
+                std::error_code error;
+                auto entries = fsx::directory_iterator(directory, error);
+                for (; !error && entries != fsx::directory_iterator(); entries.increment(error)) {
+                    if (cancel_.load()) return;
+                    const auto& entry = *entries;
+                    const auto& path = entry.path();
+                    const auto leaf = path.filename().native();
+                    if (!leaf.empty() && leaf[0] == '.') continue;
+                    std::error_code typeError;
+                    if (entry.is_directory(typeError)) {
+                        if (!entry.is_symlink(typeError) && !typeError) pending.push_back(path);
+                    } else if (!typeError && (lib_is_audio(path) || lib_is_cue(path))) {
+                        auto absolute = u8s(path.u8string());
+                        if (!encountered.insert(lib_path_key(absolute)).second) continue;
+                        if (lib_is_cue(path)) cueWalked.push_back(std::move(absolute));
+                        else {
+                            walked.push_back(std::move(absolute));
+                            total_.store(static_cast<int>(walked.size()));
+                        }
                     }
-                    std::this_thread::yield();
+                    if (typeError) unavailable.push_back(u8s(path.u8string()));
+                    if ((++seen & 0x3f) == 0) {
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now - lastTick >= std::chrono::milliseconds(150)) {
+                            lastTick = now;
+                            std::lock_guard<std::mutex> lk(msgMtx_);
+                            scanMsg_ = "正在遍历目录… " + std::to_string(walked.size()) + " 首";
+                        }
+                        std::this_thread::yield();
+                    }
                 }
-                it.increment(ec);
+                if (error) unavailable.push_back(u8s(directory.u8string()));
             }
         }
-        if (cancel_.load()) { scanning_.store(false); return; }
-
-        const int n = (int)walked.size();
+        if (cancel_.load()) return;
+        const int n = static_cast<int>(walked.size());
         total_.store(n);
-        // 只有 cue、没有任何可遍历音频（例如整轨在库根之外）时不能走"0 首"分支：
-        // 那条分支会清空索引，而 cue 认领的整轨恰恰不在 walked 里。
-        if (n == 0 && cueWalked.empty()) {
-            const auto tEnd = std::chrono::steady_clock::now();
-            const double durMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-            // ★ 2026-10-25 防"库被清空"：旧实现在 n==0 时无条件 tracks_.clear() —— 而"n==0"有两个
-            //   完全不同的来源：①库里真的没有音频；②根目录打不开（旧版本遇中文根就是这种）。
-            //   ②若不区分，一次打不开的根就把用户整份索引清空并落盘（261025-01 用户反馈的
-            //   "扫描后音乐全没了"）。现在：有坏根就保留这些根下的老记录，只在真没有坏根时清空。
-            std::vector<LibTrack> kept;
-            if (!badRoots.empty()) {
-                for (auto& o : old)
-                    for (auto& br : badRoots)
-                        if (lib_path_under(o.path, br)) { kept.push_back(o); break; }
-            }
-            std::string text;
-            {
-                std::lock_guard<std::mutex> lk(mtx_);
-                tracks_.swap(kept);
-                albumsDirty_ = true;
-                albumCount_.store(0);
-                trackCount_.store(tracks_.size());
-                lastScanMs_.store(durMs);
-                lastScanProbed_.store(0);
-                lastScanCached_.store(0);
-                text = indexTextLocked();
-            }
-            writeFile(indexPath(), text);          // 锁外写盘
-            {
-                std::lock_guard<std::mutex> lk(msgMtx_);
-                std::string m = "完成：0 首";
-                if (!badRoots.empty()) {
-                    m += "（" + std::to_string(badRoots.size()) + " 个根目录无法访问，已保留其下 " +
-                         std::to_string(trackCount_.load()) + " 条旧记录：" + badRoots[0];
-                    if (badRoots.size() > 1) m += " 等";
-                    m += "）";
-                }
-                scanMsg_ = m;
-            }
-            scanning_.store(false);
-            return;
-        }
 
         // =====================================================================
         // CUE 认领判定（在 ffprobe 探测之前做：解析只是读几个 KB 的文本，很便宜）
@@ -2335,12 +2567,6 @@ inline void Library::startScan(bool forceFull) {
 
         const std::string ffprobe = rta::audio::find_tool("ffprobe");
 
-        auto pool = std::make_shared<ScanPool>(thCount);
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            activePool_ = pool;
-        }
-
         // 目录结构判据的按目录 memo（见 lib_dir_album_for / LibDirAlbumMemo 的注释）
         LibDirAlbumMemo dirMemo;
         // ★ 2026-10-29（两轮审查 F26）：进度限频的时间戳被**多个工作者共享**，
@@ -2350,6 +2576,23 @@ inline void Library::startScan(bool forceFull) {
         std::atomic<long long> lastMsgMs{ (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count() };
 
+        // Drain workers before any reference captured by their tasks can go out
+        // of scope, including when construction of a later task throws.
+        struct PoolGuard {
+            Library& library;
+            std::shared_ptr<ScanPool> pool;
+            ~PoolGuard() {
+                pool->cancel();
+                pool->join();
+                std::lock_guard<std::mutex> lock(library.mtx_);
+                library.activePool_.reset();
+            }
+        } guard{*this, std::make_shared<ScanPool>(std::min(thCount, std::max<size_t>(1, walked.size())))};
+        const auto& pool = guard.pool;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            activePool_ = pool;
+        }
         for (int i = 0; i < n; ++i) {
             if (cancel_.load()) break;
             const bool submitted = pool->submit([this, i, n, &walked, &oldByPath, &old, forceFull, &ffprobe,
@@ -2390,7 +2633,7 @@ inline void Library::startScan(bool forceFull) {
                 // 2026-10-26：旧版本索引（v4 及更早）里的标签是旧解析器写的，必须重探；
                 // 现代价只有一次（655 首约 1 s），换来标签修复与专辑归并真正生效。
                 const bool retagOld = !idxIsV6 || (oit != oldByPath.end() && old[oit->second].albumIdentitySource == LibAlbumIdentitySource::LegacyUnknown);   // v4/v5 来源不明，留结构并自动重探一次；v6 未知来源也必须重探。
-                if (!forceFull && !retagOld && !isIso && oit != oldByPath.end()) {
+                if (!forceFull && !retagOld && !isIso && !cueOwned && oit != oldByPath.end()) {
                     const LibTrack& o = old[oit->second];
                     if (!o.isCueTrack() && o.mtime == mt && o.size == sz) {
                         // 复用旧记录，但仍要过一遍目录回填：老代码写的索引版本头也是 v3，但 album 列空、
@@ -2451,13 +2694,7 @@ inline void Library::startScan(bool forceFull) {
 
         pool->wait(false);
 
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            activePool_.reset();
-        }
-
         if (cancel_.load()) {
-            scanning_.store(false);
             return;
         }
 
@@ -2480,7 +2717,6 @@ inline void Library::startScan(bool forceFull) {
                 std::lock_guard<std::mutex> lk(msgMtx_);
                 scanMsg_ = "扫描失败：有任务抛出异常（索引保持扫描前的样子）：" + why;
             }
-            scanning_.store(false);
             return;
         }
 
@@ -2560,35 +2796,27 @@ inline void Library::startScan(bool forceFull) {
             }
             fresh.swap(expanded);
         }
-        const auto tEnd = std::chrono::steady_clock::now();
-        const double durMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-
-        // 打不开的根：保留下面的老记录（不因为它们"这次没被遍历到"就被删掉）
-        // ★ 2026-10-25（索引一致性审查）：坏根恢复时**必须**再问一次"文件还在不在"。
-        //   下面的 prune 只对"扫描开始那一刻"成立；两次扫描之间文件可以被删/移走，而坏根分支
-        //   会把整份旧记录原样搬回来 —— 「删掉文件 + 根目录同时不可读」于是让已删记录**复活**。
-        //   判据：build-dbg-net 的 lib_probe [3]（修前 FAIL=GHOST RESURRECTED，修后 PASS）。
-        int badKeepSkipped = 0;   // 坏根恢复时因"文件已不存在"而被拒的条数（只用于文案）
-        if (!badRoots.empty()) {
-            const std::unordered_map<std::string, size_t> freshByPath = [&] {
-                std::unordered_map<std::string, size_t> m;
-                m.reserve(fresh.size() * 2);
-                for (size_t k = 0; k < fresh.size(); ++k) if (!fresh[k].path.empty()) m[fresh[k].path] = k;
-                return m;
-            }();
-            for (auto& o : old) {
-                if (freshByPath.count(o.path)) continue;
-                // 已被本次 cue 认领的整轨：它的曲目已经由 lib_cue_expand 重新展开，
-                // 再从旧索引里搬一条（整轨或旧虚拟曲目）回来就是重复。
-                if (cueClaimed.count(lib_path_key(o.path))) continue;
-                for (auto& br : badRoots)
-                    if (lib_path_under(o.path, br)) {
-                        if (lib_file_exists(o.path)) fresh.push_back(o);
-                        else ++badKeepSkipped;
-                        break;
-                    }
+        // The successful walk is the deletion boundary. A disconnected root or
+        // unreadable subtree supplies no evidence that its previous files vanished.
+        std::unordered_set<std::string> indexed;
+        indexed.reserve(fresh.size());
+        for (const auto& track : fresh) indexed.insert(lib_path_key(track.path));
+        size_t keptUnavailable = 0;
+        int gone = 0;
+        for (auto& track : old) {
+            const auto physical = rta::audio::sacd_physical_path(track.path);
+            const auto key = lib_path_key(track.path);
+            if (indexed.count(key) || cueClaimed.count(key)) continue;
+            if (std::any_of(unavailable.begin(), unavailable.end(), [&](const auto& path) {
+                    return lib_path_under(track.isCueTrack() ? track.cuePath : physical, path);
+                })) {
+                fresh.push_back(std::move(track));
+                ++keptUnavailable;
+            } else if (!encountered.count(lib_path_key(physical))) {
+                ++gone;
             }
         }
+        removedMissing_.store(gone);
 
         // ★ 必须在 tracks_.swap(fresh) **之前**数：swap 之后 fresh 里装的是上一份 tracks_
         //   （2026-10-27 第一版就数错了，扫描消息因此永远报 0 个镜像 —— 判据见 test_library [6]）。
@@ -2596,35 +2824,71 @@ inline void Library::startScan(bool forceFull) {
         for (auto& t : fresh) if (t.needsConvert()) ++isoCount;
         lib_apply_user_metadata(fresh);
         const size_t nt = fresh.size();
-        std::string text;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            tracks_.swap(fresh);
+        Library draft;
+        draft.tracks_.swap(fresh);
+        draft.indexedRoots_ = lib_roots_key(roots);
+        const auto text = draft.indexTextLocked();
+        const auto prepareView = [&] {
+            size_t cloudRevision = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                draft.cloudTracks_ = cloudTracks_;
+                cloudRevision = cloudRevision_;
+            }
+            draft.rebuildCloudViewLocked();
+            draft.albumsDirty_ = true;
+            draft.albumVecLocked();
+            return cloudRevision;
+        };
+        auto cloudRevision = prepareView();
+        if (cancel_.load()) return;
+        std::lock_guard<std::mutex> writing(indexWriteMutex_);
+        if (cancel_.load()) return;
+        if (!writeFile(indexPath(), text)) {
+            std::lock_guard<std::mutex> lk(msgMtx_);
+            scanMsg_ = "扫描失败：无法保存曲库索引，已保留上一次记录";
+            return;
+        }
+        std::unique_lock<std::mutex> publish(mtx_);
+        while (cloudRevision_ != cloudRevision) {
+            publish.unlock();
+            cloudRevision = prepareView();
+            publish.lock();
+        }
+        tracks_.swap(draft.tracks_);
+        ++localRevision_;
+        indexedRoots_.swap(draft.indexedRoots_);
+        albums_.swap(draft.albums_);
+        cloudCoverDirectories_.swap(draft.cloudCoverDirectories_);
+        albumKeys_.swap(draft.albumKeys_);
+        albumsDirty_ = false;
+        embedMemo_.swap(draft.embedMemo_);
+        extraCloudTracks_.swap(draft.extraCloudTracks_);
+        sharedCloudTracks_.swap(draft.sharedCloudTracks_);
+        albumCount_.store(albums_.size());
+        cloudTrackCount_.store(draft.cloudTrackCount_.load());
+        const bool rootsChanged = roots_ != roots;
             idxHasSourceDepth = true;
             idxHasUnverifiedWav = std::any_of(tracks_.begin(), tracks_.end(), lib_needs_wav_text_check);
             idxIsV6 = true; idxIsV5 = false; idxIsV4 = false; idxHasHeader = true;
             idxHasUnknownSource = std::any_of(tracks_.begin(), tracks_.end(), [](const LibTrack& t) { return t.albumIdentitySource == LibAlbumIdentitySource::LegacyUnknown; });
-            albumsDirty_ = true;
-            embedMemo_.clear();        // 扫描换了整份索引 ⟹ 内嵌封面判定必须重问
-            lastScanMs_.store(durMs);
             lastScanProbed_.store(probedCount.load());
             lastScanCached_.store(cachedCount.load());
             trackCount_.store(nt);
-            // ★ 扫描结束就把专辑整理**做掉**（261025-01 一.8「导入几千首要等几分钟才开始播放」）：
-            //   旧实现把这次整理推给"第一个 /api/lib/albums 请求"，而 HTTP 是单线程 ⟹ 用户
-            //   点第一个标签时整站被堵住。放在扫描线程里做，交互路径就再也没有这一笔账。
-            albumVecLocked();
-            text = indexTextLocked();
+        publish.unlock();
+        if (rootsChanged) {
+            std::lock_guard<std::mutex> lk(scanMutex_);
+            if (!cancel_.load()) scanPending_ = true;
         }
-        writeFile(indexPath(), text);          // 锁外写盘（见 indexTextLocked 注释）
+        const double durMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - tStart).count();
+        lastScanMs_.store(durMs);
         {
             std::lock_guard<std::mutex> lk(msgMtx_);
             std::string m = "完成：" + std::to_string(nt) + " 首 (" + std::to_string((int)(durMs + 0.5)) + " ms)";
-            if (!badRoots.empty()) {
-                m += "；" + std::to_string(badRoots.size()) + " 个根目录无法访问（已保留其下旧记录";
-                if (badKeepSkipped > 0) m += "，跳过 " + std::to_string(badKeepSkipped) + " 条已不存在的文件";
-                m += "）";
-            }
+            if (!unavailable.empty())
+                m += "；" + std::to_string(unavailable.size()) + " 处目录或条目无法访问，保留 " +
+                    std::to_string(keptUnavailable) + " 条旧记录";
             const int gone = removedMissing_.load();
             if (gone > 0) m += "；已剔除 " + std::to_string(gone) + " 条不存在的文件";
             if (!cueWalked.empty())
@@ -2636,18 +2900,6 @@ inline void Library::startScan(bool forceFull) {
                 m += "；" + std::to_string(isoCount) + " 个 ISO 镜像需转换（SACD 请用 sacd_extract 转分轨 .dsf）";
             scanMsg_ = m;
         }
-        scanning_.store(false);
-        }
-        catch (const std::exception& e) {
-            // 任何异常都不许把进程带走：降级成一条错误文案，索引维持扫描前的样子。
-            { std::lock_guard<std::mutex> lk(msgMtx_); scanMsg_ = std::string("扫描失败：") + e.what(); }
-            scanning_.store(false);
-        }
-        catch (...) {
-            { std::lock_guard<std::mutex> lk(msgMtx_); scanMsg_ = "扫描失败：未知异常"; }
-            scanning_.store(false);
-        }
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2657,51 +2909,65 @@ inline void Library::startScan(bool forceFull) {
 // 永远留在索引里（因为索引 = 上次扫描的产物，而"删掉的文件"不在遍历结果里时，
 // 只有在**整份替换**的那一刻才会消失；一旦那次扫描被取消/根目录打不开，旧行就永久留着）。
 // 这里给三条明确出口：
-//   * 扫描开始前自动 prune（文件已不存在的记录直接剔除，见 startScan）
+//   * 扫描收尾仅移除已成功遍历目录里的过期记录
 //   * POST /api/lib/prune             —— 手动剔除不存在的文件
 //   * POST /api/lib/remove?path=<dir> —— 按目录移除（含子目录）
 // ---------------------------------------------------------------------------
-inline bool lib_file_exists(const std::string& p) {
-    std::error_code ec;
-    try { return fsx::exists(p8(rta::audio::sacd_physical_path(p)), ec); } catch (const std::exception&) { return false; }
-}
-
-// 调用方须持有 mtx_。返回被剔除的条数（不落盘 —— 由调用方决定时机）
-inline LibCleanResult Library::pruneMissingLocked() {
-    std::vector<LibTrack> kept;
-    kept.reserve(tracks_.size());
-    int removed = 0;
-    for (auto& t : tracks_) {
-        if (lib_file_exists(t.path)) kept.push_back(std::move(t));
-        else ++removed;
-    }
-    if (removed > 0) {
-        tracks_.swap(kept);
-        albumsDirty_ = true;
-        albumCount_.store(0);
-        trackCount_.store(tracks_.size());
-    }
-    LibCleanResult r; r.removed = removed; r.tracks = tracks_.size();
-    return r;
-}
-
 inline LibCleanResult Library::pruneMissing() {
-    LibCleanResult r;
+    std::lock_guard<std::mutex> writing(indexWriteMutex_);
+    struct File { std::string physical, owner; };
+    std::vector<File> files;
+    std::vector<std::string> roots;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        roots = roots_;
+        files.reserve(tracks_.size());
+        for (const auto& track : tracks_) {
+            auto file = rta::audio::sacd_physical_path(track.path);
+            files.push_back({file, track.isCueTrack() ? track.cuePath : file});
+        }
+    }
+    std::vector<std::string> unavailable;
+    for (const auto& root : roots) {
+        std::error_code error;
+        if (!fsx::is_directory(p8(root), error)) unavailable.push_back(root);
+    }
+    std::vector<bool> gone;
+    gone.reserve(files.size());
+    for (const auto& file : files) {
+        const bool preserve = std::any_of(unavailable.begin(), unavailable.end(),
+            [&](const auto& root) { return lib_path_under(file.owner, root); });
+        std::error_code error;
+        const auto status = preserve ? fsx::file_status{} : fsx::status(p8(file.physical), error);
+        gone.push_back(!preserve && status.type() == fsx::file_type::not_found &&
+            (!error || error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory));
+    }
+    LibCleanResult result;
+    result.removed = static_cast<int>(std::count(gone.begin(), gone.end(), true));
+    removedMissing_.store(result.removed);
     std::string text;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        r = pruneMissingLocked();
-        removedMissing_.store(r.removed);
-        if (r.removed == 0) return r;                   // 没变化就不必重写索引
-        text = indexTextLocked();
+        if (result.removed) {
+            size_t index = 0;
+            std::erase_if(tracks_, [&](const auto&) { return gone[index++]; });
+            ++localRevision_;
+            rebuildCloudViewLocked();
+            albumsDirty_ = true;
+            albumCount_.store(0);
+            trackCount_.store(tracks_.size());
+            text = indexTextLocked();
+        }
+        result.tracks = tracks_.size();
     }
-    writeFile(indexPath(), text);
-    return r;
+    if (result.removed) writeFile(indexPath(), text);
+    return result;
 }
 
 inline LibCleanResult Library::removeUnder(const std::string& dir) {
     LibCleanResult r;
     if (dir.empty() || !lib_valid_utf8(dir)) return r;
+    std::lock_guard<std::mutex> writing(indexWriteMutex_);
     std::string text;
     {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -2711,8 +2977,10 @@ inline LibCleanResult Library::removeUnder(const std::string& dir) {
             if (lib_path_under(t.path, dir)) { ++r.removed; continue; }
             kept.push_back(std::move(t));
         }
+        tracks_.swap(kept);
         if (r.removed > 0) {
-            tracks_.swap(kept);
+            ++localRevision_;
+            rebuildCloudViewLocked();
             albumsDirty_ = true;
             albumCount_.store(0);
             trackCount_.store(tracks_.size());
@@ -2726,6 +2994,7 @@ inline LibCleanResult Library::removeUnder(const std::string& dir) {
 
 inline bool Library::removePath(const std::string& path) {
     if (path.empty()) return false;
+    std::lock_guard<std::mutex> writing(indexWriteMutex_);
     std::string text;
     bool hit = false;
     {
@@ -2736,8 +3005,10 @@ inline bool Library::removePath(const std::string& path) {
             if (!hit && lib_path_under(t.path, path) && t.path.size() == path.size()) { hit = true; continue; }
             kept.push_back(std::move(t));
         }
-        if (!hit) return false;
         tracks_.swap(kept);
+        if (!hit) return false;
+        ++localRevision_;
+        rebuildCloudViewLocked();
         albumsDirty_ = true;
         albumCount_.store(0);
         trackCount_.store(tracks_.size());

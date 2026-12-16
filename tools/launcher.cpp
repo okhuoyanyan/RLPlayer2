@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "wv2_host.h"
+#include "platform/cloud_official_window.h"
 #include "platform/host_msg.h"     // 261024-02 #2：postMessage 协议解析 + 外链协议白名单（可单测）
 #include "version.h"               // RLPLAYER_VERSION（单一版本号真相源）
 #include "crash_dump.h"            // 崩溃转储 + OS/CPU/tester 诊断（1.0.5 可观测性）
@@ -438,11 +439,30 @@ static void set_lan(bool on) {
     }
 }
 
+// 2026-11-19：把"为什么起不来"如实带回给用户 —— 旧版弹窗只有一句通用文案，
+// 现场（用户机器）无法区分"缺文件 / 被拦截 / 崩溃 / 端口不通"。
+static std::wstring g_failWhy;
+static DWORD        g_childExitCode = 0;
+static bool         g_gpuRetryDone = false;
+
+// 2026-11-19：横幅里的端点枚举是"可选信息"，个别音频驱动/精简系统上会崩。
+// 用 SEH 包一层，枚举失败就报 0，绝不让启动器跟着崩（崩了连错误框都看不到）。
+static size_t endpoints_count_raw() { return rta::audio::WasapiOutput::enumerate().size(); }
+static size_t endpoints_count_guarded() {
+#if defined(_MSC_VER)
+    __try { return endpoints_count_raw(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+#else
+    return endpoints_count_raw();
+#endif
+}
+
 static bool spawn_server(int port) {
     const std::wstring exe = exe_dir() + L"\\rtaweb.exe";
     logf(L"spawn_server: exe=%s", exe.c_str());
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
         logf(L"  !! rtaweb.exe 找不到");
+        g_failWhy = L"同目录下找不到 rtaweb.exe（解压不完整，或被安全软件隔离）";
         return false;
     }
 
@@ -457,7 +477,10 @@ static bool spawn_server(int port) {
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, exe_dir().c_str(), &si, &pi)) {
-        logf(L"  !! CreateProcess 失败, GetLastError=%lu", GetLastError());
+        const DWORD e = GetLastError();
+        logf(L"  !! CreateProcess 失败, GetLastError=%lu", e);
+        g_failWhy = L"无法创建播放服务进程（GetLastError=" + std::to_wstring(e) +
+                    L"，多为安全软件拦截）";
         return false;
     }
     logf(L"  CreateProcess OK, child PID=%lu", pi.dwProcessId);
@@ -1130,6 +1153,17 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             repaint_band(hwnd);
             if (g_wv) g_wv->PostWebMessageAsString(IsZoomed(hwnd) ? L"max" : L"normal");
             return 0;
+        case rta::platform::cloud_official::openMessage: {
+            using namespace rta::platform;
+            if (wp >= std::size(cloud_import::sites)) return 0;
+            wchar_t offline[2]{};
+            if (GetEnvironmentVariableW(L"RTA_NET_TESTS", offline, 2) == 1 && offline[0] == L'0') return 0;
+            if (!cloud_official::open(hwnd, exe_dir(), cloud_import::sites[wp], g_port)) {
+                MessageBoxW(hwnd, L"暂时无法打开官网下载窗口，请在厂商浏览器或客户端中下载。",
+                    L"网盘下载", MB_OK | MB_ICONINFORMATION);
+            }
+            return 0;
+        }
         case WM_APP + 3:
             choose_music_folder(hwnd);
             return 0;
@@ -1189,7 +1223,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_wvCtl = nullptr;
             }
             if (g_wv) { g_wv->Release(); g_wv = nullptr; }
-            PostQuitMessage(0);
+            if (g_exiting) PostQuitMessage(0);
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1264,6 +1298,12 @@ static bool open_webview_window(int port) {
     std::string err;
     const std::wstring userData = exe_dir() + L"\\webview2";
     auto onMessage = [hwnd](const std::wstring& m) {
+        if (m.rfind(L"cloudweb:", 0) == 0) {
+            const auto site = rta::platform::cloud_official::find(std::wstring_view(m).substr(9));
+            if (site) PostMessageW(hwnd, rta::platform::cloud_official::openMessage,
+                static_cast<WPARAM>(site - rta::platform::cloud_import::sites), 0);
+            return;
+        }
         // 首帧回执（onNav 注入的 rAF 脚本发出）：只回答"现在可以显示了吗"，
         // 不进协议解析 —— 否则会被当成未知动作。
         if (m == L"host:firstpaint") {
@@ -1276,7 +1316,7 @@ static bool open_webview_window(int port) {
             }
             return;
         }
-        logf(L"wvmsg: %s", m.c_str());
+        if (m.rfind(L"openurl:", 0) != 0) logf(L"wvmsg: %s", m.c_str());
         // 261024-02 #2：协议解析抽到 platform/host_msg.h（纯函数、可单测），这里只负责"动作"。
         const auto hm = rta::platform::parse_host_message(wide_to_utf8(m));
         switch (hm.action) {
@@ -1307,13 +1347,12 @@ static bool open_webview_window(int port) {
         case rta::platform::HostAction::OpenUrl: {
             // 只放 http/https（白名单在 host_msg.h 里，有单测）。打开失败/被拒都留证据。
             if (!hm.allowed) {
-                logf(L"openurl REJECTED: %s (reason: %s)",
-                     utf8_to_wide(hm.arg).c_str(), utf8_to_wide(hm.reason).c_str());
+                logf(L"openurl REJECTED (reason: %s)", utf8_to_wide(hm.reason).c_str());
                 break;
             }
             const std::wstring wurl = utf8_to_wide(hm.arg);
             const HINSTANCE hi = ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            logf(L"openurl OK: %s (ShellExecute=%lld)", wurl.c_str(), (long long)(intptr_t)hi);
+            logf(L"openurl ShellExecute=%lld", (long long)(intptr_t)hi);
             break;
         }
         default: break;
@@ -1346,7 +1385,7 @@ static bool open_webview_window(int port) {
         L"function f(){if(++n>=2){send();}else{requestAnimationFrame(f);}}"
         L"requestAnimationFrame(f);}catch(e){}})();";
     const bool created = rta::wv2::create(hwnd, userData, url, &g_wvCtl, &g_wv, err, onMessage, kBandInset, onNav,
-                          std::wstring(kFirstPaintProbe));
+                          std::wstring(kFirstPaintProbe), {L"http://127.0.0.1:" + std::to_wstring(port), {}, true});
     if (g_exiting) {
         logf(L"退出请求：中止 WebView2 初始化，不进入 Edge fallback");
         if (IsWindow(hwnd)) DestroyWindow(hwnd);
@@ -1621,6 +1660,12 @@ static bool parse_debug_port_arg(int& out) {
     return false;
 }
 
+static bool parse_minimized_arg() {
+    std::wstring cl = GetCommandLineW() ? GetCommandLineW() : L"";
+    CharLowerBuffW(cl.data(), (DWORD)cl.size());
+    return cl.find(L"--minimized") != std::wstring::npos || cl.find(L"--tray") != std::wstring::npos;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     // ★ 必须在任何窗口/WebView2 创建之前：决定进程的 DPI 感知级别。
     // 漏了它，Windows 会把整个窗口按 96 DPI 位图拉伸（界面发糊，见 enable_high_dpi 的注）。
@@ -1714,13 +1759,37 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
          p < (forcedPort ? forcedPort + 1 : kDefaultPort + 12) && !started; ++p) {
         if (port_open(p)) continue;          // 被别的程序占了
         if (!spawn_server(p)) break;
-        for (int i = 0; i < 100; ++i) {      // 最多等 5 秒
+        // 2026-11-19：5 秒 → 20 秒。慢盘/首次杀软扫描/大曲库索引都可能让服务晚于 5 秒才监听，
+        // 旧逻辑会把它当"起不来"直接杀掉并弹错（用户看到的就是"无法启动播放服务"）。
+        for (int i = 0; i < 400; ++i) {      // 最多等 20 秒
             Sleep(50);
             if (port_open(p)) { g_port = p; started = true; break; }
             if (g_child && WaitForSingleObject(g_child, 0) == WAIT_OBJECT_0) {
                 DWORD c = 0; GetExitCodeProcess(g_child, &c);
                 logf(L"  !! rtaweb 提前退出, code=%lu", c);
+                g_childExitCode = c;
+                g_failWhy = L"播放服务启动后立即退出（code=" + std::to_wstring(c) + L"）";
                 break;
+            }
+        }
+        // 2026-11-19：如果播放服务"启动即崩溃"(0xC0000005)，八成是 GPU(HIP) 探测把它带崩了。
+        // 自动关掉 GPU 再起一次（RLPLAYER_GPU=off，CPU 卷积逐位一致），用户无感即可听音。
+        if (!started && g_childExitCode == 0xC0000005u && !g_gpuRetryDone) {
+            g_gpuRetryDone = true;
+            if (g_child) { CloseHandle(g_child); g_child = nullptr; }
+            SetEnvironmentVariableW(L"RLPLAYER_GPU", L"off");
+            logf(L"  !! rtaweb 启动即崩溃(0xC0000005)：自动关闭 GPU 后重试（RLPLAYER_GPU=off）");
+            if (spawn_server(p)) {
+                for (int i = 0; i < 400; ++i) {
+                    Sleep(50);
+                    if (port_open(p)) { g_port = p; started = true; break; }
+                    if (g_child && WaitForSingleObject(g_child, 0) == WAIT_OBJECT_0) {
+                        DWORD c = 0; GetExitCodeProcess(g_child, &c);
+                        logf(L"  !! 关闭 GPU 后仍然退出 code=%lu", c);
+                        g_childExitCode = c;
+                        break;
+                    }
+                }
             }
         }
         logf(L"  port %d started=%d", p, (int)started);
@@ -1749,11 +1818,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     }
 
     if (!started) {
-        MessageBoxW(nullptr,
-                    L"无法启动播放服务。\n\n"
-                    L"请确认 rtaweb.exe 与本程序在同一目录，\n"
-                    L"且防火墙未拦截本地端口 8899。",
-                    kAppName, MB_ICONERROR | MB_OK);
+        if (g_failWhy.empty())
+            g_failWhy = L"20 秒内没有等到本地端口（8899-8910 可能被别的程序或系统保留占用）";
+        std::wstring msg = L"无法启动播放服务。\n\n原因：" + g_failWhy + L"\n\n";
+        if (g_childExitCode == 0xC0000005u)
+            msg += L"提示：这是启动阶段的访问冲突崩溃。可先把 rtagpu.dll 改名为 "
+                   L"rtagpu.dll.off 再试（GPU 探测是可选功能，关掉不影响播放）。\n\n";
+        msg += L"日志：" + exe_dir() + L"\\launcher.log\n";
+        MessageBoxW(nullptr, msg.c_str(), kAppName, MB_ICONERROR | MB_OK);
         return 1;
     }
 
@@ -1774,7 +1846,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                    utf8_to_wide(rta::diag::os_version_string()).c_str(),
                    utf8_to_wide(rta::diag::cpu_brand()).c_str(),
                    gpu,
-                   rta::audio::WasapiOutput::enumerate().size(),
+                   endpoints_count_guarded(),
                    tester.empty() ? L"" : L" tester=",
                    tester.empty() ? L"" : utf8_to_wide(tester).c_str());
         logf(L"%s", msg);
@@ -1811,18 +1883,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     logf(L"托盘图标注册 NIM_ADD=%d hwnd=0x%p uID=%d", (int)Shell_NotifyIconW(NIM_ADD, &g_nid),
          (void*)hwnd, kTrayId);
 
-    wchar_t msg[160];
-    swprintf_s(msg, L"已在 http://127.0.0.1:%d/ 启动，浏览器已打开。\n托盘图标可再次打开或退出。", g_port);
+    const bool startMinimized = parse_minimized_arg();
+    wchar_t msg[192];
+    if (startMinimized) {
+        swprintf_s(msg, L"已在后台启动 http://127.0.0.1:%d/。\n右键托盘图标可打开界面或退出。", g_port);
+        logf(L"启动参数: --minimized/--tray（后台托盘启动，不打开窗口）");
+    } else {
+        swprintf_s(msg, L"已在 http://127.0.0.1:%d/ 启动，浏览器已打开。\n托盘图标可再次打开或退出。", g_port);
+    }
     tray_balloon(kAppName, msg);
 
-    // 每次双击都开一个【新】窗口：先关掉可能残留的旧窗口/旧浏览器进程，
-    // 否则会被转发给老进程，既拿不到深色标题栏参数，也可能停在上一个版本。
-    {
-        const int n = close_app_window();
-        if (n) logf(L"启动前关掉 %d 个旧窗口", n);
+    if (!startMinimized) {
+        // 每次双击都开一个【新】窗口：先关掉可能残留的旧窗口/旧浏览器进程，
+        // 否则会被转发给老进程，既拿不到深色标题栏参数，也可能停在上一个版本。
+        {
+            const int n = close_app_window();
+            if (n) logf(L"启动前关掉 %d 个旧窗口", n);
+        }
+        // 优先用内置 WebView2 窗口（无浏览器外壳、标题栏随主题即时变）；失败才退回 Edge。
+        if (!open_webview_window(g_port) && !g_exiting) open_browser(g_port);
     }
-    // 优先用内置 WebView2 窗口（无浏览器外壳、标题栏随主题即时变）；失败才退回 Edge。
-    if (!open_webview_window(g_port) && !g_exiting) open_browser(g_port);
     // A nested initialization pump may already have consumed WM_QUIT. The
     // explicit exit state, not the continued presence of that message, is final.
     if (g_exiting) logf(L"退出请求：初始化返回后直接收尾，不进入 GetMessage");

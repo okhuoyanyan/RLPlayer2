@@ -11,7 +11,8 @@ html[data-rl-mode=pro][data-theme=blue] #rlStudio{--desk-wood:#e6eef2;--desk-pan
 html[data-rl-mode=pro] #rlListenHome{padding-top:16px}#rlStudio *{box-sizing:border-box}#rlStudio button,#rlStudio select,#rlStudio input{font:inherit}#rlStudio button{cursor:pointer}#rlStudio button:disabled{opacity:.45;cursor:default}#rlStudio .btn{min-height:32px;padding:6px 12px;border-radius:4px;border:1px solid var(--desk-line);background:var(--desk-panel);color:var(--desk-text);font-size:12px;white-space:normal}#rlStudio .btn.pri{background:var(--desk-brass);color:#2b2112;border-color:var(--desk-brass)}
 .digitalHeader,.digitalSectionHeading,.digitalCurrent,.digitalToolbar,.digitalSegmentTools,.digitalMonitorHeader{display:flex;align-items:center;gap:10px;justify-content:space-between}.digitalHeader{padding-bottom:12px}.digitalHeader h1{font:600 27px/1.2 var(--rl-serif,Georgia,serif);margin:0}.digitalHeader p{font-size:11px;color:var(--desk-muted);margin:4px 0 0}.digitalState{font:11px ui-monospace,Consolas,monospace;color:var(--desk-muted);display:flex;align-items:center;gap:7px}.digitalState:before{content:'';height:6px;width:6px;border-radius:50%;background:currentColor}.digitalState[data-state=running]{color:var(--desk-brass)}.digitalCurrent{justify-content:flex-start;padding:12px 0;border-top:1px solid var(--desk-line)}.digitalCover{height:48px;width:48px;flex:none;border-radius:4px;background:var(--desk-panel) center/cover;border:1px solid var(--desk-line)}.digitalTrack{min-width:0;flex:1}.digitalTrack h2{font:600 18px/1.3 var(--rl-serif,Georgia,serif);margin:0;overflow-wrap:anywhere}.digitalTrack p{font-size:11px;color:var(--desk-muted);margin:4px 0 0;overflow-wrap:anywhere}.digitalMessage{min-height:18px;color:var(--desk-muted);font-size:12px;line-height:1.5;margin:9px 0}.digitalMessage[data-error=true]{color:var(--rl-error,#ffbdad)}.digitalTopMessage{margin:0;max-width:50%;text-align:end}.digitalTopMessage:empty{display:none}.digitalFootnote{color:var(--desk-muted);font-size:11px;line-height:1.6;margin:8px 0}.rlRawVolumeNotice{font-size:11px;color:var(--desk-muted)}
 #rlStudio #rlProPath{display:block;padding:0;margin:0 0 16px;background:var(--desk-field);border:1px solid var(--desk-line);border-radius:5px}#rlStudio #rlProPath .rlQueueHeading{padding:7px 11px;border-bottom:1px solid var(--desk-line)}#rlStudio .rlQueueHeading h2{font-size:12px;margin:0}#rlStudio .rlPathNodes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;padding:0}#rlStudio .rlPathNode{margin:0;border:0;border-inline-end:1px solid var(--desk-line);padding:9px 11px;background:none}#rlStudio .rlPathNode:last-child{border:0}#rlStudio .rlPathNode small{display:block;font-size:10px;color:var(--desk-muted);margin-bottom:4px}#rlStudio .rlPathNode strong{font:600 13px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.digitalSignalDetail{font-size:10px;color:var(--desk-muted);display:block;margin-top:4px;overflow-wrap:anywhere}.digitalSignalDetail:empty{display:none}
-.digitalTabs{display:flex;gap:24px;border-bottom:1px solid var(--desk-line);margin-bottom:16px}.digitalTabs button{background:none;border:0;border-bottom:3px solid transparent;color:var(--desk-muted);padding:10px 2px 11px;font:600 15px/1.2 var(--rl-serif,Georgia,serif)}.digitalTabs button[aria-selected=true]{color:var(--desk-brass);border-bottom-color:var(--desk-brass)}.digitalPanel[hidden]{display:none}.digitalSectionHeading{margin:0 0 8px}.digitalSectionHeading h2{font:600 16px/1.3 var(--rl-serif,Georgia,serif);margin:0}.digitalCompareReading{font-size:11px;color:var(--desk-muted)}.digitalSlots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:0 0 16px}.digitalSlot{display:grid;grid-template-columns:28px minmax(0,1fr);gap:3px 8px;text-align:start;min-width:0;padding:11px 12px;border:1px solid var(--desk-line);border-radius:5px;background:var(--desk-field);color:var(--desk-text)}.digitalSlot[aria-current=true]{border-color:var(--desk-brass);box-shadow:inset 0 2px var(--desk-brass);background:var(--desk-field)}.digitalSlotCode{grid-row:span 3;color:var(--desk-brass);font:600 24px/1.1 Georgia,serif;align-self:center}.digitalSlotName{font-size:13px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.digitalSlotName input{width:100%;min-width:0;padding:2px 3px;background:var(--desk-field);border:1px solid var(--desk-brass);color:var(--desk-text)}.digitalSlotSettings{font:10px/1.5 ui-monospace,Consolas,monospace;color:var(--desk-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.digitalSlotState{font-size:10px;color:var(--desk-brass)}
+.digitalTabs{display:flex;gap:24px;border-bottom:1px solid var(--desk-line);margin-bottom:16px}.digitalTabs button{background:none;border:0;border-bottom:3px solid transparent;color:var(--desk-muted);padding:10px 2px 11px;font:600 15px/1.2 var(--rl-serif,Georgia,serif)}.digitalTabs button[aria-selected=true]{color:var(--desk-brass);border-bottom-color:var(--desk-brass)}.digitalPanel[hidden]{display:none}.digitalSectionHeading{margin:0 0 8px}.digitalSectionHeading h2{font:600 16px/1.3 var(--rl-serif,Georgia,serif);margin:0}.digitalCompareReading{font-size:11px;color:var(--desk-muted)}.digitalSlots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:0 0 16px}.digitalSlot{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;padding:10px 11px;border:1px solid var(--desk-line);border-radius:5px;background:var(--desk-field);color:var(--desk-text)}.digitalSlot[aria-current=true]{border-color:var(--desk-brass);box-shadow:inset 0 2px var(--desk-brass);background:var(--desk-field)}.digitalSlotSelect{display:grid;grid-template-columns:28px minmax(0,1fr);gap:3px 8px;text-align:start;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}.digitalSlotCode{grid-row:span 3;color:var(--desk-brass);font:600 24px/1.1 Georgia,serif;align-self:center}.digitalSlotName{font-size:13px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.digitalSlotName input{width:100%;min-width:0;padding:2px 3px;background:var(--desk-field);border:1px solid var(--desk-brass);color:var(--desk-text)}.digitalSlotSettings{font:10px/1.5 ui-monospace,Consolas,monospace;color:var(--desk-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.digitalSlotState{font-size:10px;color:var(--desk-brass)}
+.rlSlotKnob{position:relative;width:48px;height:48px;flex:0 0 48px;cursor:ns-resize;touch-action:none;border-radius:50%;outline:none;user-select:none}.rlSlotKnob::before{content:'';position:absolute;inset:2px;border-radius:50%;background:var(--desk-panel);border:1px solid var(--desk-line)}.rlSlotKnob:focus-visible{outline:2px solid var(--desk-brass);outline-offset:2px}.rlSlotKnob svg{position:relative;z-index:1;display:block;width:48px;height:48px;overflow:visible}.rlSlotKnob .rlVolTrack{fill:none;stroke:var(--desk-line);stroke-width:4;stroke-linecap:round;opacity:.7}.rlSlotKnob .rlVolArc{fill:none;stroke:var(--desk-brass);stroke-width:4;stroke-linecap:round}.rlSlotKnob .rlVolCap{fill:var(--desk-field);stroke:var(--desk-line);stroke-width:1}.rlSlotKnob .rlVolCenter{position:absolute;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:12px;pointer-events:auto}.rlSlotKnob .rlVolVal{display:block;width:34px;min-width:34px;height:12px;padding:0;border:0;background:transparent;color:var(--desk-text);font-family:ui-monospace,Consolas,monospace;font-size:9.5px;line-height:12px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;cursor:text}.rlSlotKnob .rlVolVal::-webkit-inner-spin-button,.rlSlotKnob .rlVolVal::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.rlSlotKnob .rlVolVal:focus{outline:1px solid var(--desk-brass);outline-offset:1px;border-radius:3px}.rlSlotKnob .rlVolUnit{position:absolute;left:50%;top:calc(100% + 1px);transform:translateX(-50%);font-size:7px;line-height:1;letter-spacing:.04em;color:var(--desk-muted);pointer-events:none}.rlSlotKnob[data-locked=true]{opacity:.45;cursor:default}.rlSlotKnob svg,.rlSlotKnob svg *{shape-rendering:geometricPrecision;transition:none!important}
 .digitalRack{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--desk-line);border-radius:5px;overflow:hidden}.digitalModule{padding:15px;min-width:0;background:var(--desk-panel);border-inline-end:1px solid var(--desk-line)}.digitalModule:last-child{border:0}.digitalModule>header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}.digitalModule h2{font:600 16px/1.3 var(--rl-serif,Georgia,serif);margin:0}.digitalFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.digitalField{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:11px;color:var(--desk-muted)}.digitalField.wide{grid-column:1/-1}.digitalField select,.digitalField input,.digitalQuickEq select,.digitalSegmentTools input{width:100%;min-width:0;padding:7px 8px;border:1px solid var(--desk-line);background:var(--desk-field);color:var(--desk-text);border-radius:3px;min-height:33px;font-size:12px}.digitalCheck{display:flex;align-items:center;gap:7px;color:var(--desk-text);font-size:12px}.digitalCheck.wide{grid-column:1/-1}.digitalCheck input{width:15px;height:15px;accent-color:var(--desk-brass)}.digitalReading{color:var(--desk-muted);font-size:10px;margin:11px 0 0;line-height:1.6;overflow-wrap:anywhere}.digitalTag{font-size:10px;color:var(--desk-brass)}.digitalQuickEq{display:flex;gap:10px;align-items:center;border:1px solid var(--desk-line);border-radius:5px;padding:10px 12px;margin-top:10px;font-size:12px}.digitalQuickEq label{flex:1;min-width:0}.digitalQuickEq select{margin-inline-start:10px;max-width:340px}.digitalSegment{margin-top:18px;padding-top:14px;border-top:1px solid var(--desk-line)}.digitalSegmentTools{flex-wrap:wrap;font-size:11px;color:var(--desk-muted)}.digitalSegmentTools label{display:flex;align-items:center;gap:7px}.digitalSegmentTools input[type=number]{width:93px;min-height:29px;font:11px ui-monospace,Consolas,monospace}.digitalSegmentTools output{font:12px ui-monospace,Consolas,monospace;color:var(--desk-brass)}.digitalWaveform{min-height:96px;margin:10px 0;background:var(--desk-field);border:1px solid var(--desk-line);border-radius:5px;overflow:hidden}
 /* 2026-11-12：同曲片段重做 —— 不再是一个 96px 的空黑盒；波形铺在浅色/木色台面上，空态也有说明。 */
 .rlSegQuick{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.rlSegWaveWrap{position:relative;margin:10px 0 4px}
@@ -26,9 +27,10 @@ html[data-rl-mode=pro] #rlListenHome{padding-top:16px}#rlStudio *{box-sizing:bor
 .rlSegHint{font-size:11px;line-height:1.6;color:var(--desk-muted);margin:8px 0 0;min-height:18px}
 .rlSegHint[data-error=true]{color:var(--rl-error,#ffbdad)}
 #rlStudioSegClear{min-height:28px;padding:4px 10px;font-size:11px}.digitalQueue{margin-top:18px;border-top:1px solid var(--desk-line);padding-top:12px}.digitalQueueRow{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:8px;align-items:center;border:0;border-bottom:1px solid var(--desk-line);color:var(--desk-muted);background:none;padding:7px 1px;width:100%;text-align:start}.digitalQueueRow[aria-current=true]{color:var(--desk-brass)}.digitalQueueRow>span:nth-child(2){overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px}.digitalQueueRow small,.digitalQueueRow>span:first-child{font:10px ui-monospace,Consolas,monospace}
-.digitalAdvanced{box-sizing:border-box;position:fixed;inset:0;margin:auto;max-width:800px;width:calc(100vw - 36px);max-height:calc(100dvh - 36px);overflow:auto;background:var(--desk-wood,#29241d);color:var(--desk-text,#f1e6cf);border:1px solid var(--desk-line,#66543b);border-radius:8px;padding:20px;box-shadow:0 22px 80px #0008}.digitalAdvanced::backdrop{background:#100e0bc9}.digitalAdvanced header{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:15px}.digitalAdvanced h2{font:600 22px var(--rl-serif,Georgia,serif);margin:0}.digitalAdvanced .digitalFields{grid-template-columns:repeat(2,minmax(0,1fr))}.digitalAdvanced .digitalField small{font-size:10px;line-height:1.5}.digitalAdvanced input[type=checkbox]{width:16px;min-height:16px;align-self:flex-start;accent-color:var(--desk-brass)}.digitalAdvanced footer{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--desk-line);padding-top:12px;margin-top:16px;font-size:11px;color:var(--desk-muted)}#rlStudio :focus-visible{outline:2px solid var(--desk-brass);outline-offset:3px}.digitalMonitorHeader{margin-bottom:12px;align-items:flex-start}.digitalMonitorHeader h2{font:600 20px/1.3 var(--rl-serif,Georgia,serif);margin:0}.digitalMonitorHeader p{margin:4px 0;font-size:12px;color:var(--desk-muted)}
-@container(max-width:850px){.digitalRack{grid-template-columns:1fr 1fr}.digitalModule:nth-child(2){border:0}.digitalModule:last-child{grid-column:1/-1;border-top:1px solid var(--desk-line)}.digitalSlots{gap:6px}.digitalSlot{padding:10px 8px;grid-template-columns:23px minmax(0,1fr)}.digitalSlotCode{font-size:21px}.digitalQuickEq{flex-wrap:wrap}}
+.digitalAdvanced{box-sizing:border-box;position:fixed;inset:0;margin:auto;max-width:820px;width:calc(100vw - 36px);max-height:calc(100dvh - 36px);overflow:auto;background:var(--desk-wood,#29241d);color:var(--desk-text,#f1e6cf);border:1px solid var(--desk-line,#66543b);border-radius:8px;padding:20px;box-shadow:0 22px 80px #0008}.digitalAdvanced::backdrop{background:#100e0bc9}.digitalAdvanced header{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:15px}.digitalAdvanced h2{font:600 22px var(--rl-serif,Georgia,serif);margin:0}.digitalAdvGroups{display:flex;flex-direction:column;gap:12px}.digitalAdvGroup{border:1px solid var(--desk-line);border-radius:6px;padding:12px 14px;background:var(--desk-panel)}.digitalAdvGroupHead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding-bottom:7px;border-bottom:1px solid var(--desk-line)}.digitalAdvGroupHead h3{margin:0;font:600 13px/1.3 var(--rl-serif,Georgia,serif);color:var(--desk-brass)}.digitalAdvGroupHead small{font-size:10px;color:var(--desk-muted)}.digitalAdvanced .digitalFields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}.digitalAdvanced .digitalField small{font-size:10px;line-height:1.5}.digitalAdvanced .digitalField.check{flex-direction:row;align-items:center;flex-wrap:wrap;gap:5px 8px;padding:4px 0}.digitalAdvanced .digitalField.check>span{order:1;font-size:12px;color:var(--desk-text)}.digitalAdvanced .digitalField.check>input[type=checkbox]{order:0;margin:0}.digitalAdvanced .digitalField.check>small{order:2;flex-basis:100%;margin-top:0}.digitalAdvanced input[type=checkbox]{width:16px;min-height:16px;align-self:flex-start;accent-color:var(--desk-brass)}.digitalAdvanced footer{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--desk-line);padding-top:12px;margin-top:16px;font-size:11px;color:var(--desk-muted)}#rlStudio :focus-visible{outline:2px solid var(--desk-brass);outline-offset:3px}.digitalMonitorHeader{margin-bottom:12px;align-items:flex-start}.digitalMonitorHeader h2{font:600 20px/1.3 var(--rl-serif,Georgia,serif);margin:0}.digitalMonitorHeader p{margin:4px 0;font-size:12px;color:var(--desk-muted)}
+@container(max-width:850px){.digitalRack{grid-template-columns:1fr 1fr}.digitalModule:nth-child(2){border:0}.digitalModule:last-child{grid-column:1/-1;border-top:1px solid var(--desk-line)}.digitalSlots{gap:6px}.digitalSlot{padding:9px 8px;gap:6px}.digitalSlotSelect{grid-template-columns:22px minmax(0,1fr)}.digitalSlotCode{font-size:20px}.rlSlotKnob{width:42px;height:42px;flex-basis:42px}.rlSlotKnob svg{width:42px;height:42px}.rlSlotKnob .rlVolCenter{width:30px}.rlSlotKnob .rlVolVal{width:30px;min-width:30px;font-size:8.5px}.digitalQuickEq{flex-wrap:wrap}}
 @container(max-width:530px){.digitalRack{grid-template-columns:1fr}.digitalModule{border:0;border-bottom:1px solid var(--desk-line)}.digitalModule:last-child{border:0}.digitalSlots{grid-template-columns:repeat(2,minmax(0,1fr))}.digitalTabs{gap:17px}.digitalTabs button{font-size:13px}.digitalTopMessage{max-width:100%;text-align:start}.digitalHeader{flex-wrap:wrap}.digitalQuickEq label{flex-basis:100%}.digitalQuickEq select{margin:7px 0 0;max-width:none}.digitalCurrent{flex-wrap:wrap}.digitalTrack{min-width:130px}#rlStudio .rlPathNodes{grid-template-columns:1fr}#rlStudio .rlPathNode{border:0;border-bottom:1px solid var(--desk-line)}.digitalAdvanced .digitalFields{grid-template-columns:1fr}}
+@container(max-width:350px){.digitalSlots{grid-template-columns:1fr}}
 @media(forced-colors:active){.digitalSlot[aria-current=true],.digitalTabs button[aria-selected=true]{outline:2px solid Highlight}}
 )STUDIO";}
 inline const char* rta_ui_studio_js(){return R"STUDIO(
@@ -41,9 +43,64 @@ function rlStudioField(id,label,options,wide,key){return '<label class="digitalF
 // 不再只藏在「高级」对话框里。留空 = 跟随 PCM 同名滤波。
 function rlStudioSdmFilterOptions(sourceId,label){var src=D(sourceId);return '<option value="">'+esc(t(label))+'</option>'+(src?src.innerHTML:'');}
 var RL_STUDIO_ADVANCED={
- pcm:[['crossfeed','启用耳机交叉馈送','check',null,'耳机交叉馈送会改变声像和频响；默认关闭。'],['crossfeed_freq','交叉馈送截止频率（Hz）','number',[300,1200,10],'低于此频段的信号会少量送入另一声道。'],['crossfeed_level','交叉声道衰减（dB）','number',[3,15,.5],'值越大效果越轻；12 dB 轻度，6 dB 标准。'],['phase','相位','select',[['','跟随滤波器预设'],['linear','线性相位'],['minimum','最小相位'],['intermediate','混合相位']],'强制相位会覆盖所选滤波器的相位。'],['taps','原型抽头数','number',[0,2097152,1024],'0 使用预设自动长度。'],['atten','阻带衰减 · dB','number',[0,300,1],'0 使用预设；实际衰减仍取决于抽头数。'],['transition','过渡带占比','number',[0,.45,.005],'0 使用预设；0.04 表示 4%。'],['isp','过采样峰值保护','check',null,'插值峰值超满幅时预衰减。'],['cleanup','启用录音噪声清理','check',null,'只在 PCM 域处理，会改变样本。'],['cleanup_auto','自动估计噪声底','check',null,'证据不足时不降噪。'],['cleanup_strength','清理强度','number',[0,1,.05],'0 至 1，较大值可能影响微弱细节。'],['cleanup_noise_db','手动噪声底 · dBFS','number',[-120,-60,.1],'仅手动模式使用。']],
- sdm:[['modcut','噪声整形拐点 · kHz','number',[0,200,5],'0 使用默认 100 kHz；非 EC 仅允许 0 或 100 至 200 kHz。'],['moddith','调制器抖动 · LSB','number',[-1,1,.001],'-1 使用默认值。'],['oobgain','带外增益','number',[0,20,.01],'0 跟随调制器默认值；实际稳定性以信号链为准。'],['ahmbits','AHM 位数','select',[[6,'6 bit'],[8,'8 bit']],'实时 DSD 仍是 1 bit；多电平由离线工具导出。'],['dsdkind','DSD 源抽取器','select',[['fir','FIR · Kaiser'],['iir','IIR · Butterworth'],['cic','CIC · 6 级']],'用于 DSD 源转 PCM；直通时跳过。'],['dsdconv','DSD 源转换通带','select',[['narrow','narrow · 20 kHz'],['wide','wide · 30 kHz'],['xfi','XFi · 40 kHz']],'通带越宽，需要的抽头越多。'],['dsd2stage','DSD 两段抽取','check',null,'使用两段方式完成 DSD 源抽取。'],['directsdm','同速率 DSD 尝试直通','check',null,'需源与目标同速率、音量 0 dB、无 EQ 或卷积等处理。']],
- output:[['bits','PCM 输出位深','select',[[0,'自动'],[16,'16 bit'],[24,'24 bit'],[32,'32 bit']],'DSD 输出恒为 1 bit。'],['channels','输出声道数','select',[[0,'跟随源'],[1,'1'],[2,'2'],[6,'5.1 · 6'],[8,'7.1 · 8']],'与硬件布局对应。'],['trim','各声道增益 · dB','text',null,'按声道顺序填写 8 个值，以英文逗号分隔，例如 0,0,0,0,0,0,0,0。'],['loudness','启用响度补偿','check',null,'低音量时补偿听感。'],['rgmode','ReplayGain','select',[['off','关闭'],['track','按单曲'],['album','按专辑']],'使用文件里的响度标签。'],['rgclip','ReplayGain 防削波','check',null,'按峰值标签限制增益。'],['eq','外部 EQ 文件','text',null,'保留已有外部校正文件；导入耳机 EQ 使用调音台。'],['ir','卷积文件','text',null,'本机 IR 文件完整路径。'],['irgpu','GPU 卷积','check',null,'设备支持时使用 GPU。'],['roomcorrauto','自动应用房间校正','check',null,'仅布局匹配时应用已有校正集。']]
+ pcm:[
+  {title:'滤波器覆盖',hint:'仅在需要覆盖所选滤波器默认设计时调整',fields:[
+   ['phase','相位','select',[['','跟随滤波器预设'],['linear','线性相位'],['minimum','最小相位'],['intermediate','混合相位']],'强制相位会覆盖所选滤波器的相位。'],
+   ['taps','原型抽头数','number',[0,2097152,1024],'0 使用预设自动长度。'],
+   ['atten','阻带衰减 · dB','number',[0,300,1],'0 使用预设；实际衰减仍取决于抽头数。'],
+   ['transition','过渡带占比','number',[0,.45,.005],'0 使用预设；0.04 表示 4%。']
+  ]},
+  {title:'峰值保护',hint:'防止插值过载削波',fields:[
+   ['isp','过采样峰值保护','check',null,'插值峰值超满幅时预衰减。']
+  ]},
+  {title:'耳机交叉馈送',hint:'模拟音箱声场，缓解耳机头中效应',id:'crossfeed',fields:[
+   ['crossfeed','启用耳机交叉馈送','check',null,'耳机交叉馈送会改变声像和频响；默认关闭。'],
+   ['crossfeed_freq','交叉馈送截止频率（Hz）','number',[300,1200,10],'低于此频段的信号会少量送入另一声道。'],
+   ['crossfeed_level','交叉声道衰减（dB）','number',[3,15,.5],'值越大效果越轻；12 dB 轻度，6 dB 标准。']
+  ]},
+  {title:'录音噪声清理',hint:'只在 PCM 域处理，会改变样本',id:'cleanup',fields:[
+   ['cleanup','启用录音噪声清理','check',null,'开启后按估计或手动噪声底清理底噪。'],
+   ['cleanup_auto','自动估计噪声底','check',null,'证据不足时不降噪。'],
+   ['cleanup_strength','清理强度','number',[0,1,.05],'0 至 1，较大值可能影响微弱细节。'],
+   ['cleanup_noise_db','手动噪声底 · dBFS','number',[-120,-60,.1],'仅手动模式使用。']
+  ]}
+ ],
+ sdm:[
+  {title:'DSD 直通',hint:'同速率 DSD 源逐位直通开关',fields:[
+   ['directsdm','同速率 DSD 尝试直通','check',null,'需源与目标同速率、音量 0 dB、无 EQ 或卷积等处理。']
+  ]},
+  {title:'SDM 调制器调参',hint:'控制 1-bit 噪声整形与稳定边界',fields:[
+   ['modcut','噪声整形拐点 · kHz','number',[0,200,5],'0 使用默认 100 kHz；非 EC 仅允许 0 或 100 至 200 kHz。'],
+   ['moddith','调制器抖动 · LSB','number',[-1,1,.001],'-1 使用默认值。'],
+   ['oobgain','带外增益','number',[0,20,.01],'0 跟随调制器默认值；实际稳定性以信号链为准。'],
+   ['ahmbits','AHM 位数','select',[[6,'6 bit'],[8,'8 bit']],'实时 DSD 仍是 1 bit；多电平由离线工具导出。']
+  ]},
+  {title:'DSD 源文件转 PCM',hint:'仅在 DSD 源以 PCM 或重新调制路径播放时生效',fields:[
+   ['dsdkind','DSD 源抽取器','select',[['fir','FIR · Kaiser'],['iir','IIR · Butterworth'],['cic','CIC · 6 级']],'用于 DSD 源转 PCM；直通时跳过。'],
+   ['dsdconv','DSD 源转换通带','select',[['narrow','narrow · 20 kHz'],['wide','wide · 30 kHz'],['xfi','XFi · 40 kHz']],'通带越宽，需要的抽头越多。'],
+   ['dsd2stage','DSD 两段抽取','check',null,'使用两段方式完成 DSD 源抽取。']
+  ]}
+ ],
+ output:[
+  {title:'格式与采样率',hint:'采样率族策略、位深、声道布局与缓冲',fields:[
+   ['rateFamilyPolicy','采样率族策略','select',[['prefer','同族优先（默认）'],['strict','严格同族'],['compatible','兼容转换（允许跨族）']],'同族优先只自动选择源采样率同族；严格同族拒绝手动跨族；兼容允许无同族时跨族回退。'],
+   ['bits','PCM 输出位深','select',[[0,'自动'],[16,'16 bit'],[24,'24 bit'],[32,'32 bit']],'DSD 输出恒为 1 bit。'],
+   ['channels','输出声道数','select',[[0,'跟随源'],[1,'1'],[2,'2'],[6,'5.1 · 6'],[8,'7.1 · 8']],'与硬件布局对应。'],
+   ['buffer','输出缓冲（毫秒）','number',[10,2000,10],'较小延迟更低但更易欠载，通常 100 ms。']
+  ]},
+  {title:'响度与音量归一',hint:'等响度补偿与 ReplayGain 标签增益',fields:[
+   ['loudness','启用响度补偿','check',null,'低音量时补偿听感。'],
+   ['rgmode','ReplayGain','select',[['off','关闭'],['track','按单曲'],['album','按专辑']],'使用文件里的响度标签。'],
+   ['rgclip','ReplayGain 防削波','check',null,'按峰值标签限制增益。']
+  ]},
+  {title:'声道微调与房间校正',hint:'多声道增益微调、外部 EQ 与 IR 卷积',fields:[
+   ['trim','各声道增益 · dB','text',null,'按声道顺序填写 8 个值，以英文逗号分隔，例如 0,0,0,0,0,0,0,0。'],
+   ['eq','外部 EQ 文件','text',null,'保留已有外部校正文件；导入耳机 EQ 使用调音台。'],
+   ['ir','卷积文件','text',null,'本机 IR 文件完整路径。'],
+   ['irgpu','GPU 卷积','check',null,'设备支持时使用 GPU。'],
+   ['roomcorrauto','自动应用房间校正','check',null,'仅布局匹配时应用已有校正集。']
+  ]}
+ ]
 };
 function rlInstallStudio(){
  var home=D('rlListenHome'),path=D('rlProPath');if(!home||!path||D('rlStudio'))return;
@@ -53,11 +110,11 @@ function rlInstallStudio(){
  +'<nav class=digitalTabs role=tablist aria-label="数字音乐台"><button id=rlStudioTab_ab type=button role=tab aria-selected=true aria-controls=rlStudioPanel_ab data-studio-tab=ab>播放台</button><button id=rlStudioTab_eq type=button role=tab aria-selected=false aria-controls=rlStudioPanel_eq data-studio-tab=eq tabindex=-1>EQ 调音台</button><button id=rlStudioTab_monitor type=button role=tab aria-selected=false aria-controls=rlStudioPanel_monitor data-studio-tab=monitor tabindex=-1>音质监控</button></nav>'
  +'<section id=rlStudioPanel_ab class=digitalPanel role=tabpanel aria-labelledby=rlStudioTab_ab><header class=digitalSectionHeading><h2>四组独立调音</h2><span class=digitalCompareReading id=rlStudioCompareState>正在读取当前组…</span></header><div class=digitalSlots id=rlStudioSlots></div>'
  +'<div class=digitalRack><section class=digitalModule data-studio-group=filter><header><h2>PCM 滤波</h2><span style="display:flex;gap:6px"><button class=btn type=button data-filter-browse=filter>滤波器详情</button><button class=btn type=button data-studio-advanced=pcm>高级</button></span></header><div class=digitalFields>'
- +rlStudioField('rlStudioFilter1','1x 音源滤波','',true,'filter')+rlStudioField('rlStudioFilterNx','Nx 音源滤波','',true,'filterNx')+rlStudioField('rlStudioTwoStage','两段升频','',false,'twostage')+rlStudioField('rlStudioShaper','PCM 抖动 / 噪声整形','',false,'shaper')+rlStudioField('rlStudioDacBits','DAC 有效位深',rlStudioOption(0,'自动（跟随输出容器）')+Array.from({length:25},function(_,i){return rlStudioOption(i+8,(i+8)+' bit');}).join(''),false,'dacbits')+'</div><p class=digitalReading id=rlStudioReading_filter></p><p class=digitalFootnote>'+esc(t('仅在已知 DAC 精度时手动设置；18/20 bit 可装入 24/32 bit 容器，不改变驱动传输位深。'))+'</p><p class=digitalFootnote id=rlStudioShaperHint role=status></p><button class=btn type=button data-shaper-help=1>'+esc(t('抖动说明'))+'</button></section>'
+ +rlStudioField('rlStudioFilter1','1x 音源滤波','',true,'filter')+rlStudioField('rlStudioFilterNx','Nx 音源滤波','',true,'filterNx')+rlStudioField('rlStudioTwoStage','两段升频','',false,'twostage')+rlStudioField('rlStudioShaper','PCM 抖动 / 噪声整形','',false,'shaper')+rlStudioField('rlStudioDacBits','DAC 有效位深',rlStudioOption(0,'自动（跟随输出容器）')+Array.from({length:25},function(_,i){return rlStudioOption(i+8,(i+8)+' bit');}).join(''),false,'dacbits')+'</div><p class=digitalReading id=rlStudioReading_filter></p></section>'
  +'<section class=digitalModule data-studio-group=dsd><header><h2>DSD 调制</h2><button class=btn type=button data-studio-advanced=sdm>高级</button></header><div class=digitalFields>'
  +rlStudioField('rlStudioSdmFilter1','SDM 1x 滤波',rlStudioSdmFilterOptions('sFilt','跟随 PCM 1x'),true,'sdmfilt')+rlStudioField('rlStudioSdmFilterNx','SDM Nx 滤波',rlStudioSdmFilterOptions('sFiltNx','跟随 PCM Nx'),true,'sdmfiltnx')+rlStudioField('rlStudioModFamily','调制器族',[['dsd','DSD 标准'],['chebyshev','Chebyshev'],['ec','EC'],['ahm','AHM']].map(function(p){return rlStudioOption(p[0],p[1]);}).join(''),false,'modfamily')+rlStudioField('rlStudioModOrder','请求阶数',rlStudioOption(5,'5 阶')+rlStudioOption(7,'7 阶'),false,'modorder')+'</div><p class=digitalReading id=rlStudioReading_dsd></p></section>'
- +'<section class=digitalModule data-studio-group=output><header><h2>输出规格</h2><button class=btn type=button data-studio-advanced=output>高级</button></header><div class=digitalFields>'+rlStudioField('rlStudioOutputMode','输出格式',rlStudioOption('pcm','PCM')+rlStudioOption('dop','DSD · DoP')+rlStudioOption('native','DSD · Native'),true,'outputMode')+rlStudioField('rlStudioPcmRate','PCM 采样率','',true,'rate')+rlStudioField('rlStudioRateFamily','采样率族','',true,'rateFamilyPolicy')+rlStudioField('rlStudioDsdRate','DSD 倍率',[64,128,256,512,1024].map(function(n){return rlStudioOption(n,'DSD'+n);}).join(''),true,'dsdRate')+'</div><p class=digitalReading id=rlStudioReading_output></p></section></div>'
- +'<div class=digitalQuickEq><label for=rlStudioQuickEq><span>加载 EQ</span><select id=rlStudioQuickEq aria-label="加载已保存的均衡"></select></label><button class=btn type=button data-studio-tab=eq>打开调音台</button><span id=rlStudioQuickEqState class=digitalTag></span></div><p class=digitalFootnote>从 16 个已保存均衡中选择一个载入；选择「不载入（关闭均衡）」会关闭当前组均衡并清空关联。没有确认键，所有选项即时生效。双击组名可改名；音量和输出设备独立于 A–D。</p>'
+ +'<section class=digitalModule data-studio-group=output><header><h2>输出规格</h2><button class=btn type=button data-studio-advanced=output>高级</button></header><div class=digitalFields>'+rlStudioField('rlStudioRouteBackend','输出后端',[['wasapi','WASAPI 独占'],['wasapi-shared','WASAPI 共享'],['asio','ASIO'],['null','Null 不出声']].map(function(p){return rlStudioOption(p[0],p[1]);}).join(''),false,'backend')+rlStudioField('rlStudioOutputMode','输出格式',rlStudioOption('pcm','PCM')+rlStudioOption('dop','DSD · DoP')+rlStudioOption('native','DSD · Native'),false,'outputMode')+rlStudioField('rlStudioRouteDevice','输出设备','',true,'device')+rlStudioField('rlStudioPcmRate','PCM 采样率','',true,'rate')+rlStudioField('rlStudioDsdRate','DSD 倍率',[64,128,256,512,1024].map(function(n){return rlStudioOption(n,'DSD'+n);}).join(''),true,'dsdRate')+'</div><p class=digitalReading id=rlStudioReading_output></p></section></div>'
+ +'<div class=digitalQuickEq><label for=rlStudioQuickEq><span>加载 EQ</span><select id=rlStudioQuickEq aria-label="加载已保存的均衡"></select></label><button class=btn type=button data-studio-tab=eq>打开调音台</button><span id=rlStudioQuickEqState class=digitalTag></span></div><p class=digitalFootnote>从 16 个已保存均衡中选择一个载入；选择「不载入（关闭均衡）」会关闭当前组均衡并清空关联。没有确认键，所有选项即时生效。双击组名可改名；A–D 各组独立记忆参数、输出设备、EQ 与音量。</p>'
  +'<section class=digitalSegment id=rlStudioSegment><header class=digitalSectionHeading><h2>同曲片段</h2><div class=rlSegQuick><label class=digitalCheck><input type=checkbox id=rlStudioLoop>循环此片段</label><button class=btn type=button id=rlStudioSegClear>清除片段</button></div></header><div class=rlSegWaveWrap><div id=rlStudioWaveform class="digitalWaveform rlSegWave"></div><div class=rlSegReadout><span class=rlSegLead>拖动选取片段 · 选区内拖动整体平移</span><output id=rlStudioRangeReadout>—</output></div></div><div class=digitalSegmentTools hidden><label>起点 · 秒<input id=rlStudioRangeStart type=number min=0 step=.01></label><button class=btn type=button id=rlStudioSetStart>设为当前位置</button><label>终点 · 秒<input id=rlStudioRangeEnd type=number min=0 step=.01></label><button class=btn type=button id=rlStudioSetEnd>设为当前位置</button></div><p class=rlSegHint id=rlStudioRangeState>在波形空白处拖动可选取新片段；在选区内按住拖动可整段平移；拖两端微调。拖动时播放中会跟手跳到该位置试听，松手自动保存。</p></section></section>'
  +'<section id=rlStudioPanel_eq class=digitalPanel role=tabpanel aria-labelledby=rlStudioTab_eq hidden>'+(typeof rlEqConsoleHTML==='function'?rlEqConsoleHTML():'')+'</section>'
  +'<section id=rlStudioPanel_monitor class=digitalPanel role=tabpanel aria-labelledby=rlStudioTab_monitor hidden><header class=digitalMonitorHeader><div><h2 id=rlStudioMonitorTrack></h2><p id=rlStudioMonitorMeta></p></div><span class=digitalTag>当前曲目</span></header>'+(typeof rlStudioMonitorHTML==='function'?rlStudioMonitorHTML():'')+'</section>'
@@ -90,6 +147,7 @@ function rlStudioEdit(e){if(RL_STUDIO.switching)return;var field=e.target,key=fi
  var value=field.type==='checkbox'?(field.checked?'1':'0'):field.value;
  if(field.type==='number'&&(!field.checkValidity()||!Number.isFinite(Number(value)))){rlStudioSay('请输入范围内的有效数值',true);return;}
  if(key==='outputMode'||key==='dsdRate'){var mode=D('rlStudioOutputMode').value;RL_STUDIO.draft.dsd=mode==='pcm'?'0':D('rlStudioDsdRate').value;RL_STUDIO.draft.dsdnative=mode==='native'?'1':'0';}
+ else if(key==='backend'){RL_STUDIO.draft.backend=value;RL_STUDIO.draft.device='';rlStudioRefreshRouteDevices(value,'');}
  else RL_STUDIO.draft[key]=value;
  RL_STUDIO.editVersion++;rlStudioOutputVisibility();if(key.indexOf('cleanup')===0)rlStudioSync();rlStudioSay('正在自动保存…');clearTimeout(RL_STUDIO.timer);RL_STUDIO.timer=setTimeout(function(){rlStudioFlush().catch(function(){});},field.type==='number'||field.type==='text'?450:150);
 }
@@ -126,25 +184,37 @@ function rlStudioSelect(id){
   RL_STUDIO.switching=true;rlStudioSync();
   return rlStudioRun(function(){return rlCompare.load(id);},'已切换当前组').catch(function(){}).finally(function(){RL_STUDIO.switching=false;rlStudioSync();});
  }
- var previous={id:rlCompare.activeId,settings:JSON.parse(JSON.stringify(rlConsole.state.settings||{})),peq:JSON.parse(JSON.stringify(rlConsole.state.peq||null))};
+ var previous={id:rlCompare.activeId,settings:JSON.parse(JSON.stringify(rlConsole.state.settings||{})),peq:JSON.parse(JSON.stringify(rlConsole.state.peq||null)),vol:typeof S!=='undefined'?S.vol:undefined};
  // 乐观秒切：先用本地快照把四个槽位、参数和 EQ 一起画出来，再让服务端确认。
  rlCompare.activeId=id;
  rlConsole.state.settings=Object.assign({},rlConsole.state.settings||{},slot.settings||{});
  if(slot.peq)rlConsole.state.peq=JSON.parse(JSON.stringify(slot.peq));
  rlConsole.state.profile=id;rlStudioApplyLegacySettings(slot.settings);
+ if(slot.settings&&slot.settings.volume!==undefined&&typeof S!=='undefined'&&!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked())){
+  var nextVol=Number(slot.settings.volume);
+  if(Number.isFinite(nextVol)){S.vol=S.volDb=nextVol;if(typeof VOLUME_WRITE!=='undefined')VOLUME_WRITE.confirmed=nextVol;if(typeof syncVolUi==='function')syncVolUi(nextVol);}
+ }
  rlCompare.notify();rlStudioSync();
  if(typeof rlEqSync==='function')rlEqSync(rlConsole.state,false);
  rlStudioSay(tf('已切换到 {0} 组',[id]));
  RL_STUDIO.instantSelect=true;
  return rlCompare.load(id,true).then(function(result){
   // 后台用服务端状态校准一次，不阻塞点击；失败时回滚到切换前的快照。
-  setTimeout(function(){if(typeof rlConsole!=='undefined')rlConsole.refresh(true).catch(function(){});},260);
+  setTimeout(function(){if(typeof rlConsole!=='undefined')rlConsole.refresh(true).then(function(st){
+   if(st&&st.settings&&st.settings.volume!==undefined&&typeof S!=='undefined'&&!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked())){
+    var sv=Number(st.settings.volume);
+    if(Number.isFinite(sv)){S.vol=S.volDb=sv;if(typeof VOLUME_WRITE!=='undefined')VOLUME_WRITE.confirmed=sv;if(typeof syncVolUi==='function')syncVolUi(sv);}
+   }
+  }).catch(function(){});},260);
   return result;
  }).catch(function(e){
   if(rlCompare.activeId===id){
    rlCompare.activeId=previous.id;
    rlConsole.state.settings=previous.settings;
    if(previous.peq)rlConsole.state.peq=previous.peq;
+   if(previous.vol!==undefined&&typeof S!=='undefined'&&!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked())){
+    S.vol=S.volDb=previous.vol;if(typeof VOLUME_WRITE!=='undefined')VOLUME_WRITE.confirmed=previous.vol;if(typeof syncVolUi==='function')syncVolUi(previous.vol);
+   }
    rlCompare.notify();rlStudioSync();
    if(typeof rlEqSync==='function')rlEqSync(rlConsole.state,false);
   }
@@ -161,19 +231,21 @@ function rlStudioRename(id){
 // 2026-11-15（用户要求）：A–D 四组各自绑定输出后端/设备，方便 AB 两台设备。
 // 口径：backend/device/buffer 已进入配置组（workbench_profiles::profile_key），
 // 切组时由工作台按同一播放位置重开流；这里只负责把选择写进当前组。
-var RL_STUDIO_ROUTE = { names: {}, loading: 0 };
+var RL_STUDIO_ROUTE = { names: {}, loading: 0, cache: {} };
 function rlStudioBackendLabel(v){return t(({wasapi:'WASAPI 独占', 'wasapi-shared':'WASAPI 共享', asio:'ASIO', null:'Null 不出声', upnp:'UPnP 投放'})[v]||v||'WASAPI 独占');}
 function rlStudioRouteName(v){return RL_STUDIO_ROUTE.names[v]||v||t('默认设备');}
 function rlStudioRouteDevices(backend,selected){
   if(backend==='null')return Promise.resolve([{id:'',name:t('不出声（只跑 DSP）')}]);
   if(backend==='upnp')return Promise.resolve([{id:'',name:t('使用设置→输出里的投放设备')}]);
+  if(typeof api!=='function')return Promise.resolve([]);
   var url=backend==='asio'?'/api/asiodevices':'/api/devices';
   var gen=++RL_STUDIO_ROUTE.loading;
   return api(url).then(function(j){
     var list=(j&&(j.devices||j.drivers))||[];
     list.forEach(function(d){if(d&&d.id)RL_STUDIO_ROUTE.names[d.id]=d.name||d.id;});
-    return gen===RL_STUDIO_ROUTE.loading?list:[];
-  }).catch(function(){return [];});
+    RL_STUDIO_ROUTE.cache[backend]=list;
+    return gen===RL_STUDIO_ROUTE.loading?list:(RL_STUDIO_ROUTE.cache[backend]||[]);
+  }).catch(function(){return RL_STUDIO_ROUTE.cache[backend]||[];});
 }
 function rlStudioPaintRouteDevice(sel,list,selected,backend){
   if(!sel)return;
@@ -186,7 +258,6 @@ function rlStudioPaintRouteDevice(sel,list,selected,backend){
     if(d.channels)name+=' · '+d.channels+'ch'+(d.mixRate?('/'+(d.mixRate/1000)+'k'):'');
     h+='<option value="'+esc(d.id||'')+'">'+esc(name)+'</option>';
   });
-  if(!h)h='<option value="">'+esc(t('（没有可用设备）'))+'</option>';
   sel.innerHTML=h;
   var want=selected||'';
   if(want&&!Array.from(sel.options).some(function(o){return o.value===want;})){
@@ -194,32 +265,23 @@ function rlStudioPaintRouteDevice(sel,list,selected,backend){
   }
   sel.value=want;
 }
-function rlStudioOutputRoute(dialog){
-  var state=rlStudioCurrent(),s=(state&&state.settings)||{};
-  var slot=rlCompare.slots.find(function(x){return x.id===rlCompare.activeId;});
-  if(slot&&slot.settings)s=slot.settings;
-  var backend=s.backend||ADV.backend||'wasapi',device=s.device||'';
-  var wrap=document.createElement('section');
-  wrap.className='digitalField wide';
-  wrap.innerHTML='<span>'+esc(t('输出后端（本组）'))+'</span>'
-    +'<select id=rlStudioRouteBackend data-studio-key="backend">'
-    +[['wasapi','WASAPI 独占'],['wasapi-shared','WASAPI 共享'],['asio','ASIO'],['null','Null 不出声']].map(function(p){return '<option value="'+p[0]+'">'+esc(t(p[1]))+'</option>';}).join('')
-    +'</select>'
-    +'<span>'+esc(t('输出设备（本组）'))+'</span>'
-    +'<select id=rlStudioRouteDevice data-studio-key="device"></select>'
-    +'<small>'+esc(t('A–D 可各自指向不同后端/设备；切组时按同一播放位置重开流，会有短暂停顿。UPnP 投放仍使用设置→输出里的全局设备。'))+'</small>';
-  dialog.querySelector('.digitalFields').appendChild(wrap);
-  var bsel=D('rlStudioRouteBackend'),dsel=D('rlStudioRouteDevice');
-  bsel.value=backend;
-  rlStudioRouteDevices(backend,device).then(function(list){rlStudioPaintRouteDevice(dsel,list,device,backend);});
-  bsel.addEventListener('change',function(){
-    var b=bsel.value;
-    RL_STUDIO.draft.backend=b;
-    RL_STUDIO.draft.device='';
-    rlStudioRouteDevices(b,'').then(function(list){rlStudioPaintRouteDevice(dsel,list,'',b);});
-    rlStudioSay(t('正在切换输出后端…'));
+function rlStudioRefreshRouteDevices(backend,selected){
+  var sel=D('rlStudioRouteDevice');if(!sel)return;
+  if(RL_STUDIO_ROUTE.cache[backend]){
+    rlStudioPaintRouteDevice(sel,RL_STUDIO_ROUTE.cache[backend],selected,backend);
+    return;
+  }
+  rlStudioPaintRouteDevice(sel,[],selected,backend);
+  if(RL_STUDIO_ROUTE.fetchingBackend===backend)return;
+  RL_STUDIO_ROUTE.fetchingBackend=backend;
+  rlStudioRouteDevices(backend,selected).then(function(list){
+    if(RL_STUDIO_ROUTE.fetchingBackend===backend)RL_STUDIO_ROUTE.fetchingBackend='';
+    var curSel=D('rlStudioRouteDevice'),bSel=D('rlStudioRouteBackend');
+    if(!curSel||!bSel||bSel.value!==backend)return;
+    var state=rlStudioCurrent(),s=(state&&state.settings)||{};
+    var want=Object.hasOwn(RL_STUDIO.draft,'device')?RL_STUDIO.draft.device:(Object.hasOwn(RL_STUDIO.inflight,'device')?RL_STUDIO.inflight.device:(s.device||''));
+    rlStudioPaintRouteDevice(curSel,list,want,backend);
   });
-  dsel.addEventListener('change',function(){RL_STUDIO.draft.device=dsel.value;});
 }
 function rlStudioCrossfeedPreset(name) {
  if(!['off','light','standard'].includes(name)||RL_STUDIO.switching||!PLAYBACK_SETTINGS.ready)return Promise.resolve();
@@ -228,18 +290,47 @@ function rlStudioCrossfeedPreset(name) {
  var dialog=D('rlStudioAdvancedDialog');if(dialog)Object.keys(patch).forEach(function(key){rlStudioSetValue(dialog.querySelector('[data-studio-key="'+key+'"]'),patch[key]);});
  clearTimeout(RL_STUDIO.timer);return rlStudioFlush().catch(function(){});
 }
-function rlStudioAdvanced(group){var old=D('rlStudioAdvancedDialog');if(old)old.remove();var dialog=document.createElement('dialog');dialog.id='rlStudioAdvancedDialog';dialog.className='digitalAdvanced';dialog.dataset.studioAdvancedGroup=group;var titles={pcm:'PCM 高级参数',sdm:'DSD 高级参数',output:'输出与处理高级参数'};var schema=RL_STUDIO_ADVANCED[group]||[];
+function rlStudioAdvancedFieldHtml(f){
+ var options='';
+ if(f[2]==='select')options=f[3].map(function(o){return '<option value="'+esc(o[0])+'">'+esc(t(o[1]))+'</option>';}).join('');
+ if(f[2]==='filter')options='<option value="">'+esc(t('跟随上级滤波'))+'</option>'+(D('sFilt')?D('sFilt').innerHTML:'');
+ var control=f[2]==='select'||f[2]==='filter'
+   ?'<select data-studio-key="'+f[0]+'">'+options+'</select>'
+   :'<input data-studio-key="'+f[0]+'" type="'+(f[2]==='check'?'checkbox':f[2])+'"'+(f[2]==='number'?' min="'+f[3][0]+'" max="'+f[3][1]+'" step="'+f[3][2]+'"':'')+'>';
+ var cls='digitalField'+(f[2]==='text'?' wide':'')+(f[2]==='check'?' check':'');
+ return '<label class="'+cls+'"><span>'+esc(t(f[1]))+'</span>'+control+'<small>'+esc(t(f[4]))+'</small></label>';
+}
+function rlStudioAdvanced(group){
+ var old=D('rlStudioAdvancedDialog');if(old)old.remove();
+ var dialog=document.createElement('dialog');dialog.id='rlStudioAdvancedDialog';dialog.className='digitalAdvanced';dialog.dataset.studioAdvancedGroup=group;
+ var titles={pcm:'PCM 高级参数',sdm:'DSD 高级参数',output:'输出与处理高级参数'};
+ var sections=RL_STUDIO_ADVANCED[group]||[];
  var nativeClose=dialog.close.bind(dialog);
  dialog.close=function(){try{nativeClose();}finally{if(dialog.parentNode)dialog.remove();}};
- dialog.innerHTML='<header><h2>'+esc(titles[group])+'</h2><button class=btn type=button aria-label="关闭">×</button></header><div class=digitalFields>'+schema.map(function(f){var options='';if(f[2]==='select')options=f[3].map(function(o){return '<option value="'+esc(o[0])+'">'+esc(o[1])+'</option>';}).join('');if(f[2]==='filter')options='<option value="">跟随上级滤波</option>'+(D('sFilt')?D('sFilt').innerHTML:'');var control=f[2]==='select'||f[2]==='filter'?'<select data-studio-key="'+f[0]+'">'+options+'</select>':'<input data-studio-key="'+f[0]+'" type="'+(f[2]==='check'?'checkbox':f[2])+'"'+(f[2]==='number'?' min="'+f[3][0]+'" max="'+f[3][1]+'" step="'+f[3][2]+'"':'')+'>';return '<label class="digitalField'+(f[2]==='text'?' wide':'')+'"><span>'+esc(f[1])+'</span>'+control+'<small>'+esc(f[4])+'</small></label>';}).join('')+'</div><footer><span>改动自动保存并应用到当前组</span><span id=rlStudioAdvancedState></span></footer>';
+ dialog.innerHTML='<header><h2>'+esc(t(titles[group]))+'</h2><button class=btn type=button aria-label="关闭">×</button></header><div class=digitalAdvGroups>'
+  +sections.map(function(sec){
+   return '<section class=digitalAdvGroup'+(sec.id?' data-adv-section="'+sec.id+'"':'')+'><header class=digitalAdvGroupHead><h3>'+esc(t(sec.title))+'</h3><small>'+esc(t(sec.hint||''))+'</small></header><div class=digitalFields>'+sec.fields.map(rlStudioAdvancedFieldHtml).join('')+'</div></section>';
+  }).join('')
+  +'</div><footer><span>'+esc(t('改动自动保存并应用到当前组'))+'</span><span id=rlStudioAdvancedState></span></footer>';
  if(group==='pcm'){
-  var presets=document.createElement('div');presets.className='digitalField wide';
-  presets.innerHTML='<span>'+esc(t('耳机交叉馈送'))+'</span><div style="display:flex;gap:8px;flex-wrap:wrap">'+[['off','关闭'],['light','轻度 · 12 dB'],['standard','标准 · 6 dB']].map(function(p){return '<button class=btn type=button data-crossfeed-preset="'+p[0]+'">'+esc(t(p[1]))+'</button>';}).join('')+'</div>';
-  dialog.querySelector('.digitalFields').prepend(presets);
-  presets.querySelectorAll('button').forEach(function(button){button.onclick=function(){rlStudioCrossfeedPreset(button.dataset.crossfeedPreset);};});
+  var cfSec=dialog.querySelector('[data-adv-section="crossfeed"] .digitalFields');
+  if(cfSec){
+   var presets=document.createElement('div');presets.className='digitalField wide';
+   presets.innerHTML='<span>'+esc(t('快捷预设'))+'</span><div style="display:flex;gap:8px;flex-wrap:wrap">'+[['off','关闭'],['light','轻度 · 12 dB'],['standard','标准 · 6 dB']].map(function(p){return '<button class=btn type=button data-crossfeed-preset="'+p[0]+'">'+esc(t(p[1]))+'</button>';}).join('')+'</div>';
+   cfSec.prepend(presets);
+   presets.querySelectorAll('button').forEach(function(button){button.onclick=function(){rlStudioCrossfeedPreset(button.dataset.crossfeedPreset);};});
+  }
+  var clSec=dialog.querySelector('[data-adv-section="cleanup"] .digitalFields');
+  var status=document.createElement('section');status.className='digitalField wide';
+  status.innerHTML='<span>'+esc(t('清理实况'))+'</span><p id=rlStudioCleanupStatus role=status></p><button class=btn type=button id=rlStudioCleanupRefresh>'+esc(t('刷新清理状态'))+'</button>';
+  if(clSec)clSec.appendChild(status);
  }
- if(group==='pcm'){var status=document.createElement('section');status.className='digitalField wide';status.innerHTML='<span>'+esc('清理实况')+'</span><p id=rlStudioCleanupStatus role=status></p><button class=btn type=button id=rlStudioCleanupRefresh>'+esc('刷新清理状态')+'</button>';dialog.querySelector('.digitalFields').appendChild(status);D('rlStudio').appendChild(dialog);D('rlStudioCleanupRefresh').onclick=rlStudioRefreshCleanupStatus;}else D('rlStudio').appendChild(dialog);
- if(group==='output')rlStudioOutputRoute(dialog);dialog.querySelector('header button').onclick=function(){dialog.close();};dialog.addEventListener('click',function(e){if(e.target!==dialog)return;var r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();});dialog.addEventListener('close',function(){RL_STUDIO.cleanupGeneration=(RL_STUDIO.cleanupGeneration||0)+1;rlStudioFlush().catch(function(){});dialog.remove();});rlStudioSync();applyI18n(dialog);dialog.showModal();if(group==='pcm')rlStudioRefreshCleanupStatus();
+ D('rlStudio').appendChild(dialog);
+ if(group==='pcm'&&D('rlStudioCleanupRefresh'))D('rlStudioCleanupRefresh').onclick=rlStudioRefreshCleanupStatus;
+ dialog.querySelector('header button').onclick=function(){dialog.close();};
+ dialog.addEventListener('click',function(e){if(e.target!==dialog)return;var r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();});
+ dialog.addEventListener('close',function(){RL_STUDIO.cleanupGeneration=(RL_STUDIO.cleanupGeneration||0)+1;rlStudioFlush().catch(function(){});dialog.remove();});
+ rlStudioSync();applyI18n(dialog);dialog.showModal();if(group==='pcm')rlStudioRefreshCleanupStatus();
 }
 function rlStudioCleanupConfig(){var state=rlStudioCurrent(),kv=Object.assign({},state&&state.settings,RL_STUDIO.inflight,RL_STUDIO.draft);return {enabled:rlStudioEnabled(kv.cleanup),auto:kv.cleanup_auto===undefined||rlStudioEnabled(kv.cleanup_auto),manualNoiseDb:Number(kv.cleanup_noise_db),backend:kv.backend||ADV.backend};}
 function rlStudioPaintCleanupStatus(){var node=D('rlStudioCleanupStatus');if(!node||typeof cleanupStatusText!=='function')return;var c=rlStudioCleanupConfig(),state=rlStudioCurrent()||{},source=c.backend==='upnp'?'cast':'local',report=RL_STUDIO.cleanupReport,facts=report&&report.source===source&&report.identity===rlStudioTrackIdentity()?report.facts:null;node.textContent=cleanupStatusText(facts,{enabled:c.enabled,auto:c.auto,manualNoiseDb:c.manualNoiseDb,playing:source==='cast'?!!(facts&&facts.running):!!state.playing,paused:source==='cast'?false:!!state.paused,current:source==='cast'?facts&&(facts.src||facts.file)||'':state.file||''});}
@@ -260,11 +351,14 @@ function rlStudioSyncOptions(){[['rlStudioFilter1','sFilt',''],['rlStudioFilterN
 });[['rlStudioSdmFilter1','sFilt','跟随 PCM 1x'],['rlStudioSdmFilterNx','sFiltNx','跟随 PCM Nx']].forEach(function(p){var target=D(p[0]),source=D(p[1]);if(!target||!source)return;var html='<option value="">'+esc(t(p[2]))+'</option>'+source.innerHTML;if(target.rlSource===html)return;var value=target.value;target.innerHTML=html;target.rlSource=html;target.value=value;});}
 function rlStudioSync(){
  var studio=D('rlStudio');if(!studio||rlMode!=='pro')return;rlStudioSyncOptions();var state=rlStudioCurrent(),settings=state&&state.settings,busy=RL_STUDIO.pending||rlConsole.busy||rlCompare.saving,ready=!!(settings&&PLAYBACK_SETTINGS.ready&&rlCompare.activeId);
- if(settings){studio.querySelectorAll('[data-studio-key]').forEach(function(field){var key=field.dataset.studioKey;if(Object.hasOwn(RL_STUDIO.draft,key)||Object.hasOwn(RL_STUDIO.inflight,key))return;if(key==='outputMode'||key==='dsdRate'){if(Object.hasOwn(RL_STUDIO.draft,'dsd')||Object.hasOwn(RL_STUDIO.inflight,'dsd'))return;var dsd=String(settings.dsd||'0'),level=Number(dsd.replace(/^(nat|dop)/,''))||0;rlStudioSetValue(field,key==='outputMode'?(level?(rlStudioEnabled(settings.dsdnative)||dsd.indexOf('nat')===0?'native':'dop'):'pcm'):String(level||64));}else rlStudioSetValue(field,settings[key]===undefined?({dacbits:0,crossfeed:0,crossfeed_freq:700,crossfeed_level:12})[key]:settings[key]);});}
+ var wantBackend=(Object.hasOwn(RL_STUDIO.draft,'backend')?RL_STUDIO.draft.backend:Object.hasOwn(RL_STUDIO.inflight,'backend')?RL_STUDIO.inflight.backend:(settings&&settings.backend))||(typeof ADV!=='undefined'&&ADV.backend)||'wasapi';
+ var wantDevice=Object.hasOwn(RL_STUDIO.draft,'device')?RL_STUDIO.draft.device:(Object.hasOwn(RL_STUDIO.inflight,'device')?RL_STUDIO.inflight.device:(settings&&settings.device||''));
+ rlStudioRefreshRouteDevices(wantBackend,wantDevice);
+ if(settings){studio.querySelectorAll('[data-studio-key]').forEach(function(field){var key=field.dataset.studioKey;if(Object.hasOwn(RL_STUDIO.draft,key)||Object.hasOwn(RL_STUDIO.inflight,key))return;if(key==='outputMode'||key==='dsdRate'){if(Object.hasOwn(RL_STUDIO.draft,'dsd')||Object.hasOwn(RL_STUDIO.inflight,'dsd'))return;var dsd=String(settings.dsd||'0'),level=Number(dsd.replace(/^(nat|dop)/,''))||0;rlStudioSetValue(field,key==='outputMode'?(level?(rlStudioEnabled(settings.dsdnative)||dsd.indexOf('nat')===0?'native':'dop'):'pcm'):String(level||64));}else rlStudioSetValue(field,settings[key]===undefined?({dacbits:0,crossfeed:0,crossfeed_freq:700,crossfeed_level:12,buffer:100})[key]:settings[key]);});}
  studio.querySelectorAll('[data-studio-key]').forEach(function(field){field.disabled=!ready||RL_STUDIO.switching||(field.dataset.studioKey==='cleanup_noise_db'&&rlStudioCleanupConfig().auto);});rlStudioPaintCleanupStatus();studio.querySelectorAll('[data-studio-slot],#rlStudioComparePrev,#rlStudioCompareNext').forEach(function(b){b.disabled=!ready||RL_STUDIO.switching;});
  var raw=D('rlStudioRawVolumeNotice');raw.hidden=!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked());if(!raw.hidden&&typeof rawVolumeMessage==='function')raw.textContent=rawVolumeMessage();rlStudioOutputVisibility();rlStudioPaintCompare();rlStudioQuickEq();if(typeof rlEqSync==='function')rlEqSync(state,busy);if(D('rlStudioAdvancedState'))rlSetText('rlStudioAdvancedState',t(busy?'应用中…':'已自动保存'));if(RL_STUDIO.tab==='ab')rlStudioWave();if(typeof rlRefreshShaperGuidance==='function')rlRefreshShaperGuidance();
 }
-function rlStudioOutputVisibility(){var mode=D('rlStudioOutputMode');if(!mode)return;var pcm=mode.value==='pcm';D('rlStudioDsdRate').closest('label').hidden=pcm;D('rlStudioPcmRate').closest('label').hidden=!pcm;D('rlStudioRateFamily').closest('label').hidden=!pcm;}
+function rlStudioOutputVisibility(){var mode=D('rlStudioOutputMode');if(!mode)return;var pcm=mode.value==='pcm';D('rlStudioDsdRate').closest('label').hidden=pcm;D('rlStudioPcmRate').closest('label').hidden=!pcm;}
 function rlStudioSlotSummary(slot){var s=slot&&slot.settings;if(!s)return t('正在读取…');var level=Number(String(s.dsd||'0').replace(/^(nat|dop)/,''))||0;var route=s.backend?rlStudioBackendLabel(s.backend)+(s.device?' · '+rlStudioRouteName(s.device):''):'';return [route,level?'DSD'+level:s.rate==='src'?t('源采样率'):s.rate==='max'?t('自动采样率'):s.rate+' Hz',s.filter||t('原始滤波')].filter(Boolean).join(' · ');}
 // 2026-11-15（用户报「A–D 四个预设名字还是中文」）：A–D 的名字是**用户数据**
 //   （存在 rlplayer-workbench-profiles.json 里，双击可改名），默认就是 A/B/C/D，
@@ -281,8 +375,155 @@ function rlStudioSlotName(slot, id) {
   var tr = (I18N.map || {})['@group:' + nm];
   return tr || nm;
 }
-function rlStudioPaintCompare(force){var host=D('rlStudioSlots');if(!host||RL_STUDIO.rename&&!force)return;var html='';['A','B','C','D'].forEach(function(id){var slot=rlCompare.slots.find(function(s){return s.id===id;}),active=rlCompare.activeId===id;html+='<button type=button class=digitalSlot data-studio-slot='+id+((RL_STUDIO.pending||RL_STUDIO.switching)?' disabled':'')+' aria-current='+active+' aria-pressed='+active+'><span class=digitalSlotCode>'+id+'</span><span class=digitalSlotName data-slot-name='+id+' title="'+esc(t('双击改名'))+'">'+esc(rlStudioSlotName(slot,id))+'</span><span class=digitalSlotSettings>'+esc(rlStudioSlotSummary(slot))+'</span><span class=digitalSlotState>'+esc(active?t(RL_STUDIO.pending||rlCompare.saving?'应用中…':rlCompare.error?'应用失败，保留当前组':'当前组 · 自动保存'):t('独立配置'))+'</span></button>';});if(force||host.rlHtml!==html){host.rlHtml=html;host.innerHTML=html;}
- var text=rlCompare.activeId?tf('当前组 {0}',[rlCompare.activeId]):t('正在读取当前组…');if(rlCompare.error)text+=' · '+rlCompare.error;rlSetText('rlStudioCompareState',text);RL_STUDIO.selected=rlCompare.activeId||'A';}
+function rlStudioSlotVolClamp(db){if(typeof volClamp==='function')return volClamp(db);db=Number(db);if(!Number.isFinite(db))return 0;return Math.round(Math.max(-120,Math.min(20,db))*10)/10;}
+function rlStudioSlotVolNorm(db){if(typeof volDbToNorm==='function')return volDbToNorm(db);db=Math.max(-120,Math.min(20,Number(db)||0));return db>=0?0.5+0.5*Math.log1p(db/8)/Math.log1p(20/8):0.5-0.5*Math.log1p(-db/8)/Math.log1p(120/8);}
+function rlStudioSlotVolFromNorm(norm){if(typeof volNormToDb==='function')return volNormToDb(norm);norm=Math.max(0,Math.min(1,Number(norm)||0));return norm>=0.5?rlStudioSlotVolClamp(8*(Math.exp(((norm-0.5)/0.5)*Math.log1p(20/8))-1)):rlStudioSlotVolClamp(-8*(Math.exp(((0.5-norm)/0.5)*Math.log1p(120/8))-1));}
+function rlStudioSlotArc(norm){if(typeof rlVolArcPath==='function')return rlVolArcPath(norm);if(norm<=0.0001)return '';var a0=(-135-90)*Math.PI/180,a1=(-135+270*Math.max(0,Math.min(1,norm))-90)*Math.PI/180;var x0=32+24*Math.cos(a0),y0=32+24*Math.sin(a0),x1=32+24*Math.cos(a1),y1=32+24*Math.sin(a1);return 'M'+x0.toFixed(2)+' '+y0.toFixed(2)+' A24 24 0 '+((270*norm)>180?1:0)+' 1 '+x1.toFixed(2)+' '+y1.toFixed(2);}
+function rlStudioSlotVolume(slot,id){
+ if(id===rlCompare.activeId&&typeof isRawVolumeLocked==='function'&&isRawVolumeLocked())return 0;
+ var s=slot&&slot.settings;
+ if(s&&s.volume!==undefined&&Number.isFinite(Number(s.volume)))return rlStudioSlotVolClamp(Number(s.volume));
+ if(id===rlCompare.activeId&&typeof S!=='undefined'&&Number.isFinite(Number(S.vol)))return rlStudioSlotVolClamp(Number(S.vol));
+ return -60;
+}
+function rlStudioPaintSlotKnob(id,db,locked){
+ var knob=D('rlSlotKnob_'+id);if(!knob)return;
+ db=rlStudioSlotVolClamp(db);locked=!!locked;
+ var arc=D('rlSlotKnob_'+id+'_Arc');if(arc)arc.setAttribute('d',rlStudioSlotArc(rlStudioSlotVolNorm(db)));
+ var val=D('rlSlotKnob_'+id+'_Val');if(val&&document.activeElement!==val)val.value=db.toFixed(1);
+ knob.setAttribute('aria-valuenow',db.toFixed(1));
+ knob.setAttribute('aria-valuetext',db.toFixed(1)+' dB');
+ knob.setAttribute('aria-disabled',String(locked));
+ knob.dataset.locked=String(locked);
+ knob.tabIndex=locked?-1:0;
+}
+function rlStudioSyncActiveKnob(db,locked){
+ var id=typeof rlCompare!=='undefined'&&rlCompare.activeId;if(!id)return;
+ var slot=rlCompare.slots&&rlCompare.slots.find(function(s){return s.id===id;});
+ if(slot&&slot.settings&&!locked)slot.settings.volume=String(rlStudioSlotVolClamp(db));
+ rlStudioPaintSlotKnob(id,db,locked);
+}
+function rlStudioSlotKnobCommit(id,db){
+ db=rlStudioSlotVolClamp(db);
+ var slot=rlCompare.slots&&rlCompare.slots.find(function(s){return s.id===id;});
+ if(slot&&slot.settings)slot.settings.volume=String(db);
+ rlStudioPaintSlotKnob(id,db,id===rlCompare.activeId&&typeof isRawVolumeLocked==='function'&&isRawVolumeLocked());
+ if(!PLAYBACK_SETTINGS.ready)return;
+ if(id===rlCompare.activeId&&typeof setVol==='function'&&typeof commitVolumeGesture==='function'){
+  if(!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked())){
+   var p=setVol(db,true);commitVolumeGesture();
+   if(p&&typeof p.then==='function')p.then(function(){rlStudioSay(tf('{0} 组音量 {1} dB',[id,db.toFixed(1)]));}).catch(function(){});
+  }
+  return;
+ }
+ rlStudioRun(function(){return rlCompare.saveVolume(id,db);},tf('{0} 组音量 {1} dB',[id,db.toFixed(1)])).catch(function(){});
+}
+function rlStudioSlotKnobPreview(id,db){
+ db=rlStudioSlotVolClamp(db);
+ var slot=rlCompare.slots&&rlCompare.slots.find(function(s){return s.id===id;});
+ if(slot&&slot.settings)slot.settings.volume=String(db);
+ rlStudioPaintSlotKnob(id,db,false);
+ if(id===rlCompare.activeId&&typeof setVol==='function'&&PLAYBACK_SETTINGS.ready){
+  setVol(db,true);
+ }
+}
+function rlStudioBindSlotKnob(id){
+ var knob=D('rlSlotKnob_'+id);if(!knob||knob.rlSlotKnobBound)return;knob.rlSlotKnobBound=true;
+ var dragging=false,pendingEvent=null,rafId=0,lastDb=rlStudioSlotVolume(rlCompare.slots.find(function(s){return s.id===id;}),id);
+ function paint(ev){
+  if(knob.dataset.locked==='true'||!PLAYBACK_SETTINGS.ready)return;
+  var r=knob.getBoundingClientRect();if(!r.width)return;
+  var deg=Math.atan2(ev.clientX-(r.left+r.width/2),(r.top+r.height/2)-ev.clientY)*180/Math.PI;
+  var norm=(Math.max(-135,Math.min(135,deg))+135)/270;
+  lastDb=rlStudioSlotVolFromNorm(norm);
+  rlStudioSlotKnobPreview(id,lastDb);
+ }
+ function schedule(ev){pendingEvent=ev;if(rafId)return;rafId=requestAnimationFrame(function(){rafId=0;var e=pendingEvent;pendingEvent=null;if(dragging&&e)paint(e);});}
+ function stopDrag(){
+  if(!dragging)return;dragging=false;
+  if(rafId&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(rafId);
+  rafId=0;pendingEvent=null;rlStudioSlotKnobCommit(id,lastDb);
+ }
+ knob.addEventListener('pointerdown',function(ev){
+  ev.stopPropagation();
+  if(ev.target.closest('input'))return;
+  if(knob.dataset.locked==='true')return;
+  if(ev.button!==0&&ev.pointerType==='mouse')return;
+  ev.preventDefault();dragging=true;paint(ev);
+  try{knob.setPointerCapture(ev.pointerId);}catch(e){}
+ });
+ knob.addEventListener('pointermove',function(ev){if(!dragging)return;if(ev.pointerType==='mouse'&&ev.buttons===0){stopDrag();return;}schedule(ev);});
+ knob.addEventListener('pointerup',stopDrag);knob.addEventListener('pointercancel',stopDrag);knob.addEventListener('lostpointercapture',stopDrag);
+ knob.addEventListener('click',function(ev){ev.stopPropagation();});
+ knob.addEventListener('dblclick',function(ev){ev.stopPropagation();if(knob.dataset.locked==='true')return;lastDb=0;rlStudioSlotKnobCommit(id,0);});
+ knob.addEventListener('wheel',function(ev){
+  if(ev.target.closest('input')||knob.dataset.locked==='true'||!PLAYBACK_SETTINGS.ready)return;
+  ev.preventDefault();ev.stopPropagation();
+  var step=ev.shiftKey?0.1:0.5;
+  var cur=rlStudioSlotVolume(rlCompare.slots.find(function(s){return s.id===id;}),id);
+  lastDb=rlStudioSlotVolClamp(cur+(ev.deltaY>0?-step:step));
+  rlStudioSlotKnobCommit(id,lastDb);
+ },{passive:false});
+ knob.addEventListener('keydown',function(ev){
+  if(ev.target.closest('input')||knob.dataset.locked==='true'||!PLAYBACK_SETTINGS.ready)return;
+  var step=ev.shiftKey?0.1:0.5,cur=rlStudioSlotVolume(rlCompare.slots.find(function(s){return s.id===id;}),id),next=null;
+  if(ev.key==='ArrowUp'||ev.key==='ArrowRight')next=cur+step;
+  else if(ev.key==='ArrowDown'||ev.key==='ArrowLeft')next=cur-step;
+  else if(ev.key==='PageUp')next=cur+6;
+  else if(ev.key==='PageDown')next=cur-6;
+  else if(ev.key==='Home')next=-120;
+  else if(ev.key==='End')next=20;
+  if(next===null)return;ev.preventDefault();ev.stopPropagation();lastDb=rlStudioSlotVolClamp(next);rlStudioSlotKnobCommit(id,lastDb);
+ });
+ var field=D('rlSlotKnob_'+id+'_Val');
+ if(field){
+  ['pointerdown','click','dblclick'].forEach(function(tp){field.addEventListener(tp,function(ev){ev.stopPropagation();});});
+  function commitField(){
+   var txt=field.value.trim(),v=Number(txt);
+   if(!txt||!Number.isFinite(v)||v<-120||v>20){field.setAttribute('aria-invalid','true');if(typeof toast==='function')toast(t('请输入 -120 至 +20 dB 的音量。'));return;}
+   v=rlStudioSlotVolClamp(v);field.value=v.toFixed(1);field.removeAttribute('aria-invalid');lastDb=v;rlStudioSlotKnobCommit(id,v);
+  }
+  field.addEventListener('change',commitField);
+  field.addEventListener('keydown',function(ev){
+   if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();commitField();field.blur();}
+   else if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();var cur=rlStudioSlotVolume(rlCompare.slots.find(function(s){return s.id===id;}),id);field.value=cur.toFixed(1);field.removeAttribute('aria-invalid');field.blur();}
+  });
+ }
+}
+function rlStudioPaintCompare(force){
+ var host=D('rlStudioSlots');if(!host||RL_STUDIO.rename&&!force)return;
+ if(!host.querySelector('.digitalSlot')||force){
+  var html='';
+  ['A','B','C','D'].forEach(function(id){
+   html+='<div class=digitalSlot data-slot-card='+id+' aria-current=false>'
+    +'<button type=button class=digitalSlotSelect data-studio-slot='+id+' aria-pressed=false>'
+    +'<span class=digitalSlotCode>'+id+'</span>'
+    +'<span class=digitalSlotName data-slot-name='+id+' title="'+esc(t('双击改名'))+'">'+id+'</span>'
+    +'<span class=digitalSlotSettings data-slot-summary='+id+'></span>'
+    +'<span class=digitalSlotState data-slot-state='+id+'></span>'
+    +'</button>'
+    +'<div class="rlVolKnob rlSlotKnob" id=rlSlotKnob_'+id+' data-slot-knob='+id+' role=slider tabindex=0 aria-label="'+esc(tf('{0} 组音量旋钮',[id]))+'" aria-valuemin=-120 aria-valuemax=20 aria-valuenow=-60 aria-valuetext="-60.0 dB">'
+    +'<svg viewBox="0 0 64 64" aria-hidden=true><path class=rlVolTrack d="M15.03 48.97 A24 24 0 1 1 48.97 48.97"/><path class=rlVolArc id=rlSlotKnob_'+id+'_Arc d=""/><circle class=rlVolCap cx=32 cy=32 r=20/></svg>'
+    +'<span class=rlVolCenter><input class=rlVolVal id=rlSlotKnob_'+id+'_Val type=number min=-120 max=20 step=0.1 value=-60 aria-label="'+esc(tf('{0} 组音量（dB）',[id]))+'"><span class=rlVolUnit>dB</span></span>'
+    +'</div></div>';
+  });
+  host.innerHTML=html;
+  ['A','B','C','D'].forEach(rlStudioBindSlotKnob);
+ }
+ var rawLocked=typeof isRawVolumeLocked==='function'&&isRawVolumeLocked();
+ ['A','B','C','D'].forEach(function(id){
+  var slot=rlCompare.slots.find(function(s){return s.id===id;}),active=rlCompare.activeId===id;
+  var card=host.querySelector('[data-slot-card="'+id+'"]'),btn=host.querySelector('[data-studio-slot="'+id+'"]');
+  if(card)card.setAttribute('aria-current',String(active));
+  if(btn){btn.disabled=!!(RL_STUDIO.pending||RL_STUDIO.switching);btn.setAttribute('aria-pressed',String(active));}
+  var nm=host.querySelector('[data-slot-name="'+id+'"]'),sm=host.querySelector('[data-slot-summary="'+id+'"]'),st=host.querySelector('[data-slot-state="'+id+'"]');
+  if(nm)nm.textContent=rlStudioSlotName(slot,id);
+  if(sm)sm.textContent=rlStudioSlotSummary(slot);
+  if(st)st.textContent=active?t(RL_STUDIO.pending||rlCompare.saving?'应用中…':rlCompare.error?'应用失败，保留当前组':'当前组 · 自动保存'):t('独立配置');
+  rlStudioPaintSlotKnob(id,rlStudioSlotVolume(slot,id),active&&rawLocked);
+ });
+ var text=rlCompare.activeId?tf('当前组 {0}',[rlCompare.activeId]):t('正在读取当前组…');if(rlCompare.error)text+=' · '+rlCompare.error;rlSetText('rlStudioCompareState',text);RL_STUDIO.selected=rlCompare.activeId||'A';
+}
 function rlStudioQuickEq(){
  var sel=D('rlStudioQuickEq');if(!sel)return;
  var bank=(typeof RL_EQ!=='undefined'&&RL_EQ.bank||[]).filter(function(s){return s&&s.peq;}),slot=rlCompare.slots.find(function(s){return s.id===rlCompare.activeId;}),active=slot&&slot.eqId||'';
@@ -337,10 +578,20 @@ function rlStudioSegSay(message,error){var e=D('rlStudioRangeState');if(e){e.tex
 function rlStudioWave(){
  var state=rlStudioCurrent(),host=D('rlStudioWaveform');
  if(!host)return;
+ var cd=typeof rlLastStatus!=='undefined'&&rlLastStatus&&rlLastStatus.cd?rlLastStatus:null;
+ if(cd){
+  var timeline={file:'',timelineOnly:true,trackKey:cd.cdRevision||cd.current,duration:cd.dur,
+   position:cd.pos,selection:false,dragSelect:false,disabled:!cd.seekWritable,
+   onSeek:function(v){if(S.cd&&S.cdRevision===cd.cdRevision&&cd.dur>0)doSeek(v/cd.dur);}};
+  if(!RL_STUDIO.waveform&&typeof rlMountWaveform==='function')RL_STUDIO.waveform=rlMountWaveform(host,timeline);
+  else if(RL_STUDIO.waveform)RL_STUDIO.waveform.update(timeline);
+  RL_STUDIO.rangeIdentity='';RL_STUDIO.rangeFile='';RL_STUDIO.range={start:0,end:0};
+  D('rlStudioLoop').checked=false;rlStudioRangePaint();rlStudioSegSay('');return;
+ }
  if(!state||!state.file){
   RL_STUDIO.rangeIdentity='';RL_STUDIO.rangeFile='';RL_STUDIO.range={start:0,end:0};D('rlStudioLoop').checked=false;
   if(typeof rlMountWaveform==='function'&&!RL_STUDIO.waveform)RL_STUDIO.waveform=rlMountWaveform(host,{file:'',trackKey:'',duration:0,position:0,start:0,end:0,selection:true,rangeControls:false});
-  else if(RL_STUDIO.waveform)RL_STUDIO.waveform.update({file:'',trackKey:'',duration:0,position:0,start:0,end:0});
+  else if(RL_STUDIO.waveform)RL_STUDIO.waveform.update({file:'',timelineOnly:false,trackKey:'',duration:0,position:0,start:0,end:0,selection:true,dragSelect:false});
   rlStudioRangePaint();rlStudioSegSay('播放一首曲目后即可设置同曲片段。');return;
  }
  var duration=rlStudioDuration(state),identity=rlStudioTrackIdentity();
@@ -350,7 +601,7 @@ function rlStudioWave(){
   RL_STUDIO.range={start:same?Math.max(0,Math.min(Number(loop.start)||0,duration)):0,end:same&&Number(loop.end)>0?Math.max(0,Math.min(Number(loop.end),duration)):duration};
   D('rlStudioLoop').checked=same&&!!loop.enabled&&!!loop.repeat;rlStudioRangePaint();
  }
- var options={file:state.file,clipStart:Number(state.cueStart)>=0?Number(state.cueStart):0,clipLength:Number(state.cueStart)>=0&&Number(state.cueEnd)>Number(state.cueStart)?Number(state.cueEnd)-Number(state.cueStart):0,trackKey:identity,duration:duration,position:Number((typeof rlLastStatus!=='undefined'&&rlLastStatus&&state&&rlLastStatus.current===state.file&&rlLastStatus.pos)||state.position)||0,start:RL_STUDIO.range.start,end:RL_STUDIO.range.end,selection:true,rangeControls:false,dragSelect:true,
+ var options={file:state.file,timelineOnly:false,disabled:false,clipStart:Number(state.cueStart)>=0?Number(state.cueStart):0,clipLength:Number(state.cueStart)>=0&&Number(state.cueEnd)>Number(state.cueStart)?Number(state.cueEnd)-Number(state.cueStart):0,trackKey:identity,duration:duration,position:Number((typeof rlLastStatus!=='undefined'&&rlLastStatus&&state&&rlLastStatus.current===state.file&&rlLastStatus.pos)||state.position)||0,start:RL_STUDIO.range.start,end:RL_STUDIO.range.end,selection:true,rangeControls:false,dragSelect:true,
   onRange:function(a,b,committed){rlStudioRangeChange(a,b,committed);},
   // 3.3.9：拖手柄/平移片段时跟手跳转，播放中即可听到该位置的声音。
   onScrub:function(v){if(!(duration>0))return;apiAct('/api/seek?pos='+encodeURIComponent(Math.max(0,Math.min(.9999,v/duration))),'').catch(function(){});},
@@ -364,13 +615,15 @@ function rlStudioWave(){
 }
 function rlStudioRangePaint(){
  var state=rlStudioCurrent(),duration=rlStudioDuration(state),range=RL_STUDIO.range||{start:0,end:0};
- var ready=!!(state&&state.file&&duration>0&&(state.playing||state.paused));
- [['rlStudioRangeStart','start'],['rlStudioRangeEnd','end']].forEach(function(p){var e=D(p[0]);if(!e)return;e.max=duration||0;if(document.activeElement!==e)e.value=(p[1]==='start'?range.start:range.end).toFixed(2);});
+ var ready=!!(!S.cd&&state&&state.file&&duration>0&&(state.playing||state.paused));
+ [['rlStudioRangeStart','start'],['rlStudioRangeEnd','end']].forEach(function(p){var e=D(p[0]);if(!e)return;e.disabled=!!S.cd;e.max=duration||0;if(document.activeElement!==e)e.value=(p[1]==='start'?range.start:range.end).toFixed(2);});
  ['rlStudioSetStart','rlStudioSetEnd'].forEach(function(id){var e=D(id);if(e)e.disabled=!ready;});
- var clear=D('rlStudioSegClear');if(clear)clear.disabled=!(state&&state.file);
+ var loop=D('rlStudioLoop');if(loop)loop.disabled=!!S.cd;
+ var clear=D('rlStudioSegClear');if(clear)clear.disabled=!!S.cd||!(state&&state.file);
  rlSetText('rlStudioRangeReadout',ready?rlStudioTime(range.start)+' — '+rlStudioTime(range.end):'—');
 }
 function rlStudioRangeChange(start,end,committed,autoEnable){
+ if(S.cd)return;
  var state=rlStudioCurrent(),duration=rlStudioDuration(state);
  if(!state||!state.file||!(state.playing||state.paused)||duration<=0){rlStudioSegSay('请先播放（或暂停）一首本地曲目，再设置片段。',true);rlStudioRangePaint();return;}
  var identity=rlStudioTrackIdentity();

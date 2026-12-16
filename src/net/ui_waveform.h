@@ -53,7 +53,7 @@ return R"WAVEJS(
     seek.setAttribute('aria-label',tr('播放进度'));seek.title=tr('拖动或点击跳转。方向键移动 5 秒，Home / End 跳至两端。');
     startHandle.setAttribute('aria-label',tr('片段起点'));endHandle.setAttribute('aria-label',tr('片段终点'));
     startHandle.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight Home End');endHandle.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight Home End');
-    function validDuration(){return duration>0&&!!file;}
+    function validDuration(){return duration>0&&(!!file||opts.timelineOnly===true);}
     function paint(){
       if(dead)return;
       host.dataset.state=state;host.dataset.file=file;host.dataset.trackKey=identity;host.dataset.dragSelect=String(opts.dragSelect===true);
@@ -63,7 +63,7 @@ return R"WAVEJS(
       seek.setAttribute('aria-valuetext',time(number(seek.value,0))+' / '+time(duration));
       played.style.clipPath='inset(0 '+(100-ratio*100).toFixed(4)+'% 0 0)';head.style.left=(ratio*100)+'%';
       q('.rlWaveTime').textContent=time(gesture?number(seek.value,position):position)+' / '+time(duration);
-      q('.rlWaveState').textContent=state==='ready'?tr('整曲波形'):state==='pending'?tr('正在生成整曲波形…'):state==='error'?tr('波形暂不可用，仍可拖动进度条'):tr('选择一首曲目后显示真实波形');
+      q('.rlWaveState').textContent=opts.timelineOnly===true?'':state==='ready'?tr('整曲波形'):state==='pending'?tr('正在生成整曲波形…'):state==='error'?tr('波形暂不可用，仍可拖动进度条'):tr('选择一首曲目后显示真实波形');
       q('.rlWaveState').title=state==='error'?message:'';q('.rlWaveRetry').hidden=state!=='error';
       var selection=opts.selection===true;
       range.hidden=startHandle.hidden=endHandle.hidden=!selection;q('.rlWaveRange').hidden=!selection||opts.rangeControls===false;

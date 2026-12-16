@@ -315,9 +315,19 @@ inline bool utf16_to_utf8(const unsigned char* p, size_t n, bool big, std::strin
 }
 
 // ---------------------------------------------------------------------------
-// 只读随机访问的文件读取器（UTF-8 路径 → 宽字符 path；每线程一个实例）
+// 只读随机访问字节流接口（本地 FileReader 与网盘 CloudBufferedStreamReader 共用）
 // ---------------------------------------------------------------------------
-class FileReader {
+class ByteStreamReader {
+public:
+    virtual ~ByteStreamReader() = default;
+    virtual bool ok() const = 0;
+    virtual long long size() const = 0;
+    virtual bool read_at(long long off, void* dst, size_t n) const = 0;
+    virtual size_t read_up_to(long long off, void* dst, size_t n) const = 0;
+    virtual long long mp3_scan_limit() const { return 1 << 20; }
+};
+
+class FileReader final : public ByteStreamReader {
 public:
     bool open(const std::string& utf8Path) {
         std::error_code ec;
@@ -328,17 +338,17 @@ public:
         ok_ = (bool)f_ && size_ > 0;
         return ok_;
     }
-    bool ok() const { return ok_; }
-    long long size() const { return size_; }
+    bool ok() const override { return ok_; }
+    long long size() const override { return size_; }
     // 精确读 n 字节（越界/短读返回 false）
-    bool read_at(long long off, void* dst, size_t n) const {
+    bool read_at(long long off, void* dst, size_t n) const override {
         if (off < 0 || n == 0 || off + (long long)n > size_) return false;
         f_.clear();
         f_.seekg((std::streamoff)off, std::ios::beg);
         f_.read((char*)dst, (std::streamsize)n);
         return (size_t)f_.gcount() == n;
     }
-    size_t read_up_to(long long off, void* dst, size_t n) const {
+    size_t read_up_to(long long off, void* dst, size_t n) const override {
         if (off < 0 || off >= size_) return 0;
         const size_t want = (size_t)std::min<long long>((long long)n, size_ - off);
         if (want == 0) return 0;
@@ -492,7 +502,7 @@ inline bool parse_vorbis_comment(const unsigned char* p, size_t n, TagInfo& t, V
 // ---------------------------------------------------------------------------
 // FLAC
 // ---------------------------------------------------------------------------
-inline bool parse_flac(FileReader& r, TagInfo& t, std::string& why) {
+inline bool parse_flac(const ByteStreamReader& r, TagInfo& t, std::string& why) {
     long long pos = 0;
     unsigned char magic[4];
     if (!r.read_at(0, magic, 4)) { why = "FLAC: 读不到文件头"; return false; }
@@ -1200,10 +1210,10 @@ public:
 };
 class FileByteSource final : public ByteSource {
 public:
-    explicit FileByteSource(FileReader& r) : r_(r) {}
+    explicit FileByteSource(const ByteStreamReader& r) : r_(r) {}
     bool readAt(long long off, void* dst, size_t n) const override { return r_.read_at(off, dst, n); }
 private:
-    FileReader& r_;
+    const ByteStreamReader& r_;
 };
 class MemoryByteSource final : public ByteSource {
 public:
@@ -1291,7 +1301,7 @@ inline bool parse_id3v2_tag(const ByteSource& src, long long off, long long avai
     return true;
 }
 
-inline bool parse_mp3(FileReader& r, TagInfo& t, std::string& why) {
+inline bool parse_mp3(const ByteStreamReader& r, TagInfo& t, std::string& why) {
     const long long fsize = r.size();
     long long audio = 0;
     unsigned char h[10];
@@ -1319,7 +1329,8 @@ inline bool parse_mp3(FileReader& r, TagInfo& t, std::string& why) {
     }
 
     // ---- 首帧 ----
-    const long long winLen = std::min<long long>(fsize - audio, 1 << 20);
+    const long long scanLimit = r.mp3_scan_limit() > 0 ? r.mp3_scan_limit() : (1LL << 20);
+    const long long winLen = std::min<long long>(fsize - audio, scanLimit);
     if (winLen < 4) { why = "MP3: 音频数据过短"; return false; }
     std::vector<unsigned char> win((size_t)winLen);
     if (r.read_up_to(audio, win.data(), win.size()) != win.size()) { why = "MP3: 音频窗口读失败"; return false; }
@@ -1430,7 +1441,7 @@ inline void apply_wav_info_tag(TagValues& tv, const std::string& id, const char*
 // 口径与 parse_wav 完全一致（同一个 apply_wav_info_tag / parse_id3v2_tag / TagMerger），
 // 唯一的区别是**不合并**：两个来源各给一份，便于比较与打日志。
 // ---------------------------------------------------------------------------
-inline bool dump_wav_sources(FileReader& r, TagValues& info, bool& hasInfo,
+inline bool dump_wav_sources(const ByteStreamReader& r, TagValues& info, bool& hasInfo,
                             TagValues& id3, bool& hasId3, std::string& whyInfo, std::string& whyId3,
                             unsigned* declaredPage = nullptr) {
     hasInfo = hasId3 = false;
@@ -1491,7 +1502,7 @@ inline bool dump_wav_sources(FileReader& r, TagValues& info, bool& hasInfo,
     return hasInfo || hasId3;
 }
 
-inline bool parse_wav(FileReader& r, TagInfo& t, std::string& why) {
+inline bool parse_wav(const ByteStreamReader& r, TagInfo& t, std::string& why) {
     unsigned char h[12];
     if (!r.read_at(0, h, 12)) { why = "WAV: 文件头过短"; return false; }
     if (std::memcmp(h, "RIFF", 4) != 0 || std::memcmp(h + 8, "WAVE", 4) != 0) {
@@ -1673,7 +1684,7 @@ struct OggPage {
     long long granule = 0;
 };
 
-inline bool ogg_read_page(FileReader& r, long long off, OggPage& pg, long long* nextOff) {
+inline bool ogg_read_page(const ByteStreamReader& r, long long off, OggPage& pg, long long* nextOff) {
     unsigned char h[27];
     if (!r.read_at(off, h, 27)) return false;
     if (std::memcmp(h, "OggS", 4) != 0) return false;
@@ -1695,7 +1706,7 @@ inline bool ogg_read_page(FileReader& r, long long off, OggPage& pg, long long* 
     return true;
 }
 
-inline bool parse_ogg(FileReader& r, TagInfo& t, std::string& why) {
+inline bool parse_ogg(const ByteStreamReader& r, TagInfo& t, std::string& why) {
     OggPage p0;
     long long next = 0;
     if (!ogg_read_page(r, 0, p0, &next)) { why = "OGG: 第一页不合法"; return false; }
@@ -2064,14 +2075,14 @@ inline std::string wav_declared_text(const std::string& raw, unsigned page) {
 // Repair from the two original RIFF sources, never a filename or a web query.
 // The native parser already knows ordinary Unicode fields; fallback readers may
 // have stripped invalid bytes, so they must inspect even an empty output field.
-inline void recover_wav_text(const std::string& path, std::string& title, std::string& artist,
-                             std::string& album, std::string& genre, bool inspectAll = false) {
-    const std::string ext = detail::lower_ext(path);
+inline void recover_wav_text_from_reader(const detail::ByteStreamReader& reader, const std::string& ext,
+                                         std::string& title, std::string& artist,
+                                         std::string& album, std::string& genre, bool inspectAll = false,
+                                         bool embeddedValues = false) {
     if (ext != ".wav" && ext != ".wave") return;
+    if (!reader.ok()) return;
     if (!inspectAll && !wav_text_suspect(title) && !wav_text_suspect(artist) &&
         !wav_text_suspect(album) && !wav_text_suspect(genre)) return;
-    detail::FileReader reader;
-    if (!reader.open(path)) return;
     detail::TagValues info, id3;
     bool hasInfo, hasId3;
     std::string wi, wd;
@@ -2079,11 +2090,18 @@ inline void recover_wav_text(const std::string& path, std::string& title, std::s
     if (!detail::dump_wav_sources(reader, info, hasInfo, id3, hasId3, wi, wd, &page) || !hasInfo) return;
     auto field = [&](std::string& value, const std::string& raw, const std::string& unicode) {
         if (raw.empty() || (value == unicode && !value.empty())) return;
+        const bool intactId3 = hasId3 && !unicode.empty() && rta::meta::cue_utf8_valid(unicode) &&
+            !wav_text_suspect(unicode);
+        const bool validInfo = rta::meta::cue_utf8_valid(raw);
+        // ffprobe can discard or replace different byte sequences than the
+        // Windows converter. For known embedded fields, use the intact ID3
+        // text if the competing RIFF bytes have no declared or valid encoding.
+        if (embeddedValues && !page && !validInfo && intactId3) { value = unicode; return; }
         if (value == raw && guess_enabled() && fill_enabled() && wav_info_matches_unicode(raw, unicode)) {
             value = unicode;
             return;
         }
-        if (rta::meta::cue_utf8_valid(raw)) {
+        if (validInfo) {
             if (page && value == raw && std::any_of(raw.begin(), raw.end(), [](unsigned char c) { return c >= 0x80; })) {
                 const auto decoded = wav_declared_text(raw, page);
                 if (!decoded.empty()) value = decoded;
@@ -2098,8 +2116,7 @@ inline void recover_wav_text(const std::string& path, std::string& title, std::s
         for (size_t at = stripped.find(marker); at != std::string::npos; at = stripped.find(marker, at))
             stripped.erase(at, marker.size());
         if (value != raw && value != replacement && value != stripped) return;
-        if (hasId3 && !unicode.empty() && rta::meta::cue_utf8_valid(unicode) &&
-            !wav_text_suspect(unicode)) { value = unicode; return; }
+        if (intactId3) { value = unicode; return; }
         // RIFF defaults to printable ISO-8859-1 when CSET is absent. Its C1
         // range is undefined; those bytes frequently occur in unmarked DBCS.
         const bool printableLatin1 = std::none_of(raw.begin(), raw.end(), [](unsigned char c) { return c >= 0x80 && c < 0xA0; });
@@ -2112,6 +2129,156 @@ inline void recover_wav_text(const std::string& path, std::string& title, std::s
     field(artist, info.artist, id3.artist);
     field(album, info.album, id3.album);
     field(genre, info.genre, id3.genre);
+}
+
+inline void recover_wav_text(const std::string& path, std::string& title, std::string& artist,
+                             std::string& album, std::string& genre, bool inspectAll = false,
+                             bool embeddedValues = false) {
+    const std::string ext = detail::lower_ext(path);
+    if (ext != ".wav" && ext != ".wave") return;
+    if (!inspectAll && !wav_text_suspect(title) && !wav_text_suspect(artist) &&
+        !wav_text_suspect(album) && !wav_text_suspect(genre)) return;
+    detail::FileReader reader;
+    if (!reader.open(path)) return;
+    recover_wav_text_from_reader(reader, ext, title, artist, album, genre, inspectAll, embeddedValues);
+}
+
+namespace detail {
+
+inline bool probe_reader_core(const ByteStreamReader& r, const std::string& path, const std::string& ext,
+                              TagInfo* out, std::string* why, bool allowOnlineHoleRepair) {
+    qm_current_file() = path;      // 审计日志用（见 qm_current_file 的注释）
+    TagInfo t;
+    std::string my;
+    bool ok = false;
+    if (ext == ".flac") ok = parse_flac(r, t, my);
+    else if (ext == ".wav" || ext == ".wave") ok = parse_wav(r, t, my);
+    else if (ext == ".mp3") ok = parse_mp3(r, t, my);
+    else ok = parse_ogg(r, t, my);
+    if (!ok) {
+        if (why) *why = my.empty() ? std::string("解析失败") : my;
+        return false;
+    }
+    if (ext == ".wav" || ext == ".wave")
+        recover_wav_text_from_reader(r, ext, t.title, t.artist, t.album, t.genre, t.wavHasCharset);
+    // ---- 261026-02 #4 规则 3：文件名兜底（**只对残缺值生效**，四类容器通用）----
+    // 为什么不再只限 WAV：发布后在**任何曲库**里都可能遇到"标签被写坏、文件名还是对的"，
+    // 规则本身与容器无关（只看"这个字段是不是残缺值"），所以不按扩展名设限。
+    // 总开关：RLPLAYER_TAG_GUESS=0/off/false/no ⟹ 整条规则（含跨块择优）关闭，行为回到 261025-02。
+    if (guess_enabled()) {
+        if (tag_is_corrupt(t.title)) {
+            const std::string g = qm_guess_title_from_filename(path, t.artist, t.albumArtist);
+            if (!g.empty()) {
+                qm_log_guess(path, "title", "filename", g, t.title);
+                t.title = g;
+            }
+        }
+        // 艺术家：只比标题更保守 —— 只有**完全为空或纯占位**（不含混合占位）时才用文件名里的「艺人 - 」。
+        if (tag_is_placeholder(t.artist)) {
+            const std::string g = qm_guess_artist_from_filename(path);
+            if (!g.empty()) {
+                qm_log_guess(path, "artist", "filename", g, t.artist);
+                t.artist = g;
+            }
+        }
+        // 专辑：**不做文件名推导**（文件名里从来不写专辑名，推必错）。混合占位的专辑留给日志可见性：
+        // 若同目录能确认专辑目录，交由 library.h 的 lib_fill_album_disc_from_dir（它只填空字段）。
+    }
+    // ---- 261027-01 阶段 2/3：仍然含「连续 '?'」的残值 ----
+    // 触发面比上面窄得多：只认**连续 >= 2 个 ASCII '?'**（全角 '？' 一律不动，见 qm_has_q_run）。
+    // 上面 R1/R1b/R3 已经处理过的值到这里时要么没有 '?'，要么是「文件名也推不出」的，
+    // 所以这一段只做「外部源」与「文件名模式匹配」两件**新**事，且各有独立判据。
+    // ⚠️ RLPLAYER_TAG_FILL=0 ⟹ 整段不执行（回归基线）。
+    if (guess_enabled() && fill_enabled()) {
+        // 阶段 2：外部源（QQ / 网易云 / iTunes / dizzylab）。没有安装发现者时**什么都不做**。
+        auto try_online = [&](const char* field, std::string& val) {
+            if (!qm_has_q_run(val)) return;
+            if (!online_enabled()) return;
+            OnlineFinder fn = online_finder();
+            if (!fn) return;
+            OnlineQuery q;
+            q.file = path;
+            q.artist = t.artist; q.albumArtist = t.albumArtist; q.album = t.album;
+            q.title = (std::strcmp(field, "title") == 0) ? val : t.title;
+            q.trackNo = t.trackNo;
+            std::vector<OnlineCandidate> cands;
+            if (!fn(online_finder_user_slot().load(), q, &cands) || cands.empty()) return;
+            std::string best, bestSrc;
+            double bestCov = -1.0;
+            for (const OnlineCandidate& c : cands) {
+                const std::string& cv = (std::strcmp(field, "title") == 0) ? c.title
+                                     : (std::strcmp(field, "album") == 0 ? c.album : c.artist);
+                if (cv.empty() || cv.find('?') != std::string::npos) continue;
+                double cov = 0.0;
+                bool ok = qm_hole_pattern_match(val, cv, 0.7, 12, &cov);
+                // 整段丢失（纯占位 "??????"）时字面段为空、覆盖率无从谈起：
+                // 这时只认「候选的艺术家与已知艺术家一致」这一条身份证据（不看长度、不看相似度）。
+                if (!ok && tag_is_placeholder(val) && !c.artist.empty() && !t.artist.empty() &&
+                    qm_lower_ascii(qm_trim(c.artist)) ==
+                        qm_lower_ascii(qm_trim(t.artist))) {
+                    ok = true; cov = 0.0;
+                }
+                if (!ok) continue;
+                if (cov > bestCov) { bestCov = cov; best = cv; bestSrc = c.source; }
+            }
+            if (best.empty()) return;
+            const std::string from = bestSrc.empty() ? std::string("online") : bestSrc;
+            qm_log_guess(path, field, from.c_str(), best, val);
+            val = best;
+        };
+        if (allowOnlineHoleRepair) {
+            try_online("title", t.title);
+            try_online("artist", t.artist);
+            try_online("album", t.album);
+        }
+        // 阶段 3：文件名（**保守** —— 必须模式匹配通过，否则不猜）。
+        // 为什么不能无条件用文件名："解析 - 雪琥珀.wav" 的文件名里只有 3 个字，
+        // 拿它去替换 "??? -snow amber- (Remix)" 会丢掉 "-snow amber- (Remix)" 这段真信息。
+        // 只有当文件名**就是这句话的同一形态**（字面段覆盖率 >= 0.7）时才采用。
+        if (qm_has_q_run(t.title)) {
+            const std::string g = qm_guess_title_from_filename(path, t.artist, t.albumArtist);
+            double cov = 0.0;
+            if (!g.empty() && qm_hole_pattern_match(t.title, g, 0.7, 12, &cov)) {
+                qm_log_guess(path, "title", "filename-pattern", g, t.title);
+                t.title = g;
+            }
+        }
+    }
+    // 第 4 条：留痕 —— 修前/修后逐条可回溯（跨块覆盖的细节在 TagMerger 里已经打过）。
+    if (tag_is_corrupt(t.title))
+        std::fprintf(stderr, "TAGGUESS file=%s field=title from=none value= old=%s why=unrepaired\n",
+                     path.c_str(), t.title.c_str());
+    if (tag_is_corrupt(t.album))
+        std::fprintf(stderr, "TAGGUESS file=%s field=album from=none value= old=%s why=unrepaired\n",
+                     path.c_str(), t.album.c_str());
+    if (tag_is_corrupt(t.artist))
+        std::fprintf(stderr, "TAGGUESS file=%s field=artist from=none value= old=%s why=unrepaired\n",
+                     path.c_str(), t.artist.c_str());
+    t.year = std::atoi(t.date.c_str());
+    *out = std::move(t);
+    return true;
+}
+
+} // namespace detail
+
+// ---------------------------------------------------------------------------
+// 对外入口：解析一个字节流或本地文件。
+// ---------------------------------------------------------------------------
+inline bool probe_reader(const detail::ByteStreamReader& r, const std::string& pathHint,
+                         TagInfo* out, std::string* why = nullptr, bool allowOnlineHoleRepair = false) {
+    if (!out) return false;
+    *out = TagInfo();
+    if (why) why->clear();
+    const std::string ext = detail::lower_ext(pathHint);
+    if (ext != ".flac" && ext != ".wav" && ext != ".wave" && ext != ".mp3" && ext != ".ogg") {
+        if (why) *why = "扩展名不在原生通道覆盖范围";
+        return false;
+    }
+    if (!r.ok() || r.size() <= 0) {
+        if (why) *why = "流打不开/为空";
+        return false;
+    }
+    return detail::probe_reader_core(r, pathHint, ext, out, why, allowOnlineHoleRepair);
 }
 
 // ---------------------------------------------------------------------------
@@ -2131,120 +2298,16 @@ inline bool probe_file(const std::string& path, TagInfo* out, std::string* why) 
         stats().fellBack.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    detail::qm_current_file() = path;      // 审计日志用（见 qm_current_file 的注释）
     detail::FileReader r;
     if (!r.open(path)) {
         if (why) *why = "文件打不开/为空";
         stats().fellBack.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    TagInfo t;
-    std::string my;
-    bool ok = false;
-    if (ext == ".flac") ok = detail::parse_flac(r, t, my);
-    else if (ext == ".wav" || ext == ".wave") ok = detail::parse_wav(r, t, my);
-    else if (ext == ".mp3") ok = detail::parse_mp3(r, t, my);
-    else ok = detail::parse_ogg(r, t, my);
-    if (!ok) {
-        if (why) *why = my.empty() ? std::string("解析失败") : my;
+    if (!detail::probe_reader_core(r, path, ext, out, why, true)) {
         stats().fellBack.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    if (ext == ".wav" || ext == ".wave")
-        recover_wav_text(path, t.title, t.artist, t.album, t.genre, t.wavHasCharset);
-    // ---- 261026-02 #4 规则 3：文件名兜底（**只对残缺值生效**，四类容器通用）----
-    // 为什么不再只限 WAV：发布后在**任何曲库**里都可能遇到"标签被写坏、文件名还是对的"，
-    // 规则本身与容器无关（只看"这个字段是不是残缺值"），所以不按扩展名设限。
-    // 总开关：RLPLAYER_TAG_GUESS=0/off/false/no ⟹ 整条规则（含跨块择优）关闭，行为回到 261025-02。
-    if (guess_enabled()) {
-        if (detail::tag_is_corrupt(t.title)) {
-            const std::string g = detail::qm_guess_title_from_filename(path, t.artist, t.albumArtist);
-            if (!g.empty()) {
-                detail::qm_log_guess(path, "title", "filename", g, t.title);
-                t.title = g;
-            }
-        }
-        // 艺术家：只比标题更保守 —— 只有**完全为空或纯占位**（不含混合占位）时才用文件名里的「艺人 - 」。
-        if (detail::tag_is_placeholder(t.artist)) {
-            const std::string g = detail::qm_guess_artist_from_filename(path);
-            if (!g.empty()) {
-                detail::qm_log_guess(path, "artist", "filename", g, t.artist);
-                t.artist = g;
-            }
-        }
-        // 专辑：**不做文件名推导**（文件名里从来不写专辑名，推必错）。混合占位的专辑留给日志可见性：
-        // 若同目录能确认专辑目录，交由 library.h 的 lib_fill_album_disc_from_dir（它只填空字段）。
-    }
-    // ---- 261027-01 阶段 2/3：仍然含「连续 '?'」的残值 ----
-    // 触发面比上面窄得多：只认**连续 >= 2 个 ASCII '?'**（全角 '？' 一律不动，见 qm_has_q_run）。
-    // 上面 R1/R1b/R3 已经处理过的值到这里时要么没有 '?'，要么是「文件名也推不出」的，
-    // 所以这一段只做「外部源」与「文件名模式匹配」两件**新**事，且各有独立判据。
-    // ⚠️ RLPLAYER_TAG_FILL=0 ⟹ 整段不执行（回归基线）。
-    if (guess_enabled() && fill_enabled()) {
-        // 阶段 2：外部源（QQ / 网易云 / iTunes / dizzylab）。没有安装发现者时**什么都不做**。
-        auto try_online = [&](const char* field, std::string& val) {
-            if (!detail::qm_has_q_run(val)) return;
-            if (!online_enabled()) return;
-            OnlineFinder fn = online_finder();
-            if (!fn) return;
-            OnlineQuery q;
-            q.file = path;
-            q.artist = t.artist; q.albumArtist = t.albumArtist; q.album = t.album;
-            q.title = (std::strcmp(field, "title") == 0) ? val : t.title;
-            q.trackNo = t.trackNo;
-            std::vector<OnlineCandidate> cands;
-            if (!fn(detail::online_finder_user_slot().load(), q, &cands) || cands.empty()) return;
-            std::string best, bestSrc;
-            double bestCov = -1.0;
-            for (const OnlineCandidate& c : cands) {
-                const std::string& cv = (std::strcmp(field, "title") == 0) ? c.title
-                                     : (std::strcmp(field, "album") == 0 ? c.album : c.artist);
-                if (cv.empty() || cv.find('?') != std::string::npos) continue;
-                double cov = 0.0;
-                bool ok = detail::qm_hole_pattern_match(val, cv, 0.7, 12, &cov);
-                // 整段丢失（纯占位 "??????"）时字面段为空、覆盖率无从谈起：
-                // 这时只认「候选的艺术家与已知艺术家一致」这一条身份证据（不看长度、不看相似度）。
-                if (!ok && detail::tag_is_placeholder(val) && !c.artist.empty() && !t.artist.empty() &&
-                    detail::qm_lower_ascii(detail::qm_trim(c.artist)) ==
-                        detail::qm_lower_ascii(detail::qm_trim(t.artist))) {
-                    ok = true; cov = 0.0;
-                }
-                if (!ok) continue;
-                if (cov > bestCov) { bestCov = cov; best = cv; bestSrc = c.source; }
-            }
-            if (best.empty()) return;
-            const std::string from = bestSrc.empty() ? std::string("online") : bestSrc;
-            detail::qm_log_guess(path, field, from.c_str(), best, val);
-            val = best;
-        };
-        try_online("title", t.title);
-        try_online("artist", t.artist);
-        try_online("album", t.album);
-        // 阶段 3：文件名（**保守** —— 必须模式匹配通过，否则不猜）。
-        // 为什么不能无条件用文件名："解析 - 雪琥珀.wav" 的文件名里只有 3 个字，
-        // 拿它去替换 "??? -snow amber- (Remix)" 会丢掉 "-snow amber- (Remix)" 这段真信息。
-        // 只有当文件名**就是这句话的同一形态**（字面段覆盖率 >= 0.7）时才采用。
-        if (detail::qm_has_q_run(t.title)) {
-            const std::string g = detail::qm_guess_title_from_filename(path, t.artist, t.albumArtist);
-            double cov = 0.0;
-            if (!g.empty() && detail::qm_hole_pattern_match(t.title, g, 0.7, 12, &cov)) {
-                detail::qm_log_guess(path, "title", "filename-pattern", g, t.title);
-                t.title = g;
-            }
-        }
-    }
-    // 第 4 条：留痕 —— 修前/修后逐条可回溯（跨块覆盖的细节在 TagMerger 里已经打过）。
-    if (detail::tag_is_corrupt(t.title))
-        std::fprintf(stderr, "TAGGUESS file=%s field=title from=none value= old=%s why=unrepaired\n",
-                     path.c_str(), t.title.c_str());
-    if (detail::tag_is_corrupt(t.album))
-        std::fprintf(stderr, "TAGGUESS file=%s field=album from=none value= old=%s why=unrepaired\n",
-                     path.c_str(), t.album.c_str());
-    if (detail::tag_is_corrupt(t.artist))
-        std::fprintf(stderr, "TAGGUESS file=%s field=artist from=none value= old=%s why=unrepaired\n",
-                     path.c_str(), t.artist.c_str());
-    t.year = std::atoi(t.date.c_str());
-    *out = std::move(t);
     stats().parsed.fetch_add(1, std::memory_order_relaxed);
     return true;
 }

@@ -16,7 +16,8 @@ const root = path.resolve(option('--source', process.env.RLPLAYER_TEST_SOURCE_RO
 const workRoot = path.resolve(option('--work-root', 'listening-modes-evidence'));
 fs.mkdirSync(workRoot, {recursive:true});
 const run = fs.mkdtempSync(path.join(workRoot, 'modes-'));
-const origin = 'https://rlplayer-ui.invalid';
+const origin = 'http://127.0.0.1:' + option('--phone-backend','18877');
+const livePhone = process.argv.includes('--phone-backend');
 const fixtureTracks = ['Q:/fixture/First movement.flac', 'Q:/fixture/Second movement.flac'];
 const langs = ['en', 'fr', 'ja', 'es', 'ru', 'ar'];
 const dictionaries = Object.fromEntries(langs.map(lang => [lang, JSON.parse(fs.readFileSync(path.join(root,'data/i18n',lang+'.json'),'utf8'))]));
@@ -66,6 +67,8 @@ function startBrowser() {
 }
 const settings={quickstart:'1',uilang:'zh',filter:'poly-sinc-short-lp',filterNx:'',backend:'wasapi',device:'dac-fixture',volume:'-42.5',rate:'88200',dsd:'0',directsdm:'0',gpuvendor:'off',metaon:'0',metallm:'0',anlmaster:'0',autoanl:'0',roomcorrauto:'0',ui_profile:'pcm',ui_style:'balanced'};
 const mutations=[],requests=[],heldSettings=[],heldMetadata=[],forbidden=[],errors=[],checks=[],explicitPlays=[];
+const phoneActions=[];
+let phoneEnabled=false, phonePending=[], phonePaired=[];
 const facts={language:'zh',holdSettings:true,files:[],cues:[],current:'',paused:false,playing:false,allowWorkbench:false,failWorkbench:false,networkFail:false,profile:'pcm',style:'balanced',revision:1};
 function runCapabilityMatrix() {
   const file=path.join(root,'src/net/ui_listening_home.h'),source=fs.readFileSync(file,'utf8');
@@ -125,6 +128,19 @@ function runCapabilityMatrix() {
 function workbench(){return {ok:true,settings:{...settings},profile:facts.profile,mode:facts.profile,style:facts.style,revision:String(facts.revision),playing:facts.playing,paused:facts.paused,file:facts.current,position:12.75,duration:180,queueIndex:0,cueStart:-1,cueEnd:-1,peq:{bypass:true,preamp:0,bands:[]},actual:{outRate:Number(settings.rate)||44100,outBits:24,device:'Isolated fixture DAC'}};}
 function mock(url,method,body) {
   const p=url.pathname;requests.push({path:p,method});
+  if(p==='/api/mobile-admin'){
+    const fields=new URLSearchParams(body), action=method==='GET'?'status':fields.get('action');
+    phoneActions.push(action);
+    if(action==='activate')phoneEnabled=true;
+    if(action==='disable'){phoneEnabled=false;phonePending=[];}
+    if(action==='approve'||action==='deny'){
+      const pending=phonePending.find(entry=>entry.id===fields.get('id'));
+      if(action==='approve'&&pending)phonePaired.push({id:pending.id,name:pending.name});
+      phonePending=phonePending.filter(entry=>entry!==pending);
+    }
+    if(action==='revoke-device')phonePaired=phonePaired.filter(entry=>entry.id!==fields.get('id'));
+    return {ok:true, enabled:phoneEnabled, pending:phonePending, paired:phonePaired, discovering:phoneEnabled};
+  }
   if(p==='/api/workbench/apply') {
     if(!facts.allowWorkbench){forbidden.push('unapproved '+p);return {ok:false,error:'unexpected write'};}
     const patch=Object.fromEntries(new URLSearchParams(body));mutations.push(patch);
@@ -162,7 +178,7 @@ function mock(url,method,body) {
   }
 }
 async function main() {
-  const assets=exportPage(),browser=startBrowser();let scenario='startup';
+  const assets=livePhone?null:exportPage(),browser=startBrowser();let scenario='startup';
   const listen='#rlViewModes [data-rl-mode=listen]',pro='#rlViewModes [data-rl-mode=pro]';
   async function evaluate(expression){const r=await browser.send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
   async function until(expression,label){const end=Date.now()+9000;while(Date.now()<end){if(await evaluate('Boolean('+expression+')'))return;await delay(55)}throw Error('Not ready: '+(label||expression));}
@@ -181,6 +197,33 @@ async function main() {
   async function press(key,code,vk){await browser.send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});await browser.send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});}
   try {
     await browser.attach();await browser.send('Page.enable');await browser.send('Runtime.enable');
+    if (livePhone) {
+      const {randomBytes}=require('node:crypto');
+      const mobile='http://127.0.0.1:'+option('--phone-remote','')+'/api/mobile/v1';
+      async function call(path, fields, token) {
+        const headers=token?{Authorization:'Bearer '+token}:{};
+        return fetch(mobile+path,fields?{method:'POST',body:new URLSearchParams(fields),headers}:{headers});
+      }
+      await browser.send('Emulation.setDeviceMetricsOverride',{width:820,height:650,deviceScaleFactor:1,mobile:false});
+      await browser.send('Page.navigate',{url:origin+'/'});
+      await check('production page loaded with the management panel closed','typeof D==="function"&&D("rlMobileOpen")&&!D("rlMobileDialog").open');
+      for (const allow of [false,true]) {
+        const request=randomBytes(32).toString('hex'), name=allow?'Browser allow fixture':'Browser deny fixture';
+        assert.equal((await (await call('/pairrequest',{request,name})).json()).state,'pending');
+        assert.equal((await call('/status')).status,401);
+        await check('desktop interrupted with the device name and visible buttons','D("rlMobileApproval").open&&!D("rlMobileDialog").open&&D("rlMobileApprovalDevice").textContent.includes('+JSON.stringify(name)+')');
+        await click(allow?'#rlMobileAllow':'#rlMobileDeny');
+        await check('desktop dismissed the answered approval','!D("rlMobileApproval").open');
+        const result=await (await call('/pairresult',{request})).json();
+        assert.equal(result.state,allow?'approved':'denied');
+        if (allow) {
+          assert.equal((await call('/status',null,result.token)).status,200);
+          assert.equal((await call('/revoke',{},result.token)).status,200);
+        } else assert.equal(Object.hasOwn(result,'token'),false);
+      }
+      checked('production desktop clicks authorized only the allowed phone',true);
+      return;
+    }
     browser.onRequest=async({requestId,request})=>{
       const url=new URL(request.url);let type='application/json',body='',code=200;
       if(url.origin!==origin){forbidden.push('external '+url.href);code=403;}
@@ -197,26 +240,71 @@ async function main() {
     await browser.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
     await browser.send('Emulation.setDeviceMetricsOverride',{width:1280,height:880,deviceScaleFactor:1,mobile:false});
     await browser.send('Page.navigate',{url:origin+'/'});await until('typeof D==="function"&&D("bPause")&&typeof PLAYBACK_SETTINGS!=="undefined"');
+
+    if (process.argv.includes('--phone-only')) {
+      await check('desktop phone button is adjacent to local modes','D("rlMobileOpen")?.parentNode===D("rlViewModes")');
+      checked('opening the app alone does not activate the remote server',!phoneActions.includes('activate'));
+      await click(pro);
+      const previous = await evaluate('S.view');
+      await click('#rlMobileOpen');
+      await check('phone panel offers the receiver switch','D("rlMobileDialog").open&&!D("rlMobileStart").hidden');
+      await click('#rlMobileStart');
+      await check('receiver switch opens for requests','!D("rlMobileStop").hidden');
+      checked('receiver switch sends one intentional activation',phoneActions.filter(a=>a==='activate').length===1);
+      await click('#rlMobileBack');
+      await check('closing preserves local screen','!D("rlMobileDialog").open&&rlMode==="pro"&&S.view==='+JSON.stringify(previous));
+      checked('back keeps receiving active',phoneEnabled&&!phoneActions.includes('disable'));
+      phonePending.push({id:'1',name:'Fixture phone to allow'});
+      await check('request appears while the management panel is closed','D("rlMobileApproval").open&&!D("rlMobileDialog").open&&D("rlMobileApprovalDevice").textContent.includes("Fixture phone to allow")');
+      await click('#rlMobileAllow');
+      await check('clicking allow closes the request','!D("rlMobileApproval").open');
+      phonePending.push({id:'2',name:'Fixture phone to deny'});
+      await check('second named request appears','D("rlMobileApproval").open&&D("rlMobileApprovalDevice").textContent.includes("Fixture phone to deny")');
+      await click('#rlMobileDeny');
+      await check('clicking deny closes the request','!D("rlMobileApproval").open');
+      await click('#rlMobileOpen');
+      await check('paired list contains only the allowed device','D("rlMobileDevices").textContent.includes("Fixture phone to allow")&&!D("rlMobileDevices").textContent.includes("Fixture phone to deny")');
+      for (const lang of langs) {
+        facts.language=lang;
+        await evaluate('i18nSetLang('+JSON.stringify(lang)+',false)');
+        const labels=dictionaries[lang];
+        await check('phone mode and approval actions are translated '+lang,
+          'D("rlMobileOpen").textContent.trim()==='+JSON.stringify(labels['手机控制'])+'&&D("rlMobileApprovalTitle").textContent.trim()==='+JSON.stringify(labels['RLNet 连接请求']));
+      }
+      await browser.send('Emulation.setDeviceMetricsOverride',{width:425,height:760,deviceScaleFactor:1,mobile:false});
+      await check('mobile-control popup fits a narrow view','D("rlMobileDialog").getBoundingClientRect().left>=0&&D("rlMobileDialog").getBoundingClientRect().right<=innerWidth');
+      await click('#rlMobileStop');
+      await check('turning off keeps the authorized device and offers activation','!D("rlMobileStart").hidden&&D("rlMobileDevices").textContent.includes("Fixture phone to allow")');
+      await click('#rlMobileDevices button');
+      await check('revoking a device removes it','!D("rlMobileDevices").textContent.includes("Fixture phone to allow")');
+      checked('only panel actions are emitted; player settings and playback are untouched',!phoneEnabled&&phoneActions.includes('disable')&&mutations.length===0&&forbidden.length===0);
+      checked('production renderer reports zero JavaScript exceptions',errors.length===0);
+      console.log(JSON.stringify({checks:checks.length,failures:0,evidence:run}));
+      return;
+    }
     await click('.side .nav[data-v=listening]');await until('D("rlListeningControls")');
     checked('startup holds authoritative settings',await evaluate('!PLAYBACK_SETTINGS.ready&&D("vol").disabled'));
     await evaluate('D("bPause").click();D("bNext").click();D("bPrev").click();D("vol").value="-10";D("vol").dispatchEvent(new Event("input"));saveSettings(true)');await delay(150);
     checked('early playback and gain edits cannot reach backend',mutations.length===0&&forbidden.length===0);
-    checked('listening choices wait for saved settings',await evaluate('D("rlListeningDevice").disabled&&document.querySelector("[data-rl-listen-task=profile]").disabled'));
+    checked('listening choices wait for saved settings',await evaluate('Array.from(D("rlListeningControls").querySelectorAll("button")).every(b=>b.disabled)'));
     facts.holdSettings=false;for(const requestId of heldSettings.splice(0))await browser.send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify({ok:true,kv:{...settings}})).toString('base64')});
-    await check('saved exact fractional gain unlocks ordinary controls','PLAYBACK_SETTINGS.ready&&S.vol===-42.5&&!D("rlListeningDevice").disabled');
+    await check('saved exact fractional gain unlocks ordinary controls','PLAYBACK_SETTINGS.ready&&S.vol===-42.5&&!document.querySelector("[data-rl-listen-task=output]").disabled');
     checked('settings completion never replays early actions',mutations.length===0&&forbidden.length===0);
-    await check('four listening controls share the home','document.querySelectorAll("#rlListeningControls .rlListeningChoice").length===4&&!!D("rlListenHome")');
+    await check('output, profile and style controls share the home','document.querySelectorAll("#rlListeningControls .rlListeningChoice").length===3&&!!D("rlListenHome")');
     await check('listening has one home and no settings or quick-start navigation','!document.querySelector(".side .nav[data-v=settings]").checkVisibility()&&(!D("navQuickStart")||!D("navQuickStart").checkVisibility())&&D("rlHomeNavLabel").textContent==="聆听室"');
-    await check('direct dropdown names the current device','D("rlListeningDevice").selectedOptions[0].textContent==="Isolated fixture DAC"');
+    await check('output card names the current device','D("rlListeningOutputName").textContent.includes("Isolated fixture DAC")');
     await click('[data-rl-listen-task=profile]');await check('profile card stays on listening home','D("rlListeningDialog").open&&S.view!=="settings"&&document.querySelectorAll("[data-rl-listening-profile]").length===3');await close();
-    await click('[data-rl-listen-task=output]');await check('output choices use ordinary words','D("rlListeningRoute").options.length===2&&D("rlListeningRoute").textContent.includes("本机")&&!/WASAPI|ASIO/.test(D("rlListeningDialog").textContent)&&D("rlListeningExclusive").checked');await close();
+    await click('[data-rl-listen-task=output]');await check('output choices name the route and current device','D("rlListeningRoute").options.length===2&&D("rlListeningRoute").textContent.includes("本机")&&D("rlListeningOutputDevice").selectedOptions[0].textContent.includes("Isolated fixture DAC")&&D("rlListeningExclusive").checked');await close();
     checked('all card previews remain read only',mutations.length===0&&forbidden.length===0);
-    facts.allowWorkbench=true;facts.failWorkbench=true;await select('rlListeningDevice','2');
-    await check('a rejected direct device selection displays the failure','D("rlListeningNotice").textContent.includes("fixture rejected")&&!rlListening.working');
+    facts.allowWorkbench=true;facts.failWorkbench=true;await click('[data-rl-listen-task=output]');await select('rlListeningOutputDevice','2');
+    checked('changing the draft device does not issue a write',mutations.length===0&&forbidden.length===0);
+    await click('#rlListeningDialogApply');
+    await check('a rejected device apply displays the failure','D("rlListeningDialog").open&&D("rlListeningDialogMessage").textContent.includes("fixture rejected")&&!rlListening.working');
     checked('rejected device keeps saved values and exact gain',settings.device==='dac-fixture'&&settings.volume==='-42.5');
-    await check('rejected dropdown reverts to authoritative selection','D("rlListeningDevice").selectedOptions[0].textContent==="Isolated fixture DAC"');
-    facts.failWorkbench=false;await select('rlListeningDevice','2');
-    await check('named device applies directly without changing page','rlConsole.state.settings.device==="second-fixture"&&!rlConsole.busy&&S.view!=="settings"');
+    await close();await click('[data-rl-listen-task=output]');
+    await check('reopening output after rejection reads back the authoritative selection','D("rlListeningOutputDevice").selectedOptions[0].textContent.includes("Isolated fixture DAC")');
+    facts.failWorkbench=false;await select('rlListeningOutputDevice','2');await click('#rlListeningDialogApply');
+    await check('named device applies without changing page','!D("rlListeningDialog").open&&rlConsole.state.settings.device==="second-fixture"&&!rlConsole.busy&&S.view!=="settings"');
     checked('device apply supplies revision and leaves volume alone',mutations.at(-1).device==='second-fixture'&&mutations.at(-1).expected_revision&&mutations.at(-1).volume===undefined&&settings.volume==='-42.5');
     scenario='source-metadata-pending';facts.current='Q:/fixture/metadata-pending.wav';facts.playing=true;facts.holdMetadata=true;await setProfile('pcm','balanced');
     await until('S.metaFile==="Q:/fixture/metadata-pending.wav"&&!S.curMeta');
@@ -246,8 +334,9 @@ async function main() {
     await check('straight route disables style without suggesting coloration','!D("rlListeningDialog").open&&document.querySelector("[data-rl-listen-task=style]").disabled&&D("rlListeningStyleName").textContent==="保持原音"');
     await click('[data-rl-listen-task=output]');await evaluate('D("rlListeningExclusive").checked=false;D("rlListeningExclusive").dispatchEvent(new Event("change"))');await click('#rlListeningDialogApply');await until('!D("rlListeningDialog").open&&!rlConsole.busy');
     await click('[data-rl-listen-task=profile]');await check('shared output makes unsupported upsampling explicit','document.querySelector("[data-rl-listening-profile=pcm]").disabled&&document.querySelector("[data-rl-listening-profile=dsd]").disabled&&D("rlListeningCapabilityHint").textContent.includes("独占")');await close();
-    await select('rlListeningDevice','3');await until('rlConsole.state.settings.backend==="asio"&&!rlConsole.busy');await click('[data-rl-listen-task=output]');
-    await check('direct hardware keeps exclusive on with a plain label','D("rlListeningExclusive").checked&&D("rlListeningExclusive").disabled&&D("rlListeningOutputHint").textContent==="设备直连"');await close();
+    await click('[data-rl-listen-task=output]');await select('rlListeningOutputDevice','3');
+    await check('direct hardware keeps exclusive on with a device-direct hint','D("rlListeningExclusive").checked&&D("rlListeningExclusive").disabled&&D("rlListeningOutputHint").textContent.includes("设备直连")');
+    await click('#rlListeningDialogApply');await until('!D("rlListeningDialog").open&&rlConsole.state.settings.backend==="asio"&&!rlConsole.busy');
     facts.current='';facts.playing=false;await refresh();await click('[data-rl-listen-task=output]');await select('rlListeningRoute','network');await until('D("rlListeningOutputDevice").options.length===2');
     await check('network output requires an explicit discovered renderer','D("rlListeningDialogApply").disabled&&D("rlListeningNetworkScan").checkVisibility()');
     await select('rlListeningOutputDevice','0');await click('#rlListeningDialogApply');await until('!D("rlListeningDialog").open&&!rlConsole.busy');
@@ -257,7 +346,7 @@ async function main() {
     checked('Escape cancels without a write',mutations.length===cancelCount);await check('Escape returns keyboard focus to card','document.activeElement.dataset.rlListenTask==="style"');
     await click(pro);await check('professional mode uses digital music platform label','document.documentElement.dataset.rlMode==="pro"&&D("rlHomeNavLabel").textContent==="数字音乐台"');
     await check('professional settings remain reachable','document.querySelector(".side .nav[data-v=settings]").checkVisibility()');await click(listen);
-    await check('returning to listening keeps shared saved device','document.documentElement.dataset.rlMode==="listen"&&D("rlListeningDevice").selectedOptions[0].textContent==="Isolated fixture DAC"');
+    await check('returning to listening keeps shared saved device','document.documentElement.dataset.rlMode==="listen"&&D("rlListeningOutputName").textContent.includes("Isolated fixture DAC")');
     for(const w of [1280,800,640]){
       await browser.send('Emulation.setDeviceMetricsOverride',{width:w,height:880,deviceScaleFactor:1,mobile:false});await click('[data-rl-listen-task=style]');
       await check('popup fits real app viewport '+w,'D("rlListeningDialog").getBoundingClientRect().left>=0&&D("rlListeningDialog").getBoundingClientRect().right<=innerWidth');await close();
@@ -276,6 +365,6 @@ async function main() {
   }catch(error){try{await shot('failure')}catch{}console.error({scenario,errors,forbidden,evidence:run});throw error;}
   finally{fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({checks,mutations,explicitPlays,forbidden,errors,lastScenario:scenario},null,2));await browser.close();}
 }
-runCapabilityMatrix();
+if (!process.argv.includes('--phone-only')&&!livePhone) runCapabilityMatrix();
 if(process.argv.includes('--capabilities-only'))console.log(JSON.stringify({checks:checks.length,failures:0,evidence:run}));
 else main().catch(error=>{console.error(error);process.exitCode=1;});

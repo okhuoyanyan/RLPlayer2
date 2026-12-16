@@ -66,7 +66,7 @@ function startBrowser() {
   return api;
 }
 const origin='https://transport-test.invalid';
-const files={A:'Q:/A/first.flac',B:'Q:/B/second.flac',C:'Q:/C/no-cover.flac'};
+const files={A:'Q:/A/first.flac',B:'Q:/B/second.flac',C:'Q:/C/no-cover.flac',CD:'X:/cache-44-Track02.cda'};
 const report={checks:[],art:[],geometry:[],requests:[],errors};
 const gate=option('--cover-only','')==='1';
 function check(label,ok,details){report.checks.push({label,ok:!!ok,details});if(!ok)console.error('FAIL',label,details);}
@@ -79,7 +79,13 @@ async function main(){
   const assets=exportPage(),browser=startBrowser();
   let file=files.A,holdStatus=false,metaDelay='',imageDelay='',volume=-42.5,queuedBody='',artVersion='fixture';
   const statusWait=[],metadataWait=[],imageWait=[],writes=[];
-  const status=f=>({ok:true,playing:!!f,paused:false,current:f,pos:18,dur:f?120:0,volDb:volume,wf:0,wr:0,pulls:0,inRate:44100,outRate:44100,outBits:16});
+  let cdSeek=true;
+  let pausedMusic=false,holdSeek=false;
+  const seekWait=[];
+  const status=f=>({
+    ...(f===files.CD?{cd:true,cdTrack:2,cdTracks:3,cdRevision:'5',cdTitle:'Track02.cda',seekWritable:cdSeek}:{}),
+    ok:true,playing:!!f,paused:f===files.CD||pausedMusic,current:f,pos:18,dur:f?120:0,volDb:volume,wf:0,wr:0,pulls:0,inRate:44100,outRate:44100,outBits:16
+  });
   const metadata=f=>({ok:true,title:f===files.A?'One':f===files.B?'Two':'Empty',artist:'Fixture',album:f,hasCover:f!==files.C,coverUrl:'/api/cover?file='+encodeURIComponent(f)+'&v='+artVersion});
   const picture=f=>'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="'+(f===files.A?'#ff0000':'#0080ff')+'"/></svg>';
   const send=(requestId,body,type='application/json',code=200)=>browser.send('Fetch.fulfillRequest',{requestId,responseCode:code,responseHeaders:[{name:'Content-Type',value:type},{name:'Cache-Control',value:'no-store'}],body:Buffer.from(typeof body==='string'?body:JSON.stringify(body)).toString('base64')});
@@ -91,7 +97,7 @@ async function main(){
   const canvasColor=async (f,color)=>waitFor(async()=>{const r=await art();return r.file===f&&r.color===color&&r;},'decoded pixels '+color);
   const key=async name=>{const codes={ArrowRight:39,ArrowUp:38,Home:36,End:35};for(const type of ['keyDown','keyUp']) await browser.send('Input.dispatchKeyEvent',{type,key:name,code:name,windowsVirtualKeyCode:codes[name],nativeVirtualKeyCode:codes[name]});};
   const width=w=>browser.send('Emulation.setDeviceMetricsOverride',{width:w,height:w<600?720:800,deviceScaleFactor:1,mobile:false});
-  const itemGeometry=()=>evaluate("(()=>{const rect=id=>{const r=D(id).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};return {width:innerWidth,seek:rect('seek'),volume:rect('vol'),db:D('barVolInput')&&rect('barVolInput'),overflow:document.documentElement.scrollWidth-innerWidth};})()");
+  const itemGeometry=()=>evaluate("(()=>{const rect=id=>{const node=D(id);if(!node)return null;const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};return {width:innerWidth,seek:rect('seek'),volume:rect('volKnob'),db:rect('volKnobVal'),overflow:document.documentElement.scrollWidth-innerWidth};})()");
   try{
     await browser.attach();await browser.send('Page.enable');await browser.send('Runtime.enable');
     browser.onRequest=async({requestId,request})=>{
@@ -100,13 +106,21 @@ async function main(){
       if(route==='/')return send(requestId,assets.html,'text/html; charset=utf-8');
       if(route==='/app.js')return send(requestId,assets.js,'application/javascript; charset=utf-8');
       if(route==='/api/status'){if(holdStatus){statusWait.push(requestId);return;}return send(requestId,status(file));}
+      if(['/api/meta','/api/cover','/api/waveform'].includes(route)&&u.searchParams.get('file')===files.CD)
+        errors.push('Unrequested CD file request to '+route);
       if(route==='/api/meta'){const f=u.searchParams.get('file');if(f===metaDelay){metadataWait.push(requestId);return;}return send(requestId,metadata(f));}
       if(route==='/api/cover'){const f=u.searchParams.get('file');if(f===imageDelay){imageWait.push(requestId);return;}return f===files.C?send(requestId,'','image/svg+xml',404):send(requestId,picture(f),'image/svg+xml');}
       if(route==='/api/settings'&&request.method==='GET')return send(requestId,{ok:true,kv:{backend:'null',device:'null',volume:'-60',quickstart:'1',uilang:'zh',metaon:'0',metallm:'0',autoanl:'0',anlmaster:'0'}});
       if(route==='/api/signal')return send(requestId,{ok:true,path:{src:file,volume:volume,inRate:44100,outRate:44100,inBits:16,outBits:16,inCh:2,outCh:2,bitPerfect:'no'}});
       if(route==='/api/i18n')return send(requestId,{ok:true,lang:'zh',setting:'zh',map:{}});
-      if(route==='/api/queue')return send(requestId,{ok:true,items:[files.A,files.B,files.C],index:0,cues:[[-1,-1],[-1,-1],[-1,-1]]});
-      if(route==='/api/seek'||route==='/api/volume'||route==='/api/queue/set'){writes.push({route,query:u.search,body:request.postData||''});if(route==='/api/volume')volume=Number(u.searchParams.get('db'));if(route==='/api/queue/set')queuedBody=request.postData;return send(requestId,{ok:true,count:2});}
+      if(route==='/api/queue')return send(requestId,{ok:true,items:[files.A,files.B,files.C,files.CD],index:0,cues:[[-1,-1],[-1,-1],[-1,-1],[-1,-1]]});
+      if(route==='/api/seek'||route==='/api/volume'||route==='/api/queue/set'){
+        writes.push({route,query:u.search,body:request.postData||''});
+        if(route==='/api/seek'&&holdSeek){seekWait.push(requestId);return;}
+        if(route==='/api/volume')volume=Number(u.searchParams.get('db'));
+        if(route==='/api/queue/set')queuedBody=request.postData;
+        return send(requestId,{ok:true,count:2});
+      }
       if(['/api/play','/api/pause','/api/stop','/api/feedback','/api/playmode'].includes(route))errors.push('Unrequested audio or feedback '+route);
       return send(requestId,{ok:true,items:[],albums:[],artists:[],roots:[],tracks:[],lines:[],providers:[],scanning:false,rates:[44100]});
     };
@@ -133,10 +147,25 @@ async function main(){
       file=files.B;await poll(file);await canvasColor(file,'0,128,255');
       imageDelay='';while(imageWait.length)await send(imageWait.shift(),picture(files.A),'image/svg+xml');
       await delay(160);check('decoded B keeps its own pixels after A image arrives',(await art()).color==='0,128,255');
+      file=files.CD;await poll(file);
+      await ready("D('npTitle').textContent==='Track02.cda' && D('npCover').currentSrc.startsWith('data:')");
+      check('CD clears the digital cover in both locations',await evaluate("!D('cv').style.backgroundImage && !D('npbg').style.backgroundImage && S.curMeta===null"));
+      check('paused CD exposes the desktop timeline controls',await evaluate("S.paused && !D('transportSeek').disabled && !D('npTransportSeek').disabled && !D('npWaveform').querySelector('.rlWaveSeek').disabled"));
+      const cdRequestIndex=writes.length;
+      await evaluate("D('npWaveform').querySelector('.rlWaveSeek').focus()");await key('End');
+      const cdSeekRequest=await waitFor(()=>writes.slice(cdRequestIndex).find(r=>r.route==='/api/seek'),'paused CD End seek');
+      const cdParams=new URLSearchParams(cdSeekRequest.query);
+      check('CD seek includes exact end fraction and the current playback revision',cdParams.get('pos')==='1.00000000'&&cdParams.get('ifRevision')==='5');
+      await screenshot('cd-paused-placeholder');
+      cdSeek=false;await poll(file);
+      await ready("D('transportSeek').disabled && D('npTransportSeek').disabled");
+      check('unsupported CD path disables the wave seek',await evaluate("D('npWaveform').querySelector('.rlWaveSeek').disabled"));
+      file=files.B;await poll(file);await canvasColor(file,'0,128,255');
       await evaluate('closeNowPlaying()');await ready('D("transportSeek") && !D("transportSeek").disabled');
       for(const w of [1340,1024,800,640,390,320]){
         await width(w);const g=await itemGeometry();report.geometry.push(g);
-        check('timeline and volume reachable at '+w,g.seek.h>=24&&g.overflow===0&&g.db.w>0&&g.db.x>=0&&g.db.x+g.db.w<=w+1&&g.volume.x+g.volume.w<=w+1,g);
+        const inViewport=r=>r&&r.w>0&&r.h>0&&r.x>=0&&r.x+r.w<=w+1;
+        check('timeline and volume reachable at '+w,g.seek&&g.seek.h>=24&&g.overflow===0&&inViewport(g.db)&&inViewport(g.volume),g);
       }
       await width(1340);await evaluate("D('transportSeek').focus()");
       for(const [name,f] of [['Home',0],['ArrowRight',5/120],['End',.9999]]){
@@ -151,15 +180,40 @@ async function main(){
         if(name==='start')await browser.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
         await browser.send('Input.dispatchTouchEvent',{type:action,touchPoints:name==='start'?[{x:g.seek.x+g.seek.w*.25,y}]:[]});
       }
-      await waitFor(()=>writes.filter(r=>r.route==='/api/seek').length>=5,'touch seek');
+      await waitFor(()=>writes.filter(r=>r.route==='/api/seek').length>=6,'touch seek');
       check('touch seeks to one quarter of track',Math.abs(Number(new URLSearchParams(writes.filter(r=>r.route==='/api/seek').at(-1).query).get('pos'))-.25)<.03);
       await browser.send('Emulation.setTouchEmulationEnabled',{enabled:false});
-      check('volume label input and slider report backend dB',await evaluate("D('barVolDb').textContent==='-42.5 dB' && Number(D('vol').value)===-42.5 && Number(D('barVolInput').value)===-42.5"));
+      check('volume knob accessibility label, visible input and range mirror report backend dB',await evaluate("D('volKnob').getAttribute('aria-valuetext')==='-42.5 dB' && Number(D('vol').value)===-42.5 && Number(D('volKnobVal').value)===-42.5"));
       const targetVolume=async expected=>waitFor(()=>writes.findLast(r=>r.route==='/api/volume'&&Number(new URLSearchParams(r.query).get('db'))===expected),'volume '+expected);
-      await evaluate("D('volFloor').click()");await targetVolume(-120);check('minimum-volume action reports exact attenuation',await evaluate("D('barVolDb').textContent==='-120.0 dB'"));
-      await evaluate("D('volFloor').click()");await targetVolume(-42.5);check('restore returns to the original dB',await evaluate("D('barVolDb').textContent==='-42.5 dB'"));
+      await evaluate("D('volFloor').click()");await targetVolume(-120);check('minimum-volume action reports exact attenuation',await evaluate("D('volKnob').getAttribute('aria-valuetext')==='-120.0 dB'"));
+      await evaluate("D('volFloor').click()");await targetVolume(-42.5);check('restore returns to the original dB',await evaluate("D('volKnob').getAttribute('aria-valuetext')==='-42.5 dB'"));
+      pausedMusic=true;await poll(file);await ready('S.paused && !D("transportSeek").disabled');
+      const drag=async (selector,from,to)=>{
+        const rect=await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})()`);
+        const y=rect.y+rect.h/2, x=f=>rect.x+rect.w*f;
+        await browser.send('Input.dispatchMouseEvent',{type:'mousePressed',x:x(from),y,button:'left',buttons:1,clickCount:1});
+        await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:x(to),y,button:'left',buttons:1});
+        await browser.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:x(to),y,button:'left',buttons:0,clickCount:1});
+      };
+      const firstPausedSeek=writes.length;
+      holdSeek=true;
+      await drag('#transportSeek',.2,.74);
+      await waitFor(()=>seekWait.length,'paused bottom bar drag');
+      await evaluate('openNowPlaying()');
+      await ready('!D("npWaveform").querySelector(".rlWaveSeek").disabled');
+      await drag('#npWaveform .rlWaveSeek',.7,.42);
+      await delay(120);
+      check('the waveform seek waits for the preceding paused seek',seekWait.length===1,seekWait.length);
+      holdSeek=false;
+      while(seekWait.length)await send(seekWait.shift(),{ok:true});
+      const pausedWrites=await waitFor(()=>{const sent=writes.slice(firstPausedSeek).filter(r=>r.route==='/api/seek');return sent.length===2&&sent;},'both paused drags');
+      const pausedFractions=pausedWrites.map(r=>Number(new URLSearchParams(r.query).get('pos')));
+      check('paused bottom bar and waveform drags keep their chronological targets',
+        Math.abs(pausedFractions[0]-.74)<.03&&Math.abs(pausedFractions[1]-.42)<.03&&await evaluate('S.paused'),pausedFractions);
+      await evaluate('closeNowPlaying()');pausedMusic=false;await poll(file);
       await evaluate('showChain()');await ready("D('mbody').innerText.includes('Shift')");check('shortcut available in signal dialog',true);
       await evaluate("D('mclose').click();setView('queue');renderQueuePage()");await ready("D('qImportM3u')");
+      check('CD queue filename hides the cache prefix',await evaluate("[...document.querySelectorAll('.qrow .qt')].some(e=>e.textContent==='Track02.cda'&&e.title==='Track02.cda')"));
       file='';await poll(file);await ready('!S.playing');
       const selectPlaylist=()=>evaluate("(()=>{const dt=new DataTransfer();dt.items.add(new File(['#EXTM3U\\r\\n..\\\\A.flac\\r\\n#RTA-CUE 10 20\\r\\nD:\\\\B.flac'], 'list.m3u8'));D('qM3uFile').files=dt.files;D('qM3uFile').dispatchEvent(new Event('change'));})()");
       await selectPlaylist();await ready("D('askIn')");await evaluate("D('askIn').value='D:\\\\Library\\\\Lists';D('askOk').click()");await ready("D('cfYes')");

@@ -45,8 +45,7 @@
 #include <string>
 #include <vector>
 #include "convolution.h"       // StreamingConvolver —— 流式桥的 CPU 回退路径
-#include "gpu_pref.h"
-#include "platform/dynlib.h"   // 动态库加载（Windows: LoadLibraryA / POSIX: dlopen）—— 本目录不再直接碰平台 API
+#include "gpu_backend.h"
 
 
 namespace rta::dsp {
@@ -55,85 +54,41 @@ class GpuBridge {
 public:
     static GpuBridge& instance() { static GpuBridge b; return b; }
 
-    bool available() const { return available_; }
-    const std::string& status() const { return status_; }
-    // 换 GPU 后端（AMD/NVIDIA/关闭）后重新探测；下次播放生效
-    void reload() { available_ = false; status_.clear(); load(); }
+    // For callers that explicitly need whole-block GPU convolution.
+    bool available() const { return gpu_detail::find_gpu_backend("rta_gpu_convolve") != nullptr; }
+    std::string status() const { return gpu_status_snapshot().status; }
 
-    // 返回 0 = 成功；非 0 = 失败（调用方应退回 CPU）
     int convolve(const double* in, size_t n, const double* ir, size_t irLen,
                  double* out, int block) const {
-        if (!available_ || !fnConv_) return -1;
-        return fnConv_(in, (long long)n, ir, (long long)irLen, out, block);
+        const auto* backend = gpu_detail::find_gpu_backend("rta_gpu_convolve");
+        if (!backend) return -1;
+        using ConvFn = int (*)(const double*, long long, const double*, long long, double*, int);
+        const auto fn = reinterpret_cast<ConvFn>(backend->symbol("rta_gpu_convolve"));
+        return fn(in, (long long)n, ir, (long long)irLen, out, block);
     }
 
-    // ---- 流式会话（261026-08）------------------------------------------------
-    // DLL 是否提供流式三件套。老 DLL / 无 DLL 时为 false。
-    bool stream_supported() const { return available_ && fnCreate_ && fnStream_ && fnDestroy_; }
+    struct StreamExports {
+        void* (*create)(const double*, long long, int) = nullptr;
+        int (*process)(void*, const double*, long long, double*) = nullptr;
+        void (*destroy)(void*) = nullptr;
+    };
 
-    // 建会话；0 = 失败（调用方退回 CPU）
-    void* stream_create(const double* ir, size_t irLen, int block) const {
-        if (!stream_supported() || !ir || irLen == 0) return nullptr;
-        return fnCreate_(ir, (long long)irLen, block);
-    }
-    // 流式处理 n 个样本；0 = 成功
-    int stream_process(void* h, const double* in, size_t n, double* out) const {
-        if (!h || !fnStream_ || !out) return -1;
-        return fnStream_(h, in, (long long)n, out);
-    }
-    void stream_destroy(void* h) const { if (h && fnDestroy_) fnDestroy_(h); }
-
-private:
-    GpuBridge() { load(); }
-    GpuBridge(const GpuBridge&) = delete;
-    GpuBridge& operator=(const GpuBridge&) = delete;
-
-    void load() {
-        const auto cands = gpu_dll_candidates();
-        if (cands.empty()) { status_ = "GPU 已关闭（使用 CPU 卷积）"; return; }
-        // 逐个候选尝试；某个 DLL 存在但 kernel 跑不起来（例如 NVIDIA 机器上
-        // 残留的 HIP 版 rtagpu.dll）时必须继续试下一个，而不是直接退回 CPU。
-        std::string tried;
-        for (const char* nm : cands) {
-            rta::platform::SharedLib lib;
-            if (!lib.open(nm)) { if (!tried.empty()) tried += " / "; tried += nm; continue; }
-            auto avail = (int (*)())lib.symbol("rta_gpu_available");
-            auto conv  = (int (*)(const double*, long long, const double*, long long, double*, int))
-                         lib.symbol("rta_gpu_convolve");
-            // 流式三件套：老 DLL 没有它们是正常情况（全有或全无），不是错误。
-            auto sCreate  = (void* (*)(const double*, long long, int))
-                            lib.symbol("rta_gpu_convolve_create");
-            auto sStream  = (int (*)(void*, const double*, long long, double*))
-                            lib.symbol("rta_gpu_convolve_stream");
-            auto sDestroy = (void (*)(void*))
-                            lib.symbol("rta_gpu_convolve_destroy");
-            if (!sCreate || !sStream || !sDestroy) { sCreate = nullptr; sStream = nullptr; sDestroy = nullptr; }
-            if (!avail || !conv || avail() != 1) {
-                lib.close();
-                if (!tried.empty()) tried += " / ";
-                tried += std::string(nm) + "(不可用)";
-                continue;
-            }
-            fnAvail_ = avail; fnConv_ = conv;
-            fnCreate_ = sCreate; fnStream_ = sStream; fnDestroy_ = sDestroy;
-            available_ = true;
-            status_ = std::string("GPU 卷积可用（") + nm + "）";
-            status_ += fnCreate_ ? " · 流式会话就绪" : " · 老 DLL 无流式符号（流式退回 CPU）";
-            lib.detach();   // 与迁移前一致：模块保持加载（函数指针还要用，绝不卸载）
-            return;
+    StreamExports stream_exports(GpuVendor vendor = gpu_vendor_choice()) const {
+        for (const char* name : gpu_dll_candidates(vendor)) {
+            auto& backend = gpu_detail::gpu_backend(name);
+            if (!backend.ensure_probed()) continue;
+            StreamExports s;
+            s.create = reinterpret_cast<decltype(s.create)>(backend.symbol("rta_gpu_convolve_create"));
+            s.process = reinterpret_cast<decltype(s.process)>(backend.symbol("rta_gpu_convolve_stream"));
+            s.destroy = reinterpret_cast<decltype(s.destroy)>(backend.symbol("rta_gpu_convolve_destroy"));
+            if (s.create && s.process && s.destroy) return s;
         }
-        status_ = "未找到可执行的 GPU 后端（" + tried + "），使用 CPU 卷积";
-        return;
+        return {};
     }
 
-    bool available_ = false;
-    std::string status_;
-    int (*fnAvail_)() = nullptr;
-    int (*fnConv_)(const double*, long long, const double*, long long, double*, int) = nullptr;
-    // 流式会话（261026-08）；任一为 nullptr 表示该 DLL 是老版
-    void* (*fnCreate_)(const double*, long long, int) = nullptr;
-    int   (*fnStream_)(void*, const double*, long long, double*) = nullptr;
-    void  (*fnDestroy_)(void*) = nullptr;
+    bool stream_supported() const { return stream_exports().create != nullptr; }
+private:
+    GpuBridge() = default;
 };
 
 // ---------------------------------------------------------------------------
@@ -151,8 +106,9 @@ private:
 // ---------------------------------------------------------------------------
 class GpuStreamConvolver {
 public:
-    explicit GpuStreamConvolver(const std::vector<double>& ir, size_t block = 1024)
-        : bridge_(&GpuBridge::instance()), ir_(ir), B_(norm_block(block)) {
+    explicit GpuStreamConvolver(const std::vector<double>& ir, size_t block = 1024,
+                               GpuVendor vendor = gpu_vendor_choice())
+        : vendor_(vendor), ir_(ir), B_(norm_block(block)) {
         open_gpu_or_cpu();
     }
     ~GpuStreamConvolver() { close(); }
@@ -162,7 +118,7 @@ public:
     size_t latency() const { return B_; }        // 与 CPU StreamingConvolver 相同：= block
     size_t block_size() const { return B_; }
     bool on_gpu() const { return h_ != nullptr; }        // 当前是否真的走显卡
-    const std::string& status() const { return bridge_->status(); }
+    std::string status() const { return gpu_status_snapshot(vendor_).status; }
 
     void reset(const std::vector<double>& ir) {
         ir_ = ir;
@@ -172,7 +128,7 @@ public:
 
     void process(const double* in, double* out, size_t n) {
         if (h_) {
-            if (bridge_->stream_process(h_, in, n, out) == 0) return;
+            if (gpu_.process(h_, in, (long long)n, out) == 0) return;
             // 设备丢失等：永久降级到 CPU（同一份 IR 重建一份流式卷积器）
             close_gpu();
             cpu_.reset(new StreamingConvolver(ir_, B_));
@@ -184,16 +140,18 @@ public:
 private:
     static size_t norm_block(size_t b) { return (b == 0 || (b & (b - 1)) != 0) ? size_t(1024) : b; }
     void open_gpu_or_cpu() {
-        if (bridge_->available() && bridge_->stream_supported())
-            h_ = bridge_->stream_create(ir_.data(), ir_.size(), (int)B_);
+        gpu_ = GpuBridge::instance().stream_exports(vendor_);
+        if (gpu_.create && !ir_.empty())
+            h_ = gpu_.create(ir_.data(), (long long)ir_.size(), (int)B_);
         if (!h_) cpu_.reset(new StreamingConvolver(ir_, B_));
     }
     void close_gpu() {
-        if (h_) { bridge_->stream_destroy(h_); h_ = nullptr; }
+        if (h_) { gpu_.destroy(h_); h_ = nullptr; }
     }
     void close() { close_gpu(); cpu_.reset(); }
 
-    const GpuBridge* bridge_;
+    GpuVendor vendor_;
+    GpuBridge::StreamExports gpu_;
     std::vector<double> ir_;
     size_t B_ = 1024;
     void* h_ = nullptr;

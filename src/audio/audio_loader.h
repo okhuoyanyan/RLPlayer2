@@ -529,18 +529,30 @@ inline DsdFileLayout probe_dsd_layout(const std::string& path) {
     const std::string ext = lowerExt(path);
     DsdFileLayout L;
     if(sacd_path(path)){const auto tr=sacd_select(path);L.isSacd=true;L.rate=tr.rate;L.channels=tr.channels;L.bitsPerChannel=tr.bits();L.bytesPerChannel=(tr.bits()+7)/8;L.dataSize=L.bytesPerChannel*tr.channels;L.container="sacd";L.blockSize=4704;return L;}
-    if(ext==".dff"){DstDffReader dst;if(dst.open(path)){L.isDst=true;L.rate=dst.rate();L.channels=dst.channels();L.bitsPerChannel=dst.bits();L.bytesPerChannel=(dst.bits()+7)/8;L.blockSize=4704;L.dataSize=L.bytesPerChannel*L.channels;L.container="dff";return L;}}
-    FILE* f = dsd_fopen(path, L"rb", "rb");
-    if (!f) throw std::runtime_error("无法打开文件: " + path);
+    const bool useCloud = is_cloud_stream_path(path) && static_cast<bool>(cloud_byte_source_opener());
+    if(!useCloud && ext==".dff"){DstDffReader dst;if(dst.open(path)){L.isDst=true;L.rate=dst.rate();L.channels=dst.channels();L.bitsPerChannel=dst.bits();L.bytesPerChannel=(dst.bits()+7)/8;L.blockSize=4704;L.dataSize=L.bytesPerChannel*L.channels;L.container="dff";return L;}}
+    std::unique_ptr<CloudByteSource> cloudSrc;
+    FILE* f = nullptr;
+    if (useCloud) {
+        std::string cErr;
+        cloudSrc = cloud_byte_source_opener()(path, &cErr);
+        if (!cloudSrc) throw std::runtime_error(cErr.empty() ? ("无法打开网盘文件: " + path) : cErr);
+    } else {
+        f = dsd_fopen(path, L"rb", "rb");
+        if (!f) throw std::runtime_error("无法打开文件: " + path);
+    }
     struct Guard { FILE* f; ~Guard() { if (f) std::fclose(f); } } g{ f };
     auto rd = [&](uint64_t off, void* buf, size_t n) -> size_t {
+        if (cloudSrc) return cloudSrc->readAt(off, buf, n, false);
         if (_fseeki64(f, (long long)off, SEEK_SET) != 0) return 0;
         return std::fread(buf, 1, n, f);
     };
     // ★ 2026-10-29（两轮审查 F16）：必须先拿到真实文件长度，才能判断"头部声明的数据区
     //   是否真的在文件里"。旧代码只信头里的长度 ⟹ 截断文件在流式路径上被当成完整文件。
     uint64_t fileBytes = 0;
-    if (_fseeki64(f, 0, SEEK_END) == 0) {
+    if (cloudSrc) {
+        fileBytes = cloudSrc->size();
+    } else if (_fseeki64(f, 0, SEEK_END) == 0) {
         const long long sz = _ftelli64(f);
         if (sz > 0) fileBytes = (uint64_t)sz;
     }
@@ -589,25 +601,23 @@ inline DsdFileLayout probe_dsd_layout(const std::string& path) {
         }
         if (!haveFmt) throw std::runtime_error("DSF 缺少 fmt 块");
         if (!haveData) throw std::runtime_error("DSF 缺少 data 块");
-        const uint64_t needBytes  = (sampleCnt + 7) / 8;
-        const uint64_t fullBlocks = needBytes / blockSize;
+        const uint64_t needBytes  = sampleCnt / 8 + (sampleCnt % 8 != 0);
         const uint64_t remBytes   = needBytes % blockSize;
-        const uint64_t needData   = (fullBlocks + (remBytes ? 1 : 0)) * (uint64_t)chNum * blockSize;
-        if (L.dataSize < (uint64_t)chNum * 8) throw std::runtime_error("DSF data 块过短");
+        const uint64_t paddedBytes = needBytes + (remBytes ? blockSize - remBytes : 0);
+        if (needBytes > L.dataSize / chNum)
+            throw std::runtime_error("DSF data 块过短：声明的音频样本越过 data 块边界");
         L.isDsf = true;
         L.rate = rate; L.channels = (int)chNum;
         L.bitsPerChannel = sampleCnt;
         L.bytesPerChannel = needBytes;
         L.blockSize = blockSize;
-        L.paddedLastBlock = (L.dataSize >= needData);
+        L.paddedLastBlock = paddedBytes <= L.dataSize / chNum;
         // ★ F16：DSF 也要校验"声明的数据区真的在文件里"。
         //   合法末块 padding（paddedLastBlock=true）与"文件被截断"必须区分开：
         //     · 按整块补齐 ⟹ 需要 blocks*ch*blockSize
         //     · 紧排（无补齐）⟹ 需要 fullBlocks*ch*blockSize + ch*remBytes
-        const uint64_t needActual = L.paddedLastBlock
-            ? needData
-            : fullBlocks * (uint64_t)chNum * blockSize + (uint64_t)chNum * remBytes;
-        if (fileBytes && L.dataOffset + needActual > fileBytes)
+        const uint64_t needActual = (L.paddedLastBlock ? paddedBytes : needBytes) * chNum;
+        if (fileBytes && (L.dataOffset > fileBytes || needActual > fileBytes - L.dataOffset))
             throw std::runtime_error("DSF 数据区被截断：头部声明每声道 " + std::to_string(needBytes) +
                                      " 字节，文件只剩 " + std::to_string(fileBytes > L.dataOffset
                                          ? fileBytes - L.dataOffset : 0) + " 字节");
@@ -724,7 +734,7 @@ public:
 class DsdPcmStream {
 public:
     DsdPcmStream() = default;
-    ~DsdPcmStream() { if (f_) std::fclose(f_); }
+    ~DsdPcmStream() { close(); }
     DsdPcmStream(const DsdPcmStream&) = delete;
     DsdPcmStream& operator=(const DsdPcmStream&) = delete;
 
@@ -752,8 +762,16 @@ public:
             dec_.push_back(std::make_unique<dsp::DsdDecimator>(cfg_));
         if(layout_.isDst){try{dst_=std::make_unique<DstDffReader>();dst_->open(path);}catch(const std::exception&e){if(errOut)*errOut=e.what();return false;}}
         if(layout_.isSacd){try{sacd_=std::make_unique<SacdReader>();sacd_->open(path);}catch(const std::exception&e){if(errOut)*errOut=e.what();return false;}}
-        f_ = dsd_detail::dsd_fopen(sacd_physical_path(path), L"rb", "rb");
-        if (!f_) { if (errOut) *errOut = "无法打开文件: " + path; return false; }
+        if (is_cloud_stream_path(path) && cloud_byte_source_opener()) {
+            cloud_ = cloud_byte_source_opener()(path, errOut);
+            if (!cloud_) {
+                if (errOut && errOut->empty()) *errOut = "无法打开网盘 DSD 流: " + path;
+                return false;
+            }
+        } else {
+            f_ = dsd_detail::dsd_fopen(sacd_physical_path(path), L"rb", "rb");
+            if (!f_) { if (errOut) *errOut = "无法打开文件: " + path; return false; }
+        }
         ch_ = layout_.channels;
         M_ = layout_.rate / outRate_;
         totalFrames_ = (size_t)(layout_.bitsPerChannel / M_);
@@ -767,15 +785,16 @@ public:
 
     void close() {
         if (f_) { std::fclose(f_); f_ = nullptr; }
+        cloud_.reset();
         dvd_.reset();
         dst_.reset();
         sacd_.reset();
         dec_.clear();
         pending_.clear();
-        curBit_ = 0; absFrames_ = 0; totalFrames_ = 0;
+        curBit_ = 0; pendStart_ = 0; totalFrames_ = 0;
         failed_ = false; failWhy_.clear();
     }
-    bool is_open() const { return f_ != nullptr || bool(dvd_); }
+    bool is_open() const { return f_ != nullptr || bool(cloud_) || bool(dvd_); }
     uint32_t rate() const { return outRate_; }
     int channels() const { return ch_; }
     size_t totalFrames() const { return totalFrames_; }
@@ -794,7 +813,7 @@ public:
     size_t read(size_t pos, size_t n, AudioBuffer& out) {
         if(dvd_)return dvd_->read(pos,n,out);
         out.rate = outRate_; out.channels = ch_; out.bits = 32; out.isFloat = false; out.raw.clear();
-        if (!f_ || ch_ <= 0 || n == 0 || pos >= totalFrames_) return 0;
+        if ((!f_ && !cloud_) || ch_ <= 0 || n == 0 || pos >= totalFrames_) return 0;
         if (failed_) return 0;                       // 已损坏：不再假装能读
         if (n > totalFrames_ - pos) n = totalFrames_ - pos;
         const uint64_t wantEnd = (uint64_t)pos + (uint64_t)n;
@@ -836,8 +855,7 @@ private:
         const uint64_t blockBits = (uint64_t)readBlock_ * 8ull;
         const uint64_t aligned = (bitIndex / blockBits) * blockBits;
         curBit_ = aligned;
-        absFrames_ = curBit_ / (uint64_t)M_;
-        pendStart_ = absFrames_;
+        pendStart_ = curBit_ / (uint64_t)M_;
         for (auto& d : dec_) d->reset();
         for (auto& v : pending_) v.clear();
     }
@@ -847,11 +865,16 @@ private:
     // 从文件读 thisBlock 字节到 scratch_（不足即判失败，绝不补零）
     bool read_exact(uint64_t src, size_t bytes, const char* what, uint64_t perChByte) {
         if (scratch_.size() < bytes) scratch_.resize(bytes, 0);
-        if (_fseeki64(f_, (long long)src, SEEK_SET) != 0) {
-            fail(std::string("DSD 流式读取失败：seek 到 ") + std::to_string(src) + " 失败（" + what + "）");
-            return false;
+        size_t got = 0;
+        if (cloud_) {
+            got = cloud_->readAt(src, scratch_.data(), bytes, true);
+        } else {
+            if (_fseeki64(f_, (long long)src, SEEK_SET) != 0) {
+                fail(std::string("DSD 流式读取失败：seek 到 ") + std::to_string(src) + " 失败（" + what + "）");
+                return false;
+            }
+            got = std::fread(scratch_.data(), 1, bytes, f_);
         }
-        const size_t got = std::fread(scratch_.data(), 1, bytes, f_);
         if (got < bytes) {
             fail(std::string("DSD 数据被截断：") + what + " 需要 " + std::to_string(bytes) +
                  " 字节，只读到 " + std::to_string(got) + " 字节（每声道声明 " +
@@ -862,7 +885,7 @@ private:
     }
 
     bool feed_next_block() {
-        if (!f_ || failed_) return false;
+        if ((!f_ && !cloud_) || failed_) return false;
         const uint64_t blockBytes = readBlock_;
         if (curBit_ / 8ull >= layout_.bytesPerChannel) return false;
         const uint64_t b = curBit_ / (blockBytes * 8ull);
@@ -916,14 +939,15 @@ private:
             }
         }
         curBit_ += (uint64_t)thisBlock * 8ull;
-        absFrames_ = curBit_ / (uint64_t)M_;
-        pendStart_ = absFrames_ - (uint64_t)pendCount();
+        // The first pending frame does not move when samples are appended.
+        // A partial final group can still produce one sample; read() clips to totalFrames_ beyond the declared frame count.
         return true;
     }
 
     std::unique_ptr<DstDffReader> dst_;
     std::unique_ptr<DvdAudioPcmStream> dvd_;
     std::unique_ptr<SacdReader> sacd_;
+    std::unique_ptr<CloudByteSource> cloud_;
     DsdFileLayout layout_;
     FILE* f_ = nullptr;
     uint32_t outRate_ = 0;
@@ -931,7 +955,6 @@ private:
     int ch_ = 0;
     uint32_t readBlock_ = 4096;
     uint64_t curBit_ = 0;        // 已喂给抽取器的位数（每声道）
-    size_t   absFrames_ = 0;     // 抽取器已产出的帧数
     size_t   totalFrames_ = 0;
     uint64_t pendStart_ = 0;     // pending_[c][0] 对应的绝对帧号
     dsp::IntegratorConfig cfg_;
@@ -986,6 +1009,7 @@ inline bool should_stream_decode(const std::string& path, double* decodedMb = nu
     if (!dsd_streamable(path, &mb, &whyLocal)) { if (why) *why = whyLocal; return false; }
     if (decodedMb) *decodedMb = mb;
     if (ext == ".iso") return true; // ISO packets are always decoded in bounded chunks.
+    if (is_cloud_stream_path(path) && cloud_byte_source_opener()) return true;
     if (mb <= s.thresholdMb) { if (why) *why = "解码后 " + std::to_string((long long)mb) + " MB 低于阈值"; return false; }
     return true;
 }

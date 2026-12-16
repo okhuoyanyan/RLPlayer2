@@ -55,14 +55,21 @@ namespace rta::meta {
 // records even when their literal spelling is identical to a broken file tag.
 inline void refresh_embedded_wav_text(const std::string& file, TrackMeta& tm) {
     if (tm.path != file) return;
+    bool needsRead = false;
     auto embedded = [&](const char* key, std::string& unused) -> std::string& {
         auto it = tm.fields.find(key);
-        if (it != tm.fields.end() && it->second.source == "tag") return it->second.value;
+        if (it != tm.fields.end() && it->second.source == "tag") {
+            needsRead = true;
+            return it->second.value;
+        }
         return unused;
     };
     std::string title, artist, album, genre;
-    native::recover_wav_text(file, embedded("title", title), embedded("artist", artist),
-                             embedded("album", album), embedded("genre", genre));
+    auto& existingTitle = embedded("title", title);
+    auto& existingArtist = embedded("artist", artist);
+    auto& existingAlbum = embedded("album", album);
+    auto& existingGenre = embedded("genre", genre);
+    if (needsRead) native::recover_wav_text(file, existingTitle, existingArtist, existingAlbum, existingGenre, true, true);
 }
 
 // ---------------------------------------------------------------------------

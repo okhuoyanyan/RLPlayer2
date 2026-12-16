@@ -5,6 +5,11 @@
 #pragma once
 #include <string>
 #include "ui_studio.h"
+#include "ui_cloud_qr.h"
+#include "ui_cloud_library.h"
+#include "ui_library_artwork.h"
+#include "ui_queue_drawer.h"
+#include "ui_mobile_remote.h"
 #include "ui_waveform.h"
 #include "ui_eq_console.h"
 #include "ui_listening_home.h"
@@ -55,12 +60,13 @@ var ADV = {
   // 房间校正自动应用（B3，2026-10-27）：1 = 播放时按当前布局自动挂 data\roomcorr\correction-<布局>.json。
   // 默认 1（用户原话「接上就是了」）；0 = 退回"只认手动 IR"的老行为。
   roomcorrauto: 1,
+  perfPower: 'off', perfCores: 'auto', perfIsolate: 0,
   eq: '', modorder: 5, modfamily: 'dsd', gpuvendor: 'auto', directsdm: 1, dsdKind: 'fir', dsdConv: 'narrow',
   // 输出后端与多声道
   // 261024-01 #9/#11：upnpDev = UPnP/DLNA 渲染器（设备描述 URL）；naaHost 自动发现填，
   // 手动框只是折叠兜底（用户原话：NAA 端点这个选项不应该出现，应该自动获取）。
   backend: 'wasapi', channels: 0, upnpDev: '',
-  upnpUpsample: 0, upnpForceRate: 0, upnpRateCeiling: 192000,
+  upnpUpsample: 0, upnpForceRate: 0, upnpRateCeiling: 192000, upnpDsdToPcm: 0,
   cleanup: 0, cleanupAuto: 1, cleanupStrength: .5, cleanupNoiseDb: -101.1,
   crossfeed: 0, crossfeedFreq: 700, crossfeedLevel: 12, dacbits: 0,
   trim0: 0, trim1: 0, trim2: 0, trim3: 0, trim4: 0, trim5: 0, trim6: 0, trim7: 0,
@@ -587,6 +593,7 @@ function i18nSetLang(code, persist) {
     i18nApplyRtl();
     applyI18n(document.body);
     if (typeof rlSyncHomeNavigation === 'function') rlSyncHomeNavigation();
+    if (typeof rlPaintMobileRemote === 'function') rlPaintMobileRemote();
     if (typeof rlSettingsRoute==='function' && S.view==='settings')rlSettingsRoute(false);
     if (typeof rlHomeActive === 'function' && rlHomeActive()) {
       rlPaintHome(); rlPaintQueue();
@@ -648,14 +655,29 @@ function fmtDate(sec) {
   return y + '-' + m + '-' + day;
 }
 // 从完整路径取「所在文件夹名」（队列列表用，比整条路径可读；评审 #8）
+function isUploadPath(p) {
+  return /(?:^|[\\/])uploads[\\/][0-9a-f]{16}-[0-9a-f]+-[^\\/]+$/i.test(String(p || ''));
+}
 function parentFolder(p) {
+  if (/\.cda$/i.test(p)) return '';
+  if (isUploadPath(p)) return '';
   var s = String(p || '').replace(/\\\\/g, '/');
   var segs = s.split('/').filter(function (x) { return !!x; });
   return segs.length >= 2 ? segs[segs.length - 2] : '';
 }
 function nam(p) {
   var s = String(p || ''), i = Math.max(s.lastIndexOf('/'), s.lastIndexOf(SEP));
-  return i >= 0 ? s.slice(i + 1) : s;
+  var name = i >= 0 ? s.slice(i + 1) : s;
+  if (/\.cda$/i.test(name)) {
+    var track = /([0-9]+)[^0-9]*\.cda$/i.exec(name);
+    if (track && +track[1] >= 1 && +track[1] <= 99)
+      return 'Track' + String(+track[1]).padStart(2, '0') + '.cda';
+  }
+  if (isUploadPath(s)) {
+    var um = /^[0-9a-f]{16}-[0-9a-f]+-(.+)$/i.exec(name);
+    if (um) return um[1];
+  }
+  return name;
 }
 function base(p) { return String(p || '').replace(/[/\\]+$/, ''); }
 function join(a, b) { return base(a) + SEP + b; }
@@ -713,7 +735,7 @@ function ensurePlaybackSettings() {
   playbackSettingsBlocked(); return false;
 }
 function updatePlaybackSettingsGate() {
-  ['vol', 'npVol', 'barVolInput', 'npVolInput', 'volFloor', 'npVolFloor'].forEach(function (id) {
+  ['vol', 'npVol', 'volKnobVal', 'npVolKnobVal', 'volFloor', 'npVolFloor', 'volZero', 'npVolZero'].forEach(function (id) {
     var e = D(id); if (!e) return;
     e.disabled = !PLAYBACK_SETTINGS.ready || isRawVolumeLocked();
     e.style.visibility = PLAYBACK_SETTINGS.ready ? '' : 'hidden';
@@ -724,7 +746,6 @@ function updatePlaybackSettingsGate() {
     D('volumePending').textContent=t(PLAYBACK_SETTINGS.ready&&isRawVolumeLocked()?'设备调音':'音量尚未读取');
     D('volumePending').title=isRawVolumeLocked()?rawVolumeMessage():'';
   }
-  if (D('barVolDb')) D('barVolDb').hidden = !PLAYBACK_SETTINGS.ready;
   ['volKnob','npVolKnob'].forEach(function(id){var e=D(id);if(!e)return;var locked=!PLAYBACK_SETTINGS.ready||isRawVolumeLocked();e.dataset.locked=String(locked);e.tabIndex=locked?-1:0;e.setAttribute('aria-disabled',String(locked));});
   if (D('volFloor') && (!PLAYBACK_SETTINGS.ready || isRawVolumeLocked())) D('volFloor').disabled = true;
   if (D('npVolLab') && !PLAYBACK_SETTINGS.ready) D('npVolLab').textContent = t('音量尚未读取');
@@ -751,6 +772,9 @@ function apiRaw(u, body) {
   if (ctrl) opt.signal = ctrl.signal;
   // Enrichment owns a 20s server budget; let its explicit result reach the UI.
   var requestTimeout = /^\/api\/workbench\/(?:apply|profile|eqpresets)(?:\?|$)/.test(u) ? 35000 : (/^\/api\/enrich(?:\?|$)/.test(u) ? 22000 : 8000);
+  if (u.indexOf('/api/cover/observe?file=rlcloud%3A%2F%2F') === 0) requestTimeout = 30000;
+  if (u.indexOf('/api/cloudcore/prepare?') === 0) requestTimeout = 610000;
+  if (u === '/api/cloudcore/config') requestTimeout = 100000;
   var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, requestTimeout);
   return fetch(u, opt).then(function (r) {
     if (!r.ok) {
@@ -803,11 +827,11 @@ function apiRaw(u, body) {
         用户每保存一次设置，在线整理就被关掉一次（AI 入口随之整块消失）。
    所以这里需要一个真正发 GET 的最小封装，专门给读端点用。
    只给 /api/settings 用（其它读端点 POST 正常，handler 不看 method）。 */
-function apiGetRaw(u) {
+function apiGetRaw(u, timeoutMs) {
   var ctrl = (typeof AbortController != 'undefined') ? new AbortController() : null;
   var opt = {};
   if (ctrl) opt.signal = ctrl.signal;
-  var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 8000);
+  var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs || 8000);
   return fetch(u, opt).then(function (r) {
     if (!r.ok) {
       var err = new Error('HTTP ' + r.status);
@@ -836,7 +860,16 @@ function apiGetRaw(u) {
 //   · 非幂等动作默认**不重试**，并把"结果未知"如实反馈给调用方（err.uncertain=true），
 //     由 UI 提示用户而不是替用户猜；
 //   · 需要重试时调用方显式传 {retry:true}（例如服务端已支持幂等键的场景）。
+var upnpDsdModeSave = null;
+var upnpDsdModeGeneration = 0;
 function api(u, body, opts) {
+  var pendingMode = upnpDsdModeSave;
+  if (pendingMode && /^\/api\/(?:play|lib\/play|skip)(?:\?|$)/.test(u)) {
+    return pendingMode.then(function (saved) {
+      if (upnpDsdModeSave || saved) return api(u, body, opts);
+      return {ok:false,error:t('保存失败')};
+    });
+  }
   var o = opts || {};
   if (/^\/api\/(?:workbench\/(?:apply|profile|eqpresets)|preset\/apply|peq(?:\/preset)?|opra\/apply)(?:\?|$)/.test(u) && !o.parameterTransport) {
     var kind=rlSettingsFence.kind(u,body);
@@ -903,7 +936,7 @@ function rlShaperSummary(j, c) {
   return text;
 }
 function rlRefreshShaperGuidance() {
-  var targets = ['rlStudioShaperHint','sp_shaper_hint'].map(D).filter(Boolean);
+  var targets = ['rlStudioShaperHint','rlFbShaperHint','sp_shaper_hint'].map(D).filter(Boolean);
   if (!targets.length) return;
   var c = rlShaperConditions(), key = JSON.stringify(c) + '/' + (typeof I18N !== 'undefined' ? I18N.lang : 'zh');
   targets = targets.filter(function(el){return el.dataset.shaperKey !== key;});
@@ -1388,21 +1421,78 @@ function head(title, subtitle, toolsHtml) {
   D('tools').innerHTML = toolsHtml || '';
 }
 
+/* ---------------- 浏览位置 ---------------- */
+var rlBrowsePage = null;
+
+function rlBrowsePosition() {
+  var main = D('list').closest('.main');
+  if (!main) return null;
+  var items = D('list').querySelectorAll('[data-browse-key]');
+  var position = {top:main.scrollTop,count:items.length};
+  if (position.top === 0) return position;
+  var viewport = main.getBoundingClientRect();
+  for (var item of items) {
+    var rect = item.getBoundingClientRect();
+    if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
+      position.key = item.dataset.browseKey;
+      position.offset = rect.top - viewport.top;
+      break;
+    }
+  }
+  return position;
+}
+
+function rlBrowseRestore(position) {
+  var main = D('list').closest('.main');
+  if (!main) return;
+  var top = position ? position.top : 0;
+  if (position && position.key !== undefined) {
+    var items = D('list').querySelectorAll('[data-browse-key]');
+    for (var item of items) {
+      if (item.dataset.browseKey !== position.key) continue;
+      top = main.scrollTop + item.getBoundingClientRect().top - main.getBoundingClientRect().top - position.offset;
+      break;
+    }
+  }
+  main.scrollTop = top;
+}
+
+function rlBrowseLeave() {
+  if (rlBrowsePage && rlBrowsePage.ready && S.view === rlBrowsePage.view) {
+    rlBrowsePage.position = rlBrowsePosition();
+    if (S.view === 'tracks') rlBrowsePage.loaded = (S.currentTracks || []).length;
+  }
+  rlBeforeNowPlaying = null;
+  rlBrowsePage = null;
+}
+
+function rlBrowseBegin(page) {
+  rlBrowseLeave();
+  rlBrowsePage = page;
+  page.ready = false;
+  clearTimeout(searchTimer);
+  searchTimer = 0;
+  rlBrowseRestore(null);
+}
+
+function rlBrowseCommit(page) {
+  if (rlBrowsePage !== page || page.ready) return;
+  rlBrowseRestore(page.position);
+  page.ready = true;
+}
+
+function rlBrowseSearch(query) {
+  if (D('q') && D('q').value !== query) D('q').value = query;
+  updateSearchClearBtn();
+}
+
+function rlBrowseTrackKey(track) {
+  return JSON.stringify([track.path, track.cs ?? -1, track.ce ?? -1]);
+}
+
 /* ---------------- 专辑视图 ---------------- */
-// 封面一律尝试加载：拿不到就让 img 自己消失，后面的首字母占位露出来。
-// （早期用 cv 标记决定是否请求，结果「扫描时没识别出封面」就永远不显示了）
-// 封面加载失败后的有限重试（见 albumCardHtml 里的注释）
-function covRetry(im) {
-  var n = parseInt(im.getAttribute('data-rt') || '0', 10);
-  if (n >= 3) { im.style.display = 'none'; return; }
-  im.setAttribute('data-rt', String(n + 1));
-  setTimeout(function () {
-    var u;
-    try { u = new URL(im.src, location.href); } catch (e) { im.style.display = 'none'; return; }
-    u.searchParams.set('_r', String(Date.now()));
-    im.style.display = '';
-    im.src = u.href;
-  }, 700 * (n + 1));
+function albumArtist(a) {
+  return (a && (a.artistDisplay || a.artist)) || '未知艺术家';
 }
 function albumIdentityLabel(a) {
   var source = a && (a.albumIdentitySource || a.identitySource);
@@ -1410,124 +1500,85 @@ function albumIdentityLabel(a) {
   if (source === 'legacy_unknown') return t('来源待核实');
   return '';
 }
+function watchAlbumTileCovers(cards,first) {
+  var scope = first ? rlArtStart('albums') : rlArtScope;
+  cards.forEach(function(card) {
+    var album = S.albums[Number(card.dataset.i)];
+    if (album) rlArtWatch(scope,'album',card.querySelector('img'),album.k,album);
+  });
+}
 function albumCardHtml(a, i) {
   return '<div class=card data-i=' + i + '>' +
-    // 2026-10-26（261026-02 #3）：封面端点现在**找不到就 404**（不再回 1x1 占位图），
-    // 所以 onerror 必须是"隐藏 <img>、露出底下的首字母"，而不是让格子空着。
     '<div class=cv>' +
       '<div class=ph>' + esc((a.name || '?').slice(0, 1).toUpperCase()) + '</div>' +
-      // 2026-11-02（用户反馈「封面有时刷得出来有时候刷不出来，很随机」）：
-      //   服务端对并发抽图做了限流，抢不到槽位的请求会立刻 404（保护页面不被拖死）。
-      //   旧实现 onerror 直接隐藏，这一格就再也不重试了 ⟹ 看起来"随机缺图"。
-      //   现在：失败后按 0.7s / 1.4s / 2.1s 退避重试 3 次（带 cache-busting），仍失败才露首字母。
-      '<img data-album-key="' + esc(a.k) + '"' + (a.cv ? ' src="/api/lib/cover?k=' + encodeURIComponent(a.k) + '"' : '') +
-      ' loading=lazy alt="" onerror="covRetry(this)">' +
+      '<img class=rl-library-art data-album-key="' + esc(a.k) + '" alt="">' +
       '<div class=pl><svg width=13 height=13 viewBox="0 0 24 24" fill=#fff><path d="M8 5v14l11-7z"/></svg></div>' +
     '</div>' +
     '<div class=nm title="' + esc(a.name) + '">' + esc(a.name) + '</div>' +
-    '<div class=ar title="' + esc(a.artist) + '">' + (albumIdentityLabel(a) ? esc(albumIdentityLabel(a)) + ' · ' : '') + esc(a.artist || '未知艺术家') +
+    '<div class=ar title="' + esc(albumArtist(a)) + '">' + (albumIdentityLabel(a) ? esc(albumIdentityLabel(a)) + ' · ' : '') + esc(albumArtist(a)) +
       (a.year ? '  \u00b7  ' + a.year : '') + (a.sr ? '  \u00b7  ' + fmtTag(a.sr, a.bits) : '') + '</div>' +
+    '<div class=album-source-badges>' + sourceBadgeHtml(a, 'local') + '</div>' +
     '</div>';
 }
-// 2026-10-26（261026-02 #3）：封面抓取要有**看得见的进度**，并且进库页自动开跑。
-// 后端：POST /api/lib/cover/prefetch（副作用）· GET /api/lib/cover/progress → {running,done,total,hit,miss,fail}
-var COVP = { timer: 0, cacheTimer: 0, cacheDeadline: 0 };
-function startCoverPrefetch() {
-  api('/api/lib/cover/prefetch', '').then(function (j) {
-    if (j && j.ok && j.queued) toast(tf('正在抓取封面：共 {0} 张缺图', [j.queued]));
-    // 2026-10-26 (261026-05): always poll while the backend is running.
-    // Previously polling only started when THIS call queued something, so a job started
-    // elsewhere (prefetch?all=1, or a still-running batch) finished without repainting the grid,
-    // leaving covers blank even though the server had them.
-    if (j && j.ok && j.running) pollCoverProgress();
-  }).catch(function () { });
+var rlLibraryGridObserver = null;
+function rlStopLibraryGrid(){
+  if(rlLibraryGridObserver){rlLibraryGridObserver.disconnect();rlLibraryGridObserver=null;}
 }
-// 刷新图片时保留当前视图和搜索；当前歌曲也可能刚获得封面。
-// Cache completion is independent of online-prefetch progress (e.g. local tag
-// extraction). Observe missing artwork briefly without restarting any provider.
-function stopCachedCoverImages() {
-  if (COVP.cacheTimer) clearInterval(COVP.cacheTimer);
-  COVP.cacheTimer = 0;
-}
-window.addEventListener('pagehide', stopCachedCoverImages);
-function watchCachedCoverImages() {
-  stopCachedCoverImages();
-  COVP.cacheDeadline = Date.now() + 60000;
-  COVP.cacheTimer = setInterval(function () {
-    if ((S.view !== 'albums' && S.view !== 'album') || Date.now() >= COVP.cacheDeadline) {
-      stopCachedCoverImages(); return;
-    }
-    refreshCoverImages(true);
-  }, 2000);
-}
-function refreshCoverImages(cacheOnly) {
-  if (!cacheOnly) refreshCurrentCover();
-  if (S.view !== 'albums' && S.view !== 'album') return;
-  var view = S.view, album = S.album;
-  // Retry only the track's own cache URL. A negative lookup must not prevent a
-  // later local/cache result, nor cause another online lookup on each retry.
-  Array.prototype.forEach.call(document.querySelectorAll('#list img[data-song-index]'), function (im) {
-    var item = im.songArtwork;
-    if (!item || !item.current() || !item.visible || !item.missing || item.cacheLoading) return;
-    item.cacheLoading = true;
-    im.src = item.url + '&_cov=' + Date.now();
-  });
-  var images = Array.prototype.filter.call(document.querySelectorAll('#list img[data-album-key]'), function (im) {
-    return !im.getAttribute('src') || im.style.display === 'none';
-  });
-  if (!images.length) return;
-  api('/api/lib/albums').then(function (j) {
-    if (!j || !j.ok || S.view !== view || (view === 'album' && S.album !== album)) return;
-    var available = new Set((j.albums || []).filter(function (a) { return a.cv; }).map(function (a) { return a.k; }));
-    Array.prototype.forEach.call(images, function (im) {
-      if (!im.isConnected || !available.has(im.dataset.albumKey)) return;
-      if (im.getAttribute('src') && im.style.display !== 'none') return;
-      im.style.display = '';
-      im.setAttribute('data-rt', '0');
-      im.src = '/api/lib/cover?k=' + encodeURIComponent(im.dataset.albumKey) + '&_cov=' + Date.now();
-    });
-  }).catch(function () {});
-}
-function pollCoverProgress() {
-  if (COVP.timer) return;
-  COVP.lastHit = -1;
-  COVP.timer = setInterval(function () {
-    api('/api/lib/cover/progress').then(function (g) {
-      if (!g || !g.ok) return;
-      var el = D('covProg');
-      if (el) { el.style.display = 'flex'; el.textContent = tf('封面 {0}/{1}（命中 {2}）', [(g.done || 0), (g.total || 0), (g.hit || 0)]); }
-      // 2026-11-01（紧急）：后台每补到新图就**立刻**把网格里缺图的格子重指一次，
-      // 不等整批跑完。否则 178 张要跑几分钟，用户在这几分钟里只看到首字母。
-      if (g.running && (g.hit || 0) > (COVP.lastHit || 0)) {
-        COVP.lastHit = g.hit || 0;
-        refreshCoverImages();
-      }
-      if (!g.running) {
-        clearInterval(COVP.timer); COVP.timer = 0;
-        if (el && g.done > 0) setTimeout(function () { el.style.display = 'none'; }, 2500);
-        if (g.hit > 0) {
-          toast(tf('封面已补齐 {0} 张', [g.hit]));
-          refreshCoverImages();
-        }
-      }
-    }).catch(function () { });
-  }, 700);
+function rlRenderLibraryGrid(items, attributes, prefix, label, makeCard, bindCard, after, current, previousCount){
+  rlStopLibraryGrid();
+  var list=D('list');
+  list.innerHTML=prefix+'<div class=grid id=libraryGridCards '+attributes+'></div>'+
+    '<div class=cloud-library-toolbar style="padding:0 22px 22px"><button type=button id=libraryGridMore class=btn>'+
+    esc(t(label))+'</button></div>';
+  var grid=D('libraryGridCards'), more=D('libraryGridMore'), rendered=0;
+  function append(){
+    if(!current()||!grid.isConnected||rendered>=items.length)return;
+    var start=rendered, end=Math.min(start ? start+48 : Math.max(48,previousCount || 0),items.length), html='';
+    for(var i=start;i<end;++i) html+=makeCard(items[i],i);
+    grid.insertAdjacentHTML('beforeend',html);
+    var batch=[];
+    for(var i=start;i<end;++i){var card=grid.children[i];bindCard(card,items[i],i);batch.push(card);}
+    rendered=end;
+    if(after)after(batch,start===0);
+    if(rendered===items.length){more.parentElement.hidden=true;rlStopLibraryGrid();}
+  }
+  more.onclick=append;
+  append();
+  if(rendered<items.length&&typeof IntersectionObserver==='function'){
+    rlLibraryGridObserver=new IntersectionObserver(function(entries){
+      if(entries.some(function(item){return item.isIntersecting;}))append();
+    },{root:list.closest('.main'),rootMargin:'0px 0px 384px 0px'});
+    rlLibraryGridObserver.observe(more);
+  }
 }
 
-var albumListRequest = 0;
-function loadAlbums(q, title) {
-  if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('albums');
-  stopCachedCoverImages();
+var albumListRequest = 0, rlLastAlbums = null;
+function loadAlbums(q, title, keepPosition, resume) {
+  var browse = rlBrowsePage;
+  if (!keepPosition) {
+    browse = rlLastAlbums = resume || {view:'albums',query:q || '',title:title};
+    rlBrowseBegin(browse);
+    rlBrowseSearch(browse.query);
+  }
+  if(!keepPosition && typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('albums');
+  if (!keepPosition && typeof rlArtStop === 'function') rlArtStop();
   var request = ++albumListRequest;
   S.view = 'albums';
-  startCoverPrefetch();     // 进库页就开跑（没有缺图时后端立即返回 queued=0）
-  head(title || '专辑', '加载中…', '');
-  api('/api/lib/albums?q=' + encodeURIComponent(q || '')).then(function (j) {
+  S.albumsQuery = q || '';
+  S.albumsTitle = title;
+  S.albumsSubset = false;
+  if (!keepPosition) {
+    head(title || '专辑', '加载中…', '');
+    D('list').innerHTML = '<div class=empty role=status>' + esc(t('加载中…')) + '</div>';
+  }
+  return api('/api/lib/albums?q=' + encodeURIComponent(q || '')).then(function (j) {
     if (!q && request === albumListRequest && j && Array.isArray(j.albums) && typeof rlPaintShelf === 'function') {
       rlHomeAlbums = j.albums.slice(0,3);
       rlPaintShelf();
     }
     if (S.view !== 'albums' || request !== albumListRequest) return;
+    if (!j || j.ok === false) throw Error(j && j.error || t('无法加载专辑'));
+    var position = keepPosition && browse && browse.ready ? rlBrowsePosition() : browse && browse.position;
     S.albums = j.albums || [];
     if (!S.albums.length) {
       head(title || '专辑', '0 张', '');
@@ -1545,30 +1596,29 @@ function loadAlbums(q, title) {
       D('list').innerHTML = emptyH;
       if (D('bEmptyAddRoot')) D('bEmptyAddRoot').onclick = function () { rlOpenDailyTask('library'); };
       if (D('bEmptyScan')) D('bEmptyScan').onclick = function () { D('bScan').click(); };
+      if (browse) rlBrowseCommit(browse);
+      if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('albums',j);
       return;
     }
     head(title || '专辑', S.albums.length + ' 张专辑', '');
-    var h = '<div class=grid>';
-    S.albums.forEach(function (a, i) {
-      h += albumCardHtml(a, i);
-    });
-    h += '</div>';
-    D('list').innerHTML = h;
-    watchCachedCoverImages();
-    Array.prototype.forEach.call(D('list').querySelectorAll('.card'), function (e) {
-      var a = S.albums[+e.dataset.i];
-      e.onclick = function (ev) {
-        if (ev.target.closest && ev.target.closest('.pl')) { playAlbum(a.k, 0); ev.stopPropagation(); return; }
+    var anchor = position && position.key !== undefined ? S.albums.findIndex(function(a){return String(a.k) === position.key;}) : -1;
+    var count = Math.max(position ? position.count : 0, Math.ceil((anchor + 1) / 48) * 48);
+    rlRenderLibraryGrid(S.albums,'','','加载更多专辑',albumCardHtml,function(e,a){
+      e.dataset.browseKey = a.k;
+      bindLibraryDrag(e,{type:'album',key:a.k});
+      e.onclick=function(ev){
+        if(ev.target.closest&&ev.target.closest('.pl')){playAlbum(a.k,0);ev.stopPropagation();return;}
         openAlbum(a.k);
       };
-      e.oncontextmenu = function (ev) { ev.preventDefault(); enqueueAlbum(a.k); };
-    });
-    // 2026-10-29（#2）：曲库渲染完就开始后台预热艺术家头像。
-    // 不放在 loadArtists 里，是因为用户可能一直在专辑页——那样头像永远不会被抓。
-    artaWarmSoon();
+      e.oncontextmenu=function(ev){ev.preventDefault();enqueueAlbum(a.k);};
+    },watchAlbumTileCovers,function(){return S.view==='albums'&&request===albumListRequest;},
+    count);
+    if (browse && browse.ready) rlBrowseRestore(position);
+    else if (browse) rlBrowseCommit(browse);
+    if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('albums',j);
   }).catch(function (e) {
-    if (S.view === 'albums' && request === albumListRequest)
-      renderPanelError('albums', function () { loadAlbums(q, title); }, e);
+    if (!keepPosition && S.view === 'albums' && request === albumListRequest)
+      renderPanelError('albums', function () { loadAlbums(q, title, false, browse); }, e);
   });
 }
 
@@ -2076,93 +2126,54 @@ function syncAlbPlayAllBtn() {
   }
 }
 
-var albumArtwork = { generation: 0, observer: null, queue: [], active: 0 };
-function stopAlbumArtwork() {
-  stopCachedCoverImages();
-  albumArtwork.generation++;
-  albumArtwork.queue = [];
-  if (albumArtwork.observer) albumArtwork.observer.disconnect();
-  albumArtwork.observer = null;
+function watchAlbumArtwork(album) {
+  var scope = rlArtStart('album');
+  rlArtWatch(scope,'album',D('list').querySelector('.ahead img'),album.k,album);
+  D('list').querySelectorAll('img[data-song-index]').forEach(function(im) {
+    var track = album.tracks[Number(im.dataset.songIndex)];
+    if (track) rlArtWatch(scope,'track',im,track.path,track);
+  });
 }
-function pumpAlbumArtwork() {
-  while (albumArtwork.active < 2 && albumArtwork.queue.length) {
-    var item = albumArtwork.queue.shift();
-    if (item.visible && item.current() && META.on) item.lookup();
-    else item.queued = false;
+var albumOpenRequest = 0, rlAlbumReturn = null;
+function rlReturnToAlbums() {
+  var browse = rlAlbumReturn || rlLastAlbums;
+  setView('albums');
+  if (browse && browse.artist !== undefined) {
+    S.albums = browse.albums;
+    renderAlbumSubset(browse.artist, browse);
+  } else {
+    loadAlbums(browse ? browse.query : '', browse && browse.title, false, browse);
   }
 }
-function bindAlbumArtwork(album) {
-  var generation = albumArtwork.generation;
-  var observer = new IntersectionObserver(function (entries) {
-    entries.forEach(function (entry) {
-      var item = entry.target.songArtwork;
-      item.visible = entry.isIntersecting;
-      if (!item.visible || !item.current()) return;
-      if (!item.started) {
-        item.started = true;
-        entry.target.src = item.url;
-      } else item.schedule();
-    });
-  });
-  albumArtwork.observer = observer;
-  Array.prototype.forEach.call(D('list').querySelectorAll('img[data-song-index]'), function (im) {
-    var track = album.tracks[Number(im.dataset.songIndex)];
-    if (!track || !track.path) return;
-    var file = encodeURIComponent(track.path);
-    var item = { url: '/api/cover?file=' + file, visible: false, missing: false, queued: false };
-    im.songArtwork = item;
-    item.current = function () {
-      return im.isConnected && generation === albumArtwork.generation && S.view === 'album' && S.album === album;
-    };
-    item.schedule = function () {
-      if (!item.missing || item.queued || !item.visible || !item.current() || !META.on) return;
-      item.queued = true;
-      albumArtwork.queue.push(item);
-      pumpAlbumArtwork();
-    };
-    item.lookup = function () {
-      albumArtwork.active++;
-      var deadline = Date.now() + 60000;
-      function done() { albumArtwork.active--; pumpAlbumArtwork(); }
-      function poll() {
-        if (!item.current() || !item.visible || !META.on) { item.queued = false; done(); return; }
-        api('/api/cover/lookup?file=' + file, '').then(function (j) {
-          if (item.current() && j && j.ok) {
-            if (j.hasCover && typeof j.coverUrl === 'string' && j.coverUrl.indexOf('/api/cover?') === 0 &&
-                new URL(j.coverUrl, location.href).searchParams.get('file') === track.path) {
-              im.src = j.coverUrl;
-            } else if (j.pending && item.visible && META.on && Date.now() < deadline) {
-              setTimeout(poll, Math.max(500, Math.min(2500, j.retryAfterMs || 1000)));
-              return;
-            }
-          }
-          done();
-        }, done);
-      }
-      poll();
-    };
-    im.onload = function () { item.cacheLoading = false; item.missing = false; im.style.visibility = 'visible'; };
-    im.onerror = function () { item.cacheLoading = false; im.style.visibility = 'hidden'; item.missing = true; item.schedule(); };
-    observer.observe(im);
-  });
-  watchCachedCoverImages();
-}
 function openAlbum(k) {
+  if (S.view !== 'album') rlAlbumReturn = S.view === 'albums' ? rlBrowsePage : null;
+  var browse = rlBrowsePage && rlBrowsePage.view === 'album' && rlBrowsePage.key === k
+    ? rlBrowsePage : {view:'album',key:k};
+  rlBrowseBegin(browse);
   if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('album');
-  // 261024-05 #T2：打开另一张专辑 = 离开上一张 → 先停掉它的曲目预取队列（含在飞轮询）
   albPrefStop();
-  var artworkGeneration = albumArtwork.generation;
+  rlArtStop();
+  rlStopLibraryGrid();
+  var request = ++albumOpenRequest;
   S.view = 'album';
-  // 从聆听室点专辑卡时也要把右栏/导航切回浏览态；否则 noq 会把队列永久藏住。
+  S.album = null;
+  function current() { return S.view === 'album' && request === albumOpenRequest; }
+  function fail(error) {
+    if (!current()) return;
+    renderPanelError('album',function(){openAlbum(k);},error);
+    if (error && error.message) D('panelRetryBtn').previousElementSibling.textContent = error.message;
+  }
+  var hinted = (S.albums || []).find(function(album){return album.k === k;});
+  head(hinted ? hinted.name : '专辑','正在加载曲目…','<button class=btn id=bBackAlbums>← 返回专辑</button>');
+  D('bBackAlbums').onclick = rlReturnToAlbums;
+  D('list').innerHTML = '<div class=empty role=status>' + esc(t('正在加载曲目…')) + '</div>';
   D('app').classList.remove('noq');applyRTab(false);
   api('/api/lib/album?k=' + encodeURIComponent(k)).then(function (j) {
-    if (S.view !== 'album' || artworkGeneration !== albumArtwork.generation) return;
-    if (!j.ok) { toast(j.error || '打不开专辑'); return; }
+    if (!current()) return;
+    if (!j || !j.ok) { fail(new Error((j && j.error) || t('打不开专辑'))); return; }
     S.album = j;
     // 2026-10-26：封面 404 时不要留一块纯色空框 —— 用 <img> + 首字母底层（与列表页一致）
-    var cv = "";
-    var sub = [];
-    if (j.artist) sub.push(esc(j.artist));
+    var sub = [esc(albumArtist(j))];
     if (j.year) sub.push(j.year);
     // 261024-02 #3：总时长 = 本地曲目时长之和（后端 /api/lib/album 的 dur 就是 Σ 本地曲目），
     // 用 1:05:24 形式；AI 不再参与时长计算。
@@ -2176,16 +2187,16 @@ function openAlbum(k) {
     var albPlayTitle = isThisPlaying ? (S.paused ? '继续播放专辑' : '暂停播放') : '播放整张专辑';
     var h = '<div class=ahead><div class=cv style="position:relative">' +
             '<div class=ph>' + esc((j.name || '?').slice(0, 1).toUpperCase()) + '</div>' +
-            '<img data-album-key="' + esc(j.k) + '"' + (j.cv ? ' src="/api/lib/cover?k=' + encodeURIComponent(j.k) + '"' : '') +
-            ' alt="" onerror="this.style.display=\'none\'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit">' +
+            '<img class=rl-library-art data-album-key="' + esc(j.k) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit">' +
             '</div><div class=info>' +
             '<div class=kind>' + esc(albumIdentityLabel(j) || 'ALBUM') + '</div><h1 title="' + esc(j.name) + '">' + esc(j.name) + '</h1>' +
-            '<div class=sub>' + sub.join(' \u00b7 ') + '</div>' +
+            '<div class=sub>' + sub.join(' \u00b7 ') + ' ' + sourceBadgeHtml(j, 'local') + '</div>' +
             '<button class="btn pri" id=albPlayAll aria-label="播放整张专辑" title="' + albPlayTitle + '">' + albPlayText + '</button> ' +
             '<button class=btn id=aAdd>加入队列</button> ' +
             // 2026-10-26（261026-02 #3）：找不到封面的专辑（同人自出版，全网没有）允许用户自己挑一张图，
             // 存进 covercache（**不动音乐文件**）——这是把「99%」补到 100% 的人工通道。
             '<button class=btn id=aSetCover title="为这张专辑指定一张封面图（存到本地缓存，不改动音乐文件）">设置封面</button> ' +
+            '<button class=btn id=aInheritCover title="将这张专辑的封面应用到全部曲目">继承封面</button> ' +
             '<input type=file id=aCoverFile accept="image/*" style="display:none"> ' +
             '<button class=btn id=aShuf>随机播放</button>' +
             '</div></div>';
@@ -2206,7 +2217,8 @@ function openAlbum(k) {
            '<div class=n>' + (t.n || (i + 1)) + '</div>' +
            favIconHtml(t.path, isFav) +
            '<div class="tt album-song-title" title="' + esc(t.title) + '"><span class=album-song-art>' +
-           '<img alt="" data-song-index="' + i + '"></span><span class=album-song-label>' + esc(t.title) + '</span></div>' +
+           '<img class=rl-library-art alt="" data-song-index="' + i + '"></span>' + sourceBadgeHtml(t, 'local') +
+           '<span class=album-song-label>' + esc(t.title) + '</span></div>' +
            '<div class=ar title="' + esc(t.artist || j.artist) + '">' + esc(t.artist || j.artist) + '</div>' +
            // P2（261027-05 A4）：专辑页曲目行也标多声道 —— /api/lib/album 的 tracks 带 ch 字段
            '<div class=bd>' + fmtTag(t.sr, t.bits, t.ch) + '</div>' +
@@ -2228,9 +2240,9 @@ function openAlbum(k) {
            '</div>';
     }
     D('list').innerHTML = h;
-    bindAlbumArtwork(j);
+    watchAlbumArtwork(j);
     head(j.name, j.tracks.length + ' 首', '<button class=btn id=bBackAlbums title="返回专辑列表" aria-label="返回专辑列表">← 返回专辑</button>');
-    if (D('bBackAlbums')) D('bBackAlbums').onclick = function () { loadAlbums(); };
+    if (D('bBackAlbums')) D('bBackAlbums').onclick = rlReturnToAlbums;
 
     if (aiSummaryOn()) {
       var albK = String(j.k);
@@ -2238,7 +2250,7 @@ function openAlbum(k) {
       // #3：本地曲库是时长的唯一真相源；AI 的「时长」「曲目列表」一律不采信
       var albOpts = { local: { '时长': fmtDurLong(localTotal) }, drop: { '曲目列表': 1 } };
       var albUrl = '/api/entity/summary?kind=release&name=' + encodeURIComponent(j.name) +
-                   '&artist=' + encodeURIComponent(j.artist || '') + '&lang=zh';
+                   '&artist=' + encodeURIComponent(j.artistDisplay || j.artist || '') + '&lang=zh';
       var renderAlbumSummary = function (s) {
         var el = D('albumSummary');
         if (!el || el.dataset.k !== albK) return;   // 异步回来时已切到别的专辑 → 丢弃
@@ -2286,6 +2298,22 @@ function openAlbum(k) {
     D('aShuf').onclick = function () { playAlbum(j.k, Math.floor(Math.random() * j.tracks.length)); };
     // 2026-10-26（261026-02 #3）：人工补封面（同人自出版专辑全网无图时的唯一出路；存 covercache，不动音乐文件）
     if (D('aSetCover')) D('aSetCover').onclick = function () { D('aCoverFile').click(); };
+    if (D('aInheritCover')) D('aInheritCover').onclick = function () {
+      var button = this;
+      askConfirm({title:t('继承专辑封面'),ok:t('应用到全部曲目'),
+        text:tf('将《{0}》的封面应用到全部 {1} 首曲目，包括已手动设置封面的曲目。之后仍可逐首恢复自动封面或重新选择。',[j.name,(j.tracks || []).length]),
+        onOk:function () {
+          button.disabled = true;
+          api('/api/lib/cover/inherit?k=' + encodeURIComponent(j.k), '').then(function (r) {
+            if (!r || !r.ok) throw new Error((r && r.error) || t('未知原因'));
+            toast(tf('已将专辑封面应用到 {0} 首曲目', [r.updated || 0]));
+            refreshCurrentCover();
+            j.tracks.forEach(function(track){rlArtForget('track',track.path,track.cs);});
+            if (current()) openAlbum(j.k);
+          }).catch(function (e) { toast(tf('继承失败：{0}', [e.message || t('网络错误')])); })
+            .finally(function () { button.disabled = false; });
+        }});
+    };
     if (D('aCoverFile')) D('aCoverFile').onchange = function (ev) {
       var f = ev.target.files && ev.target.files[0];
       if (!f) return;
@@ -2294,7 +2322,10 @@ function openAlbum(k) {
       x.onload = function () {
         try {
           var r = JSON.parse(x.responseText);
-          if (r && r.ok) { toast('封面已设置'); refreshCurrentCover(); openAlbum(j.k); }
+          if (r && r.ok) {
+            toast('封面已设置'); refreshCurrentCover(); rlArtForget('album',j.k);
+            if (current()) openAlbum(j.k);
+          }
           else { toast(tf('设置失败：{0}', [((r && r.error) || '未知原因')])); }
         } catch (e) { toast('设置失败：响应无法解析'); }
       };
@@ -2308,6 +2339,9 @@ function openAlbum(k) {
       };
     });
     Array.prototype.forEach.call(D('list').querySelectorAll('.trow'), function (e) {
+      var dragged = (j.tracks || [])[+e.dataset.i] || {};
+      e.dataset.browseKey = rlBrowseTrackKey(dragged);
+      bindLibraryDrag(e,{type:'track',key:dragged.path,cs:dragged.cs,ce:dragged.ce});
       e.onclick = function (ev) {
         if (ev.target.closest && ev.target.closest('.fav-btn')) return;
         if (ev.target.closest && ev.target.closest('.add-btn')) {
@@ -2330,9 +2364,8 @@ function openAlbum(k) {
         showTrackMenu(ev.clientX, ev.clientY, tk);
       };
     });
-  }).catch(function (e) {
-    renderPanelError('album', function () { openAlbum(k); }, e);
-  });
+    rlBrowseCommit(browse);
+  }).catch(fail);
 }
 
 /* ---------------- 261024-04 #7：专辑页后台整理（曲目级 summary 预取） ----------------
@@ -2359,7 +2392,6 @@ function albumTrackUrl(t, alb) {
 // 用户原话：「只在单曲播放页面才预取本曲所属的专辑，不是全部专辑」——专辑页的"整张"只能指
 // **当前打开的这张**，绝不能把上一张的待办带进下一张。
 function albPrefStop() {
-  stopAlbumArtwork();
   ALBPREF.live.v = 0;                    // 在飞请求的轮询/回调全部失效
   ALBPREF.gen++;
   ALBPREF.key = ''; ALBPREF.total = 0; ALBPREF.allTotal = 0; ALBPREF.done = 0; ALBPREF.active = 0;
@@ -2455,17 +2487,6 @@ function enqueueAlbum(k) {
   });
 }
 
-/* ---------------- 艺术家头像（2026-10-26 261026-01 #1） ----------------
-   后端现状（tools/rtaweb.cpp）：
-     GET  /api/artist/image?name=<名>   只读磁盘缓存（artistimg\<fnv16>.jpg），**零网络**；未命中 404。
-     POST /api/artist/prefetch          进后台预热（返回 {ok,queued,requested,running}）。
-   ★ prefetch **没有 progress 端点** ⟹ 「头像补齐中 X/Y」里的 X/Y 只能由前端自己数：
-     X = 已成功加载的 <img> 数，Y = 本页艺术家数。失败的图按批重放（服务器只查磁盘缓存，
-     重放=本地零网络，只是让刚预热好的图顶上来）。这与封面那套 /api/lib/cover/progress
-     轮询同构，只是数据源换成了 img 的 load 事件。 */
-function artistImgUrl(name, round) {
-  return '/api/artist/image?name=' + encodeURIComponent(name) + (round ? ('&r=' + round) : '');
-}
 // 低饱和圆形占位里显示什么（2026-10-27 261027-03 #7，用户复测后的修正）：
 // 旧版这里是一个 opacity .35 的音符图标 —— 用户实测「整页看着就是空白的」。
 // 本轮用户明确要求「每张头像位置**立刻**渲染首字母占位（带艺人名首字）」，
@@ -2478,358 +2499,94 @@ function artistInitialHtml(name, size) {
   if (!ch) ch = '音';
   return '<span class="aini" style="font-size:' + (size || 22) + 'px">' + esc(ch) + '</span>';
 }
-// 兼容旧调用（详情页曾在别处引用过音符图标）
-function artistNoteSvg(size) { return artistInitialHtml('', size); }
-var ARTAV = { total: 0, ok: 0, miss: 0, timer: 0, round: 0, gen: 0, queue: [], deadline: 0, stopped: false, lastOkAt: 0, hideGen: -1 };
-/* ---- 头像加载泵（2026-10-27 261027-03 #7）------------------------------------------
-   用户本轮原话：「头像刚刚一直没出现…已经出现了。所以问题是加载时间太长，以及加载没有任何
-   提示，也没有逐个出现，导致我判断出了问题」。旧实现（上面这段历史里那句「每轮重放 ≤48 张」）
-   实测有三个问题：
-     ① **一次性 128 个 <img> 同时塞 src**：后端 WebUi 只有 6 个 worker、listen backlog 只有 8，
-        冷缓存时并发连接把 accept 队列顶满 —— 实测 127 个并发 GET 会直接 connect refused，
-        浏览器端则表现为「一直转、迟迟不出图」；
-     ② **占位几乎看不见**（opacity .35 的音符图标）⟹ 图没到时整页就是空白；
-     ③ **进度算不出终态**：X 只数「已成功」，缺图的永远补不上 ⟹ 实测卡在
-        「头像补齐中 113 / 128 位」25 s 不下来；而且每 1.8 s 把 48 张**在途**的 src 重设一遍
-        （等于把正在下载的请求全部掐掉重来），慢网下永远收敛不了。
-   新实现：
-     · 占位（首字 + 淡描边圆）**立刻**出现，不依赖任何网络；
-     · 图片由泵按 6 并发逐个喂（与后端 worker 数对齐），每张一落地就自己替换占位
-       （CSS opacity 过渡 ⟹ 看得出是「一张一张出现」）；
-     · 失败按 0.9 s→8 s 退避重试，超过次数或总时限（150 s）才定案成「暂无图源」；
-     · 进度 = 已定案（成功 + 确定没有）/ 总数 ⟹ 数字一直在动，且有明确终态。 */
-var ARTA_CONC = 6;                 // 同时最多 6 张（后端 WebUi 是 6 个 worker，再多只是排队）
-var ARTA_RETRIES = 4;
-// 2026-11-14（3.3.11）：快速重试用尽后的"慢速尾巴"（见 artaSettle 里的注释）
-var ARTA_SLOW_RETRIES = 24;   // 最多再慢试 24 次
-var ARTA_SLOW_MS = 15000;     // 每次间隔 15 s ⟹ 覆盖约 6 分钟的后台抓图窗口
-// 终态收敛阈值：旧值直接复用 ARTA_IDLE_MS(8 s)，会把慢速尾巴刚排上的重试立刻判死。
-// 现在只有「连续 30 s 一张新图都没进来」才收尾 —— 后台真停了就 30 s 内给完成态，
-// 后台还在供货就继续补图（进度条一直在动，不会出现"卡住"的观感）。
-var ARTA_FINAL_IDLE_MS = 30000;      // 2026-10-29：后端有负缓存，缺图会稳定 404，重试 40 次纯属拖延             // 单张最多重试次数
-var ARTA_MAXWAIT_MS = 150000;      // 单页总时限：到点就如实收尾，不再无限转
-// 「多久没有新图落地就收尾」：冷缓存时预热还在供货（一张 1~3 s），不能过早判死；
-// 供货停了 25 s 就定案成「暂无图源」，进度条进入完成态（用户要求：失败也要有终态）。
-var ARTA_IDLE_MS = 8000;     // 2026-10-29：25 s 太久，用户看到的就是「卡在 114」
-// 2026-10-29（管理员反馈 261029-01 #1 #2）：头像进度条每次切页都重置、且卡在 112/128。
-//   根因：每进一次艺术家页 artaStart() 都把计数清零重跑，而「确实没有图源」的那十几位
-//   要走完 25 s 空闲判定才定案 ⟹ 观感就是「进度条归零 → 又卡在 112」。
-//   修法：把已定案的「无图源」记进内存负缓存 ARTA_MISS，重进页面直接出完成态，不再重跑。
-//   只有用户主动点「重试」才清空它，真去重新抓一遍。
-// 2026-10-29（管理员 261029-02 #1/#2 复测：仍然卡 114/128、切页仍重置）：
-//   上一版只加了「已定案无图源」的负缓存，但真因在别处：切页后 DOM 消失 ⟹ artaTick 里
-//   `if (!D('artProgWrap')) { artaStop(); return; }` 把泵停掉 ⟹ 那 14 张 pending **永远走不到定案**
-//   ⟹ 负缓存从来没被写入过 ⟹ 每次进来都从 0 重算、又卡在 114。
-//   本轮三处一起改：① 泵不再因切页而停；② 正/负缓存都持久化；③ 定案时间从 25 s 收到 8 s。
-var ARTA_MISS = {};   // name -> 1：已定案「没有图源」
-var ARTA_OK = {};     // name -> 1：已成功过（重进页面直接计 ok，不再从 0 重算）
-function artaStop() {
-  if (ARTAV.timer) { clearInterval(ARTAV.timer); ARTAV.timer = 0; }
-  ARTAV.gen++;
-  ARTAV.queue = [];
-}
-
-// 2026-10-29（用户反馈 FB-20261028-CMGW7 #2）：
-//   「加载文件夹后，头像不会自动加载，非要我点击艺术家页面后才会启动加载。而且切换页面后，还会打断。」
-//   旧行为有两处问题：
-//     ① 预热只在 loadArtists() 里发 ⟹ 别的页面永远不会去抓；
-//     ② loadArtists() 开头就 artaStop() ⟹ 每次切页都把正在跑的泵掐掉，退回重来。
-//   修法：
-//     · 曲库就绪后就**后台预热一次**（与当前在哪个页面无关）；
-//     · 泵本身不再随页面切换而死 —— 页面离开只是没有 DOM 可画，泵继续把图喂进浏览器缓存，
-//       回来时直接命中，肉眼就是「一进艺术家页就有图」。
-var ARTA_BG = { started: 0, timer: 0 };
-
-// 后台预热：只发一次。失败不重试（后端自己有并发上限，重复发只是排队）。
-function artaWarmBackground() {
-  if (ARTA_BG.started) return;
-  ARTA_BG.started = 1;
-  api('/api/artist/prefetch').catch(function () { ARTA_BG.started = 0; });
-}
-
-// 曲库刚扫完/刚加载时调用：给它一点时间，别和首屏抢带宽。
-function artaWarmSoon() {
-  if (ARTA_BG.timer) return;
-  ARTA_BG.timer = setTimeout(function () {
-    ARTA_BG.timer = 0;
-    artaWarmBackground();
-  }, 3000);
-}
-function artaRender() {
-  var box = D('artProgWrap');
-  if (!box) return;
-  if (!ARTAV.total) { box.innerHTML = ''; return; }
-  var settled = ARTAV.ok + ARTAV.miss;
-  var done = settled >= ARTAV.total;
-  // 2026-11-01（用户 261101 #1 追加）：全部命中缓存/负缓存时**根本不要出现这条** ——
-  //   旧实现会先渲染一次完成态再等 2.5 s 收起，用户看到的就是"每次刷页面闪一下"。
-  if (done && !ARTAV.fetched) { box.innerHTML = ''; return; }
-  var pct = Math.round(settled / ARTAV.total * 100);
-  var txt;
-  if (done) {
-    // 有缺图就如实写「暂无图源」，绝不写成「已补齐」（铁律 4）
-    txt = ARTAV.miss
-      ? (tf('头像已加载 {0} / {1} 位（{2} 位暂无图源，保留首字占位）', [ARTAV.ok, ARTAV.total, ARTAV.miss]))
-      : (tf('头像已加载 {0} / {1} 位', [ARTAV.ok, ARTAV.total]));
-  } else {
-    txt = tf('头像加载中 {0} / {1} 位（逐张出现，缺图会自动重试）', [ARTAV.ok, ARTAV.total]);
-  }
-  box.innerHTML = '<div class="albprog artprog' + (done ? ' done' : '') + '">' +
-                  '<span class=t>' + esc(txt) + '</span>' +
-                  '<span class=bar><i style="width:' + pct + '%"></i></span>' +
-                  (done && ARTAV.miss ? '<button class="btn artagain" id=artAgain>重试</button>' : '') +
-                  '</div>';
-  if (D('artAgain') && !D('artAgain').onclick) D('artAgain').onclick = function () {
-    // 用户主动重试：清掉负缓存，真去重新抓一遍（否则点了也还是那 112 位）
-    ARTA_MISS = {};
-    artaStart();
-  };
-  // 2026-11-01（用户 261101 #2）：跑完就**收起这一条**，不要永远挂在那里。
-  //   用户原话：「如果已经加载完成，那为什么不隐藏这一栏？专辑页面就没有类似的东西。」
-  //   专辑页的封面进度就是 2.5 s 后自己消失的（covProg），这里对齐同一行为。
-  //   缺图信息仍然如实存在（标题栏的「128 位」计数 + 首字母占位），不靠这条横幅才成立。
-  if (done && ARTAV.hideGen !== ARTAV.gen) {
-    ARTAV.hideGen = ARTAV.gen;
-    var g0 = ARTAV.gen;
-    setTimeout(function () {
-      if (g0 !== ARTAV.gen) return;          // 期间又开了新一轮：不要误清
-      var b = D('artProgWrap');
-      if (b) b.innerHTML = '';
-    }, 2500);
-  }
-}
-function artaSettle(st, ok) {
-  if (st.state === 'ok' || st.state === 'miss') return;
-  if (ok) {
-    st.state = 'ok';
-    st.im.classList.add('ok');
-    st.im.classList.remove('err');
-    if (st.n) ARTA_OK[st.n] = 1;   // 记住成功过：重进页面直接计 ok，不再从 0 重算
-    ARTAV.ok++;
-    ARTAV.lastOkAt = Date.now();   // 有新图落地 ⟹ 供货还没停，别急着收尾
-    artaRender();
-    return;
-  }
-  st.tries++;
-  if (st.tries <= ARTA_RETRIES && Date.now() < ARTAV.deadline) {
-    st.state = 'pending';
-    st.due = Date.now() + Math.min(8000, 900 * st.tries);
-    return;
-  }
-  // 2026-11-14（3.3.11，用户反馈「艺术家头像全部不见了」）：
-  // 快速重试 4 次（≈9 s）用完就定案成"无图源"并写死负缓存 —— 但**全新曲库首次进页**时
-  // 后台抓头像要跑好几分钟（实测 09:32 开始、09:37:07 才 done），9 s 根本等不到。
-  // 结果：128 位全部显示首字占位，而且负缓存写死，只有手动刷新页面才会恢复。
-  // 修法：快速重试用尽后进"慢速尾巴" —— 只要后台还在陆续出图（lastOkAt 在 ARTA_IDLE_MS 内），
-  // 就每 ARTA_SLOW_MS 再试一次，最多 ARTA_SLOW_RETRIES 次（≈6 分钟），不再提前写死负缓存。
-  st.slow = st.slow || 0;
-  if (st.slow < ARTA_SLOW_RETRIES && Date.now() - ARTAV.lastOkAt <= ARTA_IDLE_MS) {
-    st.slow++;
-    st.state = 'pending';
-    st.due = Date.now() + ARTA_SLOW_MS;
-    return;
-  }
-  st.state = 'miss';
-  st.im.classList.add('err');
-  if (st.n) ARTA_MISS[st.n] = 1;    // 记入负缓存：下次进页面直接定案，见 #1/#2 注释
-  ARTAV.miss++;
-  artaRender();
-}
-function artaTick(gen) {
-  if (gen !== ARTAV.gen) return;
-  // 2026-10-29（261029-02 #1/#2）：切页后 artProgWrap 不存在 —— 旧代码在这里 artaStop() 直接掐泵，
-  //   于是那十几张 pending 永远等不到「定案」，负缓存永远不写入，下次进来又从头跑一遍。
-  //   现在：没有 DOM 就只跳过渲染（artaRender 内部自带空判），**泵继续跑完定案**。
-  var now = Date.now(), busy = 0, allDone = true;
-  for (var i = 0; i < ARTAV.queue.length; i++) {
-    var st = ARTAV.queue[i];
-    if (st.state === 'ok' || st.state === 'miss') continue;
-    allDone = false;
-    if (st.state === 'inflight') busy++;
-  }
-  // 终态收敛（用户要求「失败也要有终态，不要一直转圈」）：只要还有成功进来，就说明预热
-  // 还在供货，继续等；一旦连续 ARTA_IDLE_MS 没有新图落地，就把还在重试的按「暂无图源」
-  // 定案，进度条进入「已加载 x / y」完成态（并给一个重试入口）。
-  if (!allDone && now - ARTAV.lastOkAt > ARTA_FINAL_IDLE_MS) {
-    for (var j = 0; j < ARTAV.queue.length; j++) {
-      var s3 = ARTAV.queue[j];
-      if (s3.state === 'ok' || s3.state === 'miss') continue;
-      s3.state = 'miss';
-      s3.im.classList.add('err');
-      // 2026-10-29（261029-02 #2 复测：切页后又回到「加载中 114/128」）：
-      //   定案分支**必须也写负缓存**，否则切页后 ARTAV 清零、负缓存还是空的，
-      //   于是又从头跑一遍再卡在同一个数字。上一版只写在 artaSettle 里，漏了这里。
-      if (s3.n) ARTA_MISS[s3.n] = 1;
-      ARTAV.miss++;
-    }
-    if (ARTAV.timer) { clearInterval(ARTAV.timer); ARTAV.timer = 0; }
-    ARTAV.stopped = true;
-    artaRender();
-    return;
-  }
-  if (allDone) {
-    if (ARTAV.timer) { clearInterval(ARTAV.timer); ARTAV.timer = 0; }
-    ARTAV.stopped = true;
-    artaRender();
-    return;
-  }
-  for (var k = 0; k < ARTAV.queue.length && busy < ARTA_CONC; k++) {
-    var s2 = ARTAV.queue[k];
-    if (s2.state !== 'pending' || s2.due > now) continue;
-    s2.state = 'inflight';
-    busy++;
-    ARTAV.round++;
-    ARTAV.fetched = 1;                 // 本轮真的发过硬请求（决定横幅要不要出现，见 artaRender）
-    s2.im.src = artistImgUrl(s2.n, ARTAV.round);
-  }
-}
-// 渲染完立刻调：占位已就位，这里只负责「把图一张一张喂进来」
-function artaStart() {
-  artaStop();
-  var imgs = document.querySelectorAll('#list .card .acv img');
-  ARTAV.total = imgs.length; ARTAV.ok = 0; ARTAV.miss = 0;
-  ARTAV.queue = []; ARTAV.round = 0; ARTAV.stopped = false;
-  ARTAV.deadline = Date.now() + ARTA_MAXWAIT_MS;
-  ARTAV.lastOkAt = Date.now();
-  ARTAV.fetched = 0;
-  var gen = ARTAV.gen;
-  Array.prototype.forEach.call(imgs, function (im) {
-    var nm = im.getAttribute('data-n') || '';
-    var st = { im: im, n: nm, state: 'pending', tries: 0, due: 0 };
-    ARTAV.queue.push(st);
-    // #1/#2：上次已经定案「没有图源」的，直接判 miss —— 不再重走一遍退避等待，
-    // 这样重进页面时进度条立刻就是完成态，不会出现「从 0 重算再卡在 114」。
-    if (nm && ARTA_OK[nm]) {
-      st.state = 'ok';
-      im.classList.add('ok');
-      ARTAV.ok++;
-      // 图从浏览器缓存取；万一缓存被清/后端删了缓存，退回正常重试（不能让计数说谎）
-      im.onerror = function () {
-        if (gen !== ARTAV.gen) return;
-        delete ARTA_OK[nm];
-        setTimeout(function () { artaStart(); }, 0);
-      };
-      im.src = artistImgUrl(nm, 0);
-      return;
-    }
-    if (nm && ARTA_MISS[nm]) {
-      st.state = 'miss';
-      im.classList.add('err');
-      ARTAV.miss++;
-      return;
-    }
-    im.onload = function () {
-      if (gen !== ARTAV.gen) return;
-      artaSettle(st, im.naturalWidth > 0);
-    };
-    im.onerror = function () { if (gen === ARTAV.gen) artaSettle(st, false); };
-  });
-  artaRender();
-  if (!ARTAV.total) return;
-  // 全都已定案（全部命中负缓存或本身没有 img）⟹ 不起泵，进度条直接停在完成态
-  if (ARTAV.ok + ARTAV.miss >= ARTAV.total) return;
-  ARTAV.timer = setInterval(function () { artaTick(gen); }, 120);
-  artaTick(gen);
-}
-// 详情页 hero（单张图）：占位在底下，图到了就淡入；失败留首字
-function artaHeroBind() {
-  Array.prototype.forEach.call(document.querySelectorAll('.ahead .acv img'), function (im) {
-    if (!im.getAttribute('src')) im.src = artistImgUrl(im.getAttribute('data-n'), 0);
-    im.onload = function () { if (im.naturalWidth > 0) { im.classList.add('ok'); im.classList.remove('err'); } };
-    im.onerror = function () { im.classList.add('err'); };
-    if (im.complete && im.naturalWidth > 0) im.classList.add('ok');
+function watchArtistTiles(cards,first) {
+  var scope = first ? rlArtStart('artists') : rlArtScope;
+  if (first) scope.progress = D('artProgWrap');
+  cards.forEach(function(card) {
+    rlArtWatch(scope,'artist',card.querySelector('img'),card.dataset.a);
   });
 }
-// 兼容旧调用名（别再新增调用点）：等价于「重开一轮泵」
-function artaBind() { artaStart(); }
-function artaPoll() { /* 轮询已被泵取代（见 artaStart）：保留空函数只为兼容旧调用点 */ }
 
 /* ---------------- 艺术家 ---------------- */
 // 2026-10-26（261026-05 #1）：支持按关键词过滤（搜索栏在艺术家页搜索时用）。
 // q 为空 = 全部；非空 = 只保留名字包含关键词的艺术家（不区分大小写）。
 var artistListRequest = 0;
-function loadArtists(q) {
+function loadArtists(q, keepPosition) {
   var request = ++artistListRequest;
-  if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('artists');
+  if(!keepPosition && typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('artists');
   S.view = 'artists';
+  S.artistListQuery = q || '';
   var kw = String(q || '').trim().toLowerCase();
-  // 2026-10-29：#2 不再在这里 artaStop() —— 切页就把泵掐掉是「切换页面还会打断」的根因。
-  // 预热也改成复用后台那一次（artaWarmBackground 自带去重）。
-  artaWarmBackground();
-  head('艺术家', '加载中…', '');
-  // 2026-10-26（261026-01 #1）：艺术家头像走外部源，但**抓取必须后台做** ——
-  // WebUi 是单线程 accept，如果在图片请求里同步抓，246 个头像会把整站串行阻塞掉。
-  // 这里只做一件事：告诉后端"开始预热这些名字"，图片端点本身只读缓存（未命中立刻 404）。
-  // 2026-10-27（261027-03 #7）：预热照旧开跑，但**页面不再等它** —— 占位立刻渲染，
-  // 图片由 artaStart() 的泵逐个喂（后端缓存命中的图几百毫秒内就到，缺图的按退避重试）。
-  artaWarmBackground();   // 去重版（首次进艺术家页时后台可能已经在跑）
-  api('/api/lib/albums').then(function (j) {
+  if (!keepPosition) {
+    rlArtStop();
+    head('艺术家','加载中…','');
+  }
+  return api('/api/lib/albums').then(function (j) {
     if (S.view !== 'artists' || request !== artistListRequest) return;
-    var m = {}, order = [];
+    if (!j || j.ok === false) throw Error(j && j.error || t('无法加载艺术家'));
+    var main = keepPosition && document.querySelector('.main');
+    var scroll = main ? main.scrollTop : 0;
+    var priorCards = keepPosition && D('libraryGridCards');
+    var m = Object.create(null), order = [];
     (j.albums || []).forEach(function (a) {
-      var k = a.artist || '未知艺术家';
-      if (!m[k]) { m[k] = { n: 0, d: 0, cv: false, key: a.k }; order.push(k); }
-      m[k].n++; m[k].d += a.dur;
-      if (a.cv) m[k].cv = true, m[k].key = a.k;
+      var k = albumArtist(a);
+      if (!m[k]) { m[k] = { n: 0 }; order.push(k); }
+      m[k].n++;
     });
-    order.sort(function (x, y) { return x.localeCompare(y, 'zh'); });
+    order.sort(new Intl.Collator('zh').compare);
     if (kw) {
       order = order.filter(function (k) { return String(k).toLowerCase().indexOf(kw) >= 0; });
       head('艺术家', tf('{0} 位（搜索：{1}）', [order.length, q]), '');
     } else {
       head('艺术家', order.length + ' 位', '');
     }
-    if (!order.length) { D('list').innerHTML = '<div class=empty>库里还没有音乐</div>'; return; }
-    var h = '<div id=artProgWrap></div>';
-    h += '<div class=grid style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">';
-    order.forEach(function (k) {
-      var v = m[k];
-      // 2026-10-26（261026-01 #1）+ 2026-10-27（261027-03 #7）：
-      // 用户两条要求叠在一起 —— ①「取不到就留空，不许用专辑封面顶替」②「每张头像位置**立刻**
-      // 渲染首字母占位（带艺人名首字），不要留空白」⟹ 占位 = 淡描边圆 + 首字（不是旧版的灰块，
-      // 也不是上一版那个几乎看不见的音符图标）。
-      // <img> 永远留在 DOM 里（失败只是 opacity:0，不删不摘）⟹「img 数 === 艺术家数」可被断言。
-      // ★ **不在 HTML 里写 src**：由 artaStart() 按 6 并发逐张喂（见上面的加载泵注释），
-      //   这样图是一张一张出现的，也不会一次把 128 个连接怼到后端。
-      h += '<div class=card data-a="' + esc(k) + '">' +
-           '<div class="cv acv">' +
-             '<div class=aph>' + artistInitialHtml(k, 22) + '</div>' +
-             '<img data-n="' + esc(k) + '" class=aimg alt="">' +
-           '</div>' +
-           '<div class=nm title="' + esc(k) + '">' + esc(k) + '</div>' +
-           '<div class=ar>' + v.n + ' 张专辑</div></div>';
-    });
-    h += '</div>';
-    D('list').innerHTML = h;
-    // 渲染完立刻开泵：占位已在 DOM 里，图一张一张补进来，进度条同步走
-    artaStart();
-    Array.prototype.forEach.call(D('list').querySelectorAll('.card'), function (e) {
-      e.onclick = function () {
-        var who = e.dataset.a;
-        openArtistProfile(who);
-      };
-    });
+    S.artistListCount = order.length;
+    if (!order.length) {
+      D('list').innerHTML = '<div class=empty>库里还没有音乐</div>';
+      if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('artists',j);
+      return;
+    }
+    rlRenderLibraryGrid(order,'style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))"',
+      '<div id=artProgWrap class="cloud-library-toolbar" hidden><span role=status></span> <button class=btn type=button hidden>重试头像</button></div>','加载更多艺术家',function(k){
+      var v=m[k];
+      return '<div class=card data-a="'+esc(k)+'">'+
+        '<div class="cv acv"><div class=aph>'+artistInitialHtml(k,22)+'</div>'+
+        '<img data-n="'+esc(k)+'" class=aimg alt=""></div>'+
+        '<div class=nm title="'+esc(k)+'">'+esc(k)+'</div>'+
+        '<div class=ar>'+v.n+' 张专辑</div></div>';
+    },function(e,k){
+      bindLibraryDrag(e,{type:'artist',key:k});
+      e.onclick=function(){openArtistProfile(k);};
+    },watchArtistTiles,function(){return S.view==='artists'&&request===artistListRequest;},priorCards && priorCards.childElementCount);
+    if (main) main.scrollTop = scroll;
+    if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('artists',j);
   }).catch(function (e) {
-    if (S.view !== 'artists' || request !== artistListRequest) return;
+    if (keepPosition || S.view !== 'artists' || request !== artistListRequest) return;
     renderPanelError('artists', function () { loadArtists(); }, e);
   });
 }
-function renderAlbumSubset(who) {
+function renderAlbumSubset(who, resume) {
+  var browse = resume || {view:'albums',artist:who,albums:S.albums};
+  rlBrowseBegin(browse);
   S.view = 'albums';
+  S.albumsSubset = true;
   head(who, S.albums.length + ' 张专辑', '<button class=btn id=bArtistBio>艺术家资料</button> <button class=btn id=bAll>返回全部专辑</button>');
   var h = '<div class=grid>';
   S.albums.forEach(function (a, i) { h += albumCardHtml(a, i); });
   D('list').innerHTML = h + '</div>';
-  watchCachedCoverImages();
+  watchAlbumTileCovers(Array.from(D('list').querySelectorAll('.card')),true);
   D('bArtistBio').onclick = function () { openArtistProfile(who); };
   D('bAll').onclick = function () { loadAlbums(''); };
   Array.prototype.forEach.call(D('list').querySelectorAll('.card'), function (e) {
     var a = S.albums[+e.dataset.i];
+    e.dataset.browseKey = a.k;
+    bindLibraryDrag(e,{type:'album',key:a.k});
     e.onclick = function (ev) {
       if (ev.target.closest && ev.target.closest('.pl')) { playAlbum(a.k, 0); ev.stopPropagation(); return; }
       openAlbum(a.k);
     };
   });
+  rlBrowseCommit(browse);
 }
 
 /* ---------------- 艺术家资料页（P3④a/④b） ----------------
@@ -2838,17 +2595,8 @@ function renderAlbumSubset(who) {
      ① **立刻**渲染基础页（名字 + 返回按钮 + 头像 + 资料区块），「正在获取资料…」只出现在**资料区块**里；
      ② 资料回来后只重绘这几块；③ 切走再回来：同 who 的请求 in-flight ⟹ 挂回调复用，
         已有结果 ⟹ 直接渲染，绝不重复请求（费用纪律）。 */
-var ARTIST_KNOW = {};    // who -> { state: 'loading'|'done', res, waiters: [] }
-// 已废弃：以前用「该艺术家第一张有封面的专辑封面」当头像。
-// 2026-10-26 用户钦定「不要用封面来替换」⟹ 保留函数只为兼容旧调用，返回空。
-function artistCoverKey(who) { return ''; }
-function artistCoverKeyUnused(who) {
-  if (!(S.albums && S.albums.length)) return '';
-  for (var i = 0; i < S.albums.length; i++) {
-    if ((S.albums[i].artist || '') === who && S.albums[i].cv) return S.albums[i].k;
-  }
-  return '';
-}
+var ARTIST_KNOW = Object.create(null);
+var artistOpenRequest = 0;
 // 2026-10-26（261026-01 #1）：艺术家头像改用**外部艺术家图源**（/api/artist/image）。
 // 用户明确：艺术家确实需要接外部源；**取不到就留空，绝不能用专辑封面顶替**。
 // 详情页与列表同一套处理：真 <img>（404 → opacity:0）+ 底下低饱和圆形占位，不再用 background-image
@@ -2886,10 +2634,13 @@ function artistBaseHtml(who) {
 function bindArtistButtons(who) {
   if (D('bArtistAlbums')) {
     D('bArtistAlbums').onclick = function () {
-      api('/api/lib/albums').then(function (jj) {
-        S.albums = (jj.albums || []).filter(function (a) { return (a.artist || '未知艺术家') === who; });
+      var request = artistOpenRequest;
+      api('/api/lib/albums?artist=' + encodeURIComponent(who)).then(function (jj) {
+        if (S.view !== 'artist' || request !== artistOpenRequest) return;
+        if (!jj || !jj.ok) throw new Error((jj && jj.error) || t('无法加载专辑'));
+        S.albums = (jj.albums || []).filter(function (a) { return albumArtist(a) === who; });
         renderAlbumSubset(who);
-      });
+      }).catch(function(e){if(S.view === 'artist' && request === artistOpenRequest) toast(e.message);});
     };
   }
   if (D('bArtistRefresh')) D('bArtistRefresh').onclick = function () { openArtistProfile(who, true); };
@@ -2905,17 +2656,27 @@ function bindArtistButtons(who) {
   }
 }
 function openArtistProfile(who, refresh) {
-  S.view = 'artist';
-  setView('artists');
-  S.view = 'artist';
-  S.artistWho = who;
-  head(who, '', '<button class=btn id=bBackArtistsTop>返回艺术家列表</button>');
-  if (D('bBackArtistsTop')) D('bBackArtistsTop').onclick = function () { loadArtists(); };
-  // ① 立刻出基础页（绝不整页空白等接口；加载文案只进资料区块）
-  D('list').innerHTML = artistBaseHtml(who);
+  var request = ++artistOpenRequest;
+  var same = S.view === 'artist' && S.artistWho === who;
+  if (!same) {
+    setView('artists');
+    S.view = 'artist';
+    S.artistWho = who;
+    head(who,'','<button class=btn id=bBackArtistsTop>返回艺术家列表</button>');
+    D('bBackArtistsTop').onclick = function(){loadArtists();};
+    D('list').innerHTML = artistBaseHtml(who);
+    D('list').closest('.main').scrollTop = 0;
+    rlArtWatch(rlArtStart('artist'),'artist',D('list').querySelector('.artist-head img'),who);
+  } else if (refresh) {
+    var im = D('list').querySelector('.artist-head img');
+    if (im && !im.naturalWidth) {
+      rlArtForget('artist',who);
+      im.rlArtAttempt = '';
+      rlArtWatch(rlArtStart('artist'),'artist',im,who);
+    }
+  }
   bindArtistButtons(who);
-  // 261027-03 #7：hero 头像也走「占位先出、图到了再淡入」（img 的 src 由这里补上）
-  artaHeroBind();
+  function current(){return S.view === 'artist' && request === artistOpenRequest;}
 
   var wantSumm = aiSummaryOn();
   var summState = { done: false, res: null, enabled: wantSumm, skipBio: false };
@@ -2928,7 +2689,7 @@ function openArtistProfile(who, refresh) {
   };
   function applyArtistSummary() {
     if (!wantSumm) return;
-    if (S.view !== 'artist' || S.artistWho !== who) return;    // 已切走 → 丢弃
+    if (!current()) return;
     var el = D('artistSummary');
     if (!el || !summState.done) return;
     var ss = summState.res;
@@ -2949,7 +2710,7 @@ function openArtistProfile(who, refresh) {
     }
   }
   function paintKnow(res) {
-    if (S.view !== 'artist' || S.artistWho !== who) return;
+    if (!current()) return;
     renderArtistProfile(who, res, summState);
     applyArtistSummary();
     bindArtistButtons(who);
@@ -2969,7 +2730,7 @@ function openArtistProfile(who, refresh) {
     // 仅当仍停在这个艺术家页时才重试（切走即停，不再发请求）。ok:false 不重试。
     var kTries = 0;
     var knowFetch = function () {
-      if (S.view !== 'artist' || S.artistWho !== who) {
+      if (S.view !== 'artist' || S.artistWho !== who || ARTIST_KNOW[who] !== rec) {
         rec.state = 'idle'; rec.waiters = [];     // 已切走：停掉重试链（下次进来重新取）
         return;
       }
@@ -2996,10 +2757,6 @@ function openArtistProfile(who, refresh) {
 }
 
 function renderArtistProfile(who, j, summary) {
-  S.view = 'artist';
-  setView('artists');
-  S.view = 'artist';
-
   var mats = (j && j.materials) || [];
   var isOk = j && j.ok && mats.length > 0;
   // 资料解析提前到这里：AI 资料网格要知道"简介"是否已由词条给出（避免同一页两段简介）。
@@ -3024,15 +2781,11 @@ function renderArtistProfile(who, j, summary) {
   // 261024-01 #3a：没有资料时**不显示**「资料暂缺」这类状态小字 —— 顶部只留名字，
   // 下方安静地给 AI 整理资料；没有资料就什么都不显示（用户原话：那句说明"纯粹多余"）。
 
-  head(who, subText, '<button class=btn id=bTopBack>返回艺术家列表</button>');
-  if (D('bTopBack')) D('bTopBack').onclick = function () { loadArtists(); };
+  D('cnt').textContent = subText;
+  D('cnt').title = subText;
+  D('list').querySelector('.artist-head .sub').textContent = subText;
 
-  var h = '';
-  // 头像/名称（261024-04 #5：与基础骨架共用同一份 markup，避免两处漂移）
-  h += artistHeroHtml(who, subText);
-
-  h += '<div class=artist-body style="padding:0 22px 30px">';
-
+  var h = '<div class=artist-body style="padding:0 22px 30px">';
   // AI 整理资料（261024-01 #3a/#4）：这是本页**主内容**，紧跟 hero 之后；
   //   词条资料缺失时不再有任何"资料暂缺 / 维基百科没有匹配条目…"的解释卡（用户：那句纯粹多余）。
   //   结构化 fields → 标签值网格；旧缓存只有 sections → 段落兜底；两者都没有就整卡不渲染。
@@ -3111,17 +2864,8 @@ function renderArtistProfile(who, j, summary) {
   }
 
   h += '</div>';
-  D('list').innerHTML = h;
-
-  // 绑定事件（261024-04 #5：与基础骨架共用 bindArtistButtons，两处不再各写一遍）
-  bindArtistButtons(who);
-  // ★ 2026-10-27（261027-03 #7 第二处真根因）：这个「资料回来后的整页重绘」也会重建 hero，
-  //   但**没有重新给 <img> 挂 src** ⟹ 打开艺术家页约 1 s 后（knowledge 返回那一刻）头像就消失，
-  //   只剩首字占位。实测：t=0.6 s 时 naturalWidth=300，t=2.5 s 变 0。必须在这里补一次绑定。
-  artaHeroBind();
-
-  // 复制链接芯片：navigator.clipboard.writeText(url) + toast「已复制来源链接」
-  bindCopyChips(D('list'));
+  D('list').querySelector('.artist-body').outerHTML = h;
+  bindCopyChips(D('list').querySelector('.artist-body'));
 }
 
 /* ---------------- 古典作品与版本推荐（P3④b Discogs L4 / 261023-03 第4条） ---------------- */
@@ -3357,27 +3101,96 @@ function renderWorkVersions(workTitle, composer, j) {
     };
   });
 }
-var trackListRequest = 0;
-function loadTracks(q) {
-  var request = ++trackListRequest;
-  if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('tracks');
+var trackListRequest = 0, rlLastTracks = null;
+function loadTracks(q, keepPosition, resume) {
+  var browse = rlBrowsePage;
+  if (keepPosition && browse && !browse.ready) {
+    keepPosition = false;
+    resume = browse;
+  }
+  if (!keepPosition && typeof rlArtStop === 'function') rlArtStop();
+  var old = keepPosition ? S.trackPagination : null;
+  var page = S.trackPagination = {generation:++trackListRequest,query:q || '',next:0,total:null,busy:false,error:''};
+  if (keepPosition) {
+    page.refresh = {previous:old,items:[],keepCount:(S.currentTracks || []).length};
+  } else {
+    browse = rlLastTracks = resume || {view:'tracks',query:page.query};
+    rlBrowseBegin(browse);
+    page.restoreCount = browse.loaded || 0;
+    page.browse = browse;
+    if (typeof rlPageTransitionBegin==='function') rlPageTransitionBegin('tracks');
+  }
   S.view = 'tracks';
-  S.tracksQuery = q || '';
+  S.tracksQuery = page.query;
+  if (!keepPosition) { S.trackVisibleCount = 0; S.currentTracks = []; }
   // 评审：搜索结果页顶栏搜索框不回显当前关键词 → 这里同步（用户正在输入时值本来就相同，不会打断输入）
-  if (D('q') && String(D('q').value) !== String(q || '')) D('q').value = q || '';
-  head(q ? (tf('搜索：{0}', [q])) : '曲目', '搜索中…', '');
-  api('/api/lib/search?q=' + encodeURIComponent(q || '')).then(function (j) {
-    if (S.view !== 'tracks' || request !== trackListRequest) return;
-    var t = j.tracks || [];
-    S.currentTracks = t;
-    renderTracksView();
+  if (!keepPosition) {
+    rlBrowseSearch(page.query);
+    head(q ? (tf('搜索：{0}', [q])) : '曲目', '搜索中…', '');
+    D('list').innerHTML = '<div class=empty role=status>' + esc(t('正在加载曲目…')) + '</div>';
+  }
+  return loadTrackPage(page);
+}
+function loadTrackPage(page) {
+  function valid() { return S.view === 'tracks' && S.trackPagination === page && page.generation === trackListRequest; }
+  if (!valid() || page.busy || page.next === null) return Promise.resolve();
+  var offset = page.next;
+  page.busy = true;
+  page.error = '';
+  if (typeof page.updateFooter === 'function') page.updateFooter();
+  return api('/api/lib/search?' + new URLSearchParams({q:page.query,offset:offset,limit:300})).then(function (j) {
+    if (!valid()) return;
+    if (!j || j.ok === false) throw Error(j && j.error || t('无法加载曲目'));
+    var more = j.hasMore === true && Number.isInteger(j.nextOffset) && j.nextOffset > offset;
+    page.next = more ? j.nextOffset : null;
+    if (Number.isInteger(j.total) && j.total >= 0) page.total = j.total;
+    var incoming = Array.isArray(j.tracks) ? j.tracks : [];
+    if (page.refresh) {
+      page.refresh.items = page.refresh.items.concat(incoming);
+      page.busy = false;
+      if (page.next !== null && page.refresh.items.length < page.refresh.keepCount)
+        return loadTrackPage(page);
+      S.currentTracks = page.refresh.items;
+      page.refresh = null;
+      renderTracksView(true);
+      if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('tracks',j);
+      return;
+    }
+    S.currentTracks = offset ? (S.currentTracks || []).concat(incoming) : incoming;
+    if (offset) S.trackVisibleCount = Math.max(S.trackVisibleCount || 0, S.currentTracks.length);
+    page.busy = false;
+    if (page.restoreCount) {
+      if (page.next !== null && S.currentTracks.length < page.restoreCount) return loadTrackPage(page);
+      page.restoreCount = 0;
+    }
+    if (offset > 0 && typeof page.appendPage === 'function' && page.appendPage(incoming)) {
+      if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('tracks',j);
+      return;
+    }
+    renderTracksView(offset > 0);
+    if (typeof cloudLibraryRendered === 'function') cloudLibraryRendered('tracks',j);
   }).catch(function (e) {
-    if (S.view !== 'tracks' || request !== trackListRequest) return;
-    renderPanelError('tracks', function () { loadTracks(q); }, e);
+    if (!valid()) return;
+    page.busy = false;
+    page.error = e.message || t('无法加载曲目');
+    if (page.refresh && page.refresh.previous) {
+      page.next = page.refresh.previous.next;
+      page.refresh = null;
+      renderTracksView(true);
+      return;
+    }
+    if (offset) {
+      if (typeof page.updateFooter === 'function' && page.updateFooter()) return;
+      renderTracksView(true);
+    }
+    else renderPanelError('tracks', function () { loadTracks(page.query, false, page.browse); }, e);
   });
 }
 
 function bindTrackRow(e, sorted) {
+  var dragged = sorted[+e.dataset.i] || {};
+  e.dataset.browseKey = rlBrowseTrackKey(dragged);
+  bindLibraryDrag(e,{type:'track',key:dragged.path,cs:dragged.cs,ce:dragged.ce});
   var favBtn = e.querySelector('.fav-btn');
   if (favBtn) {
     favBtn.onclick = function (ev) {
@@ -3414,12 +3227,17 @@ function bindTrackRow(e, sorted) {
   };
 }
 
-function renderTracksView() {
+function renderTracksView(keepScroll) {
   if (S.view !== 'tracks') return;
   var t0 = performance.now();
-  var t = S.currentTracks || [];
+  var artwork = rlArtStart('tracks');
+  var tracks = S.currentTracks || [];
   var q = S.tracksQuery || '';
-  var totalCount = t.length;
+  var totalCount = tracks.length;
+  var page = S.trackPagination;
+  var browse = rlBrowsePage;
+  var mainEl = document.querySelector('.main');
+  var position = keepScroll ? rlBrowsePosition() : null;
   head(q ? (tf('搜索：{0}', [q])) : '曲目', totalCount + ' 首', '');
   if (!totalCount) {
     if (q) {
@@ -3430,16 +3248,17 @@ function renderTracksView() {
       D('list').innerHTML = emptyH;
       if (D('bSearchClear')) D('bSearchClear').onclick = function () {
         if (D('qClear')) D('qClear').click();
-        else { D('q').value = ''; loadAlbums(''); }
+        else loadTracks('');
       };
     } else {
       D('list').innerHTML = '<div class=empty>没有匹配的曲目</div>';
     }
+    if (browse) rlBrowseCommit(browse);
     return;
   }
 
   var sortMode = S.trackSort || 'default';
-  var sorted = t.slice();
+  var sorted = tracks.slice();
   if (sortMode === 'title') {
     sorted.sort(function (a, b) { return (a.title || '').localeCompare(b.title || '', 'zh'); });
   } else if (sortMode === 'artist') {
@@ -3473,6 +3292,7 @@ function renderTracksView() {
           '</select></div>';
 
   h += '<div id=trackListRows style="padding:4px 0 24px"></div>';
+  h += '<div id=trackLoadMore class=cloud-library-toolbar style="padding:0 22px 22px"></div>';
   D('list').innerHTML = h;
 
   if (D('trackSort')) {
@@ -3486,19 +3306,48 @@ function renderTracksView() {
   var rendered = 0;
   var rowsContainer = D('trackListRows');
 
-  function appendNextBatch() {
+  function trackSubtitle() {
+    var knownTotal = page && Number.isInteger(page.total) && page.total >= sorted.length ? page.total : sorted.length;
+    var hasMore = !!(page && page.next !== null);
+    return (hasMore || rendered < knownTotal) ? (knownTotal + tf(' 首 · 已显示 {0} 首', [rendered])) : (knownTotal + ' 首');
+  }
+
+  function updateFooter() {
+    var footer = D('trackLoadMore');
+    if (!footer || S.view !== 'tracks' || S.trackPagination !== page) return false;
+    if (page && page.error) {
+      footer.hidden = false;
+      footer.innerHTML = '<button class=btn id=trackLoadRetry type=button>' + esc(t('重试')) + '</button>' +
+        '<span role=status>' + esc(page.error) + '</span>';
+      if (D('trackLoadRetry')) D('trackLoadRetry').onclick = function () { loadTrackPage(page); };
+      return true;
+    }
+    if (page && page.next !== null) {
+      footer.hidden = false;
+      footer.innerHTML = '<span class=hint role=status>' + esc(t(page.busy ? '正在加载曲目…' : '向下滚动自动加载更多…')) + '</span>';
+      return true;
+    }
+    footer.hidden = true;
+    footer.innerHTML = '';
+    return true;
+  }
+
+  function appendNextBatch(count) {
     if (!rowsContainer || S.view !== 'tracks') return;
     if (rendered >= sorted.length) return;
-    var next = Math.min(rendered + BATCH, sorted.length);
+    var next = Math.min(rendered + (count || BATCH), sorted.length);
     var chunkHtml = '';
     for (var i = rendered; i < next; i++) {
       var x = sorted[i];
       var isFav = FAV_SET.has(x.path);
+      var cloud = x.path && x.path.indexOf('rlcloud://') === 0;
+      var art = cloud ? '<span class="album-song-art track-cloud-art" aria-hidden=true>♪<img class=rl-library-art alt=""></span>' : '';
       // 261027-03 #3：多一列 26px 放常显「＋」（列宽与专辑页曲目行一致，窄屏媒体查询已同步）
       chunkHtml += '<div class="trow trow-track" data-i=' + i + ' style="grid-template-columns:28px 24px minmax(120px,1.6fr) minmax(0,1fr) 92px 58px 26px;gap:8px">' +
                    '<div class=n>' + (i + 1) + '</div>' +
                    favIconHtml(x.path, isFav) +
-                   '<div class=tt title="' + esc(x.title) + '">' + esc(x.title) + '</div>' +
+                   '<div class="tt' + (cloud ? ' album-song-title' : '') + '" title="' + esc(x.title) + '">' + art + sourceBadgeHtml(x, 'local') +
+                   '<span class=album-song-label>' + esc(x.title) + '</span></div>' +
                    '<div class=ar title="' + esc(x.artist + ' \u2014 ' + x.album) + '">' + esc(x.artist) + ' \u2014 ' + esc(x.album) + '</div>' +
                    // P2（261027-05 A4）：曲目页同样标（后端 /api/lib/search 目前不带 ch，
                    // 所以这里只对带 ch 的响应生效；专辑页那条是确定能标出来的路）
@@ -3512,92 +3361,518 @@ function renderTracksView() {
       var node = temp.firstChild;
       bindTrackRow(node, sorted);
       rowsContainer.appendChild(node);
+      var im = node.querySelector('.track-cloud-art img');
+      if (im) {
+        var track = sorted[Number(node.dataset.i)];
+        rlArtWatch(artwork,'track',im,track.path,track);
+      }
     }
     rendered = next;
-    var sub = sorted.length > BATCH ? (sorted.length + tf(' 首 · 已显示 {0} 首', [rendered])) : (sorted.length + ' 首');
-    head(q ? (tf('搜索：{0}', [q])) : '曲目', sub, '');
+    S.trackVisibleCount = rendered;
+    head(q ? (tf('搜索：{0}', [q])) : '曲目', trackSubtitle(), '');
   }
 
-  appendNextBatch();
+  function maybeAutoLoadTracks() {
+    if (S.view !== 'tracks' || S.trackPagination !== page || !mainEl || D('trackListRows') !== rowsContainer) return;
+    if (mainEl.scrollTop + mainEl.clientHeight >= mainEl.scrollHeight - 600) {
+      if (rendered < sorted.length) appendNextBatch();
+      if (rendered >= sorted.length && page && page.next !== null && !page.busy && !page.error) {
+        loadTrackPage(page);
+      }
+    }
+  }
+
+  if (page) {
+    page.updateFooter = updateFooter;
+    page.appendPage = function (incoming) {
+      if (S.view !== 'tracks' || S.trackPagination !== page || (S.trackSort || 'default') !== 'default' || D('trackListRows') !== rowsContainer)
+        return false;
+      if (Array.isArray(incoming) && incoming.length) {
+        Array.prototype.push.apply(sorted, incoming);
+        appendNextBatch(incoming.length);
+      } else {
+        head(q ? (tf('搜索：{0}', [q])) : '曲目', trackSubtitle(), '');
+      }
+      updateFooter();
+      maybeAutoLoadTracks();
+      return true;
+    };
+  }
+
+  var saved = browse && !browse.ready ? browse.position : position;
+  var savedIndex = saved && saved.key !== undefined ? sorted.findIndex(function(track) {
+    return rlBrowseTrackKey(track) === saved.key;
+  }) : -1;
+  var firstBatch = saved ? saved.count : keepScroll ? S.trackVisibleCount || 0 : 0;
+  appendNextBatch(Math.max(BATCH,firstBatch,Math.ceil((savedIndex + 1) / BATCH) * BATCH));
+  updateFooter();
+  if (browse && !browse.ready) rlBrowseCommit(browse);
+  else rlBrowseRestore(position);
   window._trackFirstRenderMs = performance.now() - t0;
 
-  var mainEl = document.querySelector('.main');
-  if (mainEl) {
-    mainEl.onscroll = function () {
-      if (S.view !== 'tracks' || rendered >= sorted.length) return;
-      if (mainEl.scrollTop + mainEl.clientHeight >= mainEl.scrollHeight - 600) {
-        appendNextBatch();
+  if (window._trackObserver) { window._trackObserver.disconnect(); window._trackObserver = null; }
+  if (typeof IntersectionObserver === 'function' && mainEl && D('trackLoadMore')) {
+    window._trackObserver = new IntersectionObserver(function (entries) {
+      if (entries.some(function (entry) { return entry.isIntersecting; })) {
+        if (S.view !== 'tracks' || S.trackPagination !== page || D('trackListRows') !== rowsContainer) return;
+        if (rendered < sorted.length) appendNextBatch();
+        if (rendered >= sorted.length && page && page.next !== null && !page.busy && !page.error) {
+          loadTrackPage(page);
+        }
       }
-    };
+    }, {root: mainEl, rootMargin: '600px 0px'});
+    window._trackObserver.observe(D('trackLoadMore'));
+  }
+
+  if (mainEl) {
+    mainEl.onscroll = maybeAutoLoadTracks;
   }
 }
 
 /* ---------------- 文件夹 ---------------- */
-function loadFiles(d) {
-  if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('files');
-  S.view = 'files';
-  api('/api/files?dir=' + encodeURIComponent(d || '')).then(function (j) {
-    // 与 loadTracks 同一类问题（261023-01 #4）：请求在路上时用户可能已经切走，
-    // 迟到的响应不许覆写当前页面 —— 否则「文件夹」偶发空白/闪回别的页（本轮自检就踩到）。
-    if (S.view !== 'files') return;
-    if (!j.ok) { D('list').innerHTML = '<div class=empty>' + esc(j.error) + '</div>'; return; }
-    S.dir = j.dir;
-    head('文件夹', '', '');
-    var rows = [];
-    if (base(j.dir).length > 2) rows.push({ k: 'up', n: '返回上一级', m: '' });
-    (j.dirs || []).forEach(function (n) { rows.push({ k: 'dir', n: n, m: '文件夹' }); });
-    (j.files || []).forEach(function (n) { rows.push({ k: 'file', n: n, m: '' }); });
-    S.files = rows;
-    D('cnt').textContent = rows.filter(function (r) { return r.k !== 'up'; }).length + ' 项';
+function folderHistory(key) {
+  var locations = [], index = -1;
+  key = key || JSON.stringify;
+  return {
+    current:function () { return locations[index]; },
+    visit:function (location) {
+      if (index >= 0 && key(locations[index]) === key(location)) return;
+      locations = locations.slice(0,index + 1);
+      locations.push(location);
+      index = locations.length - 1;
+    },
+    move:function (delta, open) {
+      var next = index + delta;
+      if (next < 0 || next >= locations.length) return false;
+      index = next;
+      open(locations[index]);
+      return true;
+    }
+  };
+}
 
-    // 地址栏：可以直接输入路径，也可以从音乐库根目录跳
-    var roots = S.roots || [];
-    var opts = '';
-    roots.forEach(function (r) { opts += '<option value="' + esc(r) + '">' + esc(nam(r)) + '</option>'; });
-    var h = '<div class=pathbar>' +
-            '<button class=pb id=fUp title="上一级">\u2191</button>' +
-            (opts ? '<select class=psel id=fRoot><option value="">音乐库…</option>' + opts + '</select>' : '') +
-            '<input class=pin id=fPath value="' + esc(j.dir) + '" spellcheck=false placeholder="输入目录后回车，例如 D:\\Music">' +
-            '<button class=pb id=fGo title="转到">\u21b5</button></div>';
-    h += '<div class=frows>';
-    rows.forEach(function (r, i) {
-      var isd = (r.k === 'dir' || r.k === 'up');
-      var ic = (r.k === 'up') ? '\u2191' : (isd ? '\u{1F4C1}' : '\u266B');
-      h += '<div class="row' + (isd ? ' rowdir' : '') + '" data-i=' + i + '>' +
-           '<span class=ico>' + ic + '</span>' +
-           '<span class="nm' + (isd ? ' dir' : '') + '">' + esc(r.n) + '</span>' +
-           '<span class=meta>' + esc(r.m) + '</span></div>';
-    });
-    h += '</div>';
-    D('list').innerHTML = rows.length ? h : h + '<div class=empty>此目录没有音频文件</div>';
-
-    D('fGo').onclick = function () {
-      var v = (D('fPath').value || '').trim();
-      if (v) loadFiles(v);
+function folderBindRows(host, rows, options) {
+  var checks = new Map(), state = options.state;
+  host.querySelectorAll('[data-folder-row]').forEach(function (element) {
+    var index = +element.dataset.folderRow, row = rows[index];
+    var check = element.querySelector('[data-folder-check]'), open = element.querySelector('[data-folder-open]');
+    if (check) checks.set(index,check);
+    if (open) open.onclick = function (event) {
+      if (!event || event.detail < 2) options.open(row);
     };
-    D('fPath').onkeydown = function (e) { if (e.key === 'Enter') D('fGo').click(); };
-    if (D('fUp')) D('fUp').onclick = function () {
-      var parts = base(S.dir).split(SEP); parts.pop();
-      loadFiles(parts.join(SEP) + SEP);
+    element.onmousedown = function (event) {
+      if (event.shiftKey && !event.target.closest('input,button')) event.preventDefault();
     };
-    if (D('fRoot')) D('fRoot').onchange = function () { if (this.value) loadFiles(this.value); };
+    element.onclick = function (event) {
+      if (event.target.closest('input,button') || event.detail > 1) return;
+      if (event.shiftKey && check && !check.disabled) select(index,true,true);
+      else if (check && !check.disabled) check.focus({preventScroll:true});
+      else if (open && !open.disabled) open.focus({preventScroll:true});
+      if (!event.shiftKey) state.anchor = index;
+    };
+    element.ondblclick = function (event) {
+      if (row.directory && !event.shiftKey && !event.target.closest('input,button') &&
+          !(options.locked && options.locked())) options.open(row);
+    };
+    if (check) check.onclick = function (event) {
+      if (event.detail > 1) { event.preventDefault(); return; }
+      select(index,check.checked,event.shiftKey);
+    };
+  });
+  function select(index, checked, range) {
+    var anchor = state.anchor;
+    var first = range && anchor >= 0 ? Math.min(index,anchor) : index;
+    var last = range && anchor >= 0 ? Math.max(index,anchor) : index;
+    var changed = [];
+    for (var i = first; i <= last; ++i) {
+      if (!options.selectable(rows[i])) continue;
+      if (checks.has(i)) checks.get(i).checked = checked;
+      changed.push([rows[i],checked]);
+    }
+    if (!range || anchor < 0) state.anchor = index;
+    if (changed.length) options.select(changed);
+  }
+}
 
-    Array.prototype.forEach.call(D('list').querySelectorAll('.row'), function (e) {
-      if (e.dataset.i === undefined) return;
-      var r = S.files[+e.dataset.i];
-      e.onclick = function () {
-        if (r.k === 'up') {
-          var parts = base(S.dir).split(SEP); parts.pop();
-          loadFiles(parts.join(SEP) + SEP);
-        } else if (r.k === 'dir') loadFiles(join(S.dir, r.n) + SEP);
-        else playPath(join(S.dir, r.n));
-      };
-      e.oncontextmenu = function (ev) { if (r.k === 'file') { ev.preventDefault(); addPath(join(S.dir, r.n)); } };
+var FOLDER_PAGE_SIZE = 300;
+function folderPageStart(rows, state) {
+  return Math.min(state.page,Math.max(0,Math.ceil(rows.length / FOLDER_PAGE_SIZE) - 1)) * FOLDER_PAGE_SIZE;
+}
+function folderPageHtml(rows, state) {
+  var remoteMore = Number.isInteger(state.remoteNext) && state.remoteNext > 0;
+  if (rows.length <= FOLDER_PAGE_SIZE && !remoteMore) return '';
+  var first = folderPageStart(rows,state), last = Math.min(first + FOLDER_PAGE_SIZE,rows.length);
+  return '<div class=folder-pager>' + (rows.length > FOLDER_PAGE_SIZE ?
+    '<button class=btn type=button data-folder-prev' + (!first ? ' disabled' : '') + '>' + esc(t('上一页')) + '</button>' : '') +
+    '<span>' + esc(rows.length ? tf(remoteMore ? '第 {0}–{1} 项，已列出 {2} 项' : '第 {0}–{1} 项，共 {2} 项',
+      [first + 1,last,rows.length]) : t('这批文件暂无可显示的音乐')) + '</span>' +
+    (rows.length > FOLDER_PAGE_SIZE && (!remoteMore || last < rows.length) ?
+      '<button class=btn type=button data-folder-next' + (last >= rows.length ? ' disabled' : '') +
+      '>' + esc(t('下一页')) + '</button>' : '') +
+    (remoteMore && last >= rows.length ? '<button class=btn type=button data-folder-more' + (state.remoteBusy ? ' disabled' : '') +
+      '>' + esc(t(state.remoteBusy ? '正在读取下一批…' : state.remoteError ? '重试读取下一批' : '继续读取下一批')) +
+      '</button><span data-folder-more-status role=status>' + esc(state.remoteError || '') + '</span>' : '') + '</div>';
+}
+function folderBindPage(host, state, draw, more) {
+  [-1,1].forEach(function (delta) {
+    var selector = delta < 0 ? '[data-folder-prev]' : '[data-folder-next]';
+    var button = host.querySelector(selector);
+    if (!button) return;
+    button.onclick = function () {
+      state.page += delta;
+      draw();
+      var active = host.querySelector(selector);
+      if (active && active.disabled) active = host.querySelector(delta < 0 ? '[data-folder-next]' : '[data-folder-prev]');
+      if (active) active.focus();
+    };
+  });
+  var nextBatch = host.querySelector('[data-folder-more]');
+  if (nextBatch && more) nextBatch.onclick = function () {
+    if (state.remoteBusy) return;
+    nextBatch.disabled = true;
+    nextBatch.textContent = t('正在读取下一批…');
+    return more().then(function () {
+      if (!nextBatch.isConnected) return;
+      draw();
+      var control = host.querySelector('[data-folder-more]') || host.querySelector('[data-folder-next]');
+      if (control) control.focus();
     });
-  }).catch(function (e) {
-    renderPanelError('files', function () { loadFiles(d); }, e);
+  };
+}
+
+function folderPathKey(path) {
+  return String(path || '').replace(/\//g,'\\').replace(/\\+$/,'').toLowerCase();
+}
+
+function folderLocalParent(path) {
+  var normalized = String(path).replace(/\//g,'\\').replace(/\\+$/,'');
+  if (/^[a-z]:$/i.test(normalized) || /^\\\\[^\\]+\\[^\\]+$/.test(normalized)) return '';
+  var slash = normalized.lastIndexOf('\\');
+  return slash < 0 ? '' : normalized.slice(0,slash + 1);
+}
+
+function folderCloudParent(path) {
+  return path.split('/').slice(0,-1).join('/');
+}
+
+function folderCloudPath(path) {
+  return String(path || '').replace(/^\/+|\/+$/g,'');
+}
+
+function folderCloudItems(items, parent) {
+  return (items || []).filter(function (item) {
+    var relative = folderCloudPath(item.rel);
+    return relative && folderCloudParent(relative) === parent &&
+      !/[\\:]/.test(relative) && relative.split('/').every(function (segment) { return segment && segment !== '.' && segment !== '..'; }) &&
+      (item.is_dir || !!RL_DROP_EXT[rlDropExt(item.name)]);
+  }).map(function (item) {
+    return {name:item.name,path:folderCloudPath(item.rel),directory:!!item.is_dir};
   });
 }
+
+function folderRowsHtml(rows, state, canSelect) {
+  var first = folderPageStart(rows,state);
+  return folderPageHtml(rows,state) + '<div class=frows>' +
+    rows.slice(first,first + FOLDER_PAGE_SIZE).map(function (row,index) {
+    var action = row.directory ? t('打开文件夹') : t('播放');
+    var check = row.directory || !canSelect ? '' : '<input type=checkbox data-folder-check aria-label="' +
+      esc(tf('选择 {0}',[row.name])) + '"' + (state.selected.has(row.path) ? ' checked' : '') + '>';
+    var icon = row.provider ? cloudProviderMark(row.provider) : '<span class=ico aria-hidden=true>' +
+      (row.directory ? '\u{1F4C1}' : '\u266B') + '</span>';
+    return '<div class="row folder-row' + (row.directory ? ' rowdir' : '') + '" data-folder-row=' + (first + index) + '>' +
+      check + icon + '<span class=nm><strong>' + esc(row.name) + '</strong>' +
+      (row.detail ? '<small dir=auto title="' + esc(row.detail) + '">' + esc(row.detail) + '</small>' : '') +
+      '</span><button class=btn type=button data-folder-open title="' + esc(action) + '" aria-label="' + esc(action + ' · ' + row.name) + '">' +
+      (row.directory ? '›' : '▶') + '</button></div>';
+  }).join('') + '</div>';
+}
+
+function folderQueueButton(rows) {
+  return rows.some(function (row) { return !row.directory; }) ?
+    '<button class=btn type=button data-folder-queue disabled></button>' : '';
+}
+
+function folderActions(host, rows, state, activate, accountId, alive) {
+  var selection = state.selected;
+  var add = host.querySelector('[data-folder-queue]'), adding = false;
+  function count() {
+    if (!add) return;
+    add.disabled = adding || !selection.size;
+    var label = adding ? t('正在加入队列…') : tf('所选 {0} 首加入队列',[selection.size]);
+    if (add.textContent !== label) add.textContent = label;
+  }
+  folderBindRows(host,rows,{state:state,open:activate,selectable:function (row) { return !row.directory; },select:function (changes) {
+    changes.forEach(function (change) {
+      if (change[1]) selection.add(change[0].path);
+      else selection.delete(change[0].path);
+    });
+    count();
+  }});
+  if (!add) return;
+  count();
+  add.onclick = function () {
+    if (adding || !selection.size) return;
+    adding = true;
+    count();
+    var added = 0;
+    rows.filter(function (row) { return !row.directory && selection.has(row.path); })
+      .reduce(function (previous,row) {
+        return previous.then(function () {
+          if (!alive()) return;
+          var source = accountId ? cloudPrepare(row,accountId) : Promise.resolve(row.path);
+          return source.then(function (file) {
+            if (alive()) return apiAct('/api/add',new URLSearchParams({file:file}));
+          }).then(function (result) {
+            if (!result && !alive()) return;
+            if (!result || !result.ok) throw Error(result && result.error || t('加入队列失败'));
+            ++added;
+            selection.delete(row.path);
+            var index = rows.indexOf(row);
+            var check = host.querySelector('[data-folder-row="' + index + '"] [data-folder-check]');
+            if (check && alive()) check.checked = false;
+          });
+        });
+      },Promise.resolve()).then(function () {
+        if (alive()) toast(tf('已将 {0} 首加入队列',[added]));
+      }).catch(function (error) {
+        if (alive()) toast(tf('已加入 {0} 首。{1}',[added,error.message]));
+      }).finally(function () {
+        if (added) loadQ();
+        adding = false;
+        if (alive()) count();
+      });
+  };
+}
+
+function folderLocationKey(location) {
+  return location && location.type === 'local' ? JSON.stringify(['local',folderPathKey(location.path)]) : JSON.stringify(location);
+}
+function folderBrowseRowKey(row) {
+  return row.cloud ? JSON.stringify(['account',row.id]) : JSON.stringify([row.path,row.directory || false]);
+}
+
+var FOLDER_NAV = folderHistory(folderLocationKey);
+var FOLDER_SELECTION = new Map();
+var folderBrowsePages = new Map();
+var folderRequest = 0;
+
+function folderCachedState(cache, location) {
+  if (!cache.has(location)) {
+    if (cache.size >= 24) cache.delete(cache.keys().next().value);
+    cache.set(location,{selected:new Set(),page:0,anchor:-1,paths:null});
+  }
+  return cache.get(location);
+}
+
+function folderLocationState(cache, location, rows) {
+  var state = folderCachedState(cache,location);
+  var paths = rows.map(function (row) { return row.path; });
+  if (state.paths && (state.paths.length !== paths.length || state.paths.some(function (path,i) { return path !== paths[i]; })))
+    state.anchor = -1;
+  state.paths = paths;
+  state.page = folderPageStart(rows,state) / FOLDER_PAGE_SIZE;
+  var selection = state.selected;
+  var available = new Set(rows.filter(function (row) { return !row.directory; }).map(function (row) { return row.path; }));
+  selection.forEach(function (selected) { if (!available.has(selected)) selection.delete(selected); });
+  return state;
+}
+
+function folderGo(delta) {
+  return FOLDER_NAV.move(delta,function (location) { renderFolderLocation(location,true); });
+}
+
+function loadFiles(directory) {
+  return renderFolderLocation(directory ? {type:'local',path:directory} : null);
+}
+
+function resumeFiles() {
+  var location = FOLDER_NAV.current();
+  return location === undefined ? loadFiles('') : renderFolderLocation(location,true);
+}
+
+function folderReadLocalRoots() {
+  return apiGetRaw('/api/lib/stats').then(function (j) {
+    if (!j || !j.ok) throw Error(j && j.error || t('无法读取本地音乐目录'));
+    var seen = new Set();
+    return (j.roots || []).filter(function (path) {
+      var key = folderPathKey(path);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).map(function (path) {
+      var key = folderPathKey(path);
+      var name = key === folderPathKey(j.personalMusicRoot) ? t('我的音乐') :
+        key === folderPathKey(j.publicMusicRoot) ? t('公共音乐') : nam(base(path));
+      return {name:name,detail:path,path:path,directory:true};
+    });
+  });
+}
+
+function folderOpenCloudAccount(accountId) {
+  return renderFolderLocation({type:'account',id:accountId});
+}
+
+function renderFolderLocation(location, fromHistory) {
+  if (!fromHistory) FOLDER_NAV.visit(location);
+  var key = folderLocationKey(location);
+  var browse = folderBrowsePages.get(key);
+  if (!browse) {
+    browse = {view:'files',page:0};
+    folderBrowsePages.set(key,browse);
+  }
+  rlBrowseBegin(browse);
+  rlBrowseSearch('');
+  var request = ++folderRequest;
+  if (typeof rlPageTransitionBegin === 'function') rlPageTransitionBegin('files');
+  S.view = 'files';
+  var host = D('list');
+  var alive = function () { return S.view === 'files' && request === folderRequest; };
+  head('文件夹',t('正在读取…'),'');
+  host.innerHTML = '<p class=empty role=status>' + esc(t('正在读取…')) + '</p>';
+
+  function showError(error) {
+    host.innerHTML = '<div class=pathbar><button class=btn type=button id=folderPlaces>' + esc(t('音乐来源')) + '</button></div>' +
+      '<div class=empty role=status>' + esc(error.message) +
+      ' <button class=btn type=button id=folderRetry>' + esc(t('重试')) + '</button></div>';
+    D('folderPlaces').onclick = function () { loadFiles(''); };
+    D('folderRetry').onclick = function () { renderFolderLocation(location,true); };
+  }
+  function show(rows, subtitle, up, account, notice, more) {
+    var state = folderLocationState(FOLDER_SELECTION,key,rows);
+    var anchor = browse.position && browse.position.key !== undefined ? rows.findIndex(function(row) {
+      return folderBrowseRowKey(row) === browse.position.key;
+    }) : -1;
+    state.page = anchor >= 0 ? Math.floor(anchor / FOLDER_PAGE_SIZE) : browse.page;
+    state.page = folderPageStart(rows,state) / FOLDER_PAGE_SIZE;
+    function draw() {
+    browse.page = state.page;
+    var isLocal = !location || location.type === 'local';
+    head('文件夹',subtitle,'');
+    D('cnt').textContent = tf('{0} 项',[rows.length]);
+    host.innerHTML = '<div class=pathbar>' +
+      (location ? '<button class=btn type=button id=folderPlaces>' + esc(t('音乐来源')) + '</button>' : '') +
+      (up ? '<button class=btn type=button id=folderUp>↑ ' + esc(t('上一级')) + '</button>' : '') +
+      (isLocal ? '<input class=pin id=fPath value="' + esc(location ? location.path : '') +
+        '" spellcheck=false aria-label="' + esc(t('本地目录')) + '" placeholder="' + esc(t('输入本地目录后回车')) +
+        '"><button class=btn id=fGo type=button>' + esc(t('转到')) + '</button>' : '') +
+      folderQueueButton(rows) +
+      (account ? '<button class=btn type=button id=folderManage>' + esc(t('选择网盘音乐')) + '</button>' : '') + '</div>' +
+      (notice || '') + (rows.length || more ? '<p class=folder-note>' +
+        esc(t(location ? '双击打开文件夹。按住 Shift 可连续选择曲目。' : '双击打开音乐来源。')) + '</p>' +
+        folderRowsHtml(rows,state,!!location) : '<p class=empty>' +
+        esc(t(location ? '此目录没有音乐或文件夹' : '暂无音乐来源')) + '</p>');
+    host.querySelectorAll('[data-folder-row]').forEach(function (element) {
+      element.dataset.browseKey = folderBrowseRowKey(rows[+element.dataset.folderRow]);
+    });
+    if (D('folderPlaces')) D('folderPlaces').onclick = function () { loadFiles(''); };
+    if (D('folderUp')) D('folderUp').onclick = up;
+    if (D('fGo')) {
+      D('fGo').onclick = function () { var path = D('fPath').value.trim(); if (path) loadFiles(path); };
+      D('fPath').onkeydown = function (e) { if (e.key === 'Enter') D('fGo').click(); };
+    }
+    if (D('folderManage')) D('folderManage').onclick = function () {
+      setView('cloud'); cloudLibraryManage(account.id);
+    };
+    if (D('folderCloudRetry')) D('folderCloudRetry').onclick = function () { renderFolderLocation(location,true); };
+    folderActions(host,rows,state,function (row) {
+      if (!location) {
+        if (row.cloud) folderOpenCloudAccount(row.id);
+        else loadFiles(row.path);
+      } else if (account) {
+        if (row.directory) renderFolderLocation({
+          type:'cloud',id:account.id,path:row.path,boundary:location.type === 'account' ? row.path : location.boundary
+        });
+        else cloudPlay(row,account.id);
+      } else if (row.directory) loadFiles(row.path);
+      else playPath(row.path);
+    },account && account.id,alive);
+    folderBindPage(host,state,draw,more);
+    }
+    draw();
+    rlBrowseCommit(browse);
+  }
+
+  if (!location) {
+    return Promise.allSettled([folderReadLocalRoots(),cloudLibraryRead()]).then(function (result) {
+      if (!alive()) return;
+      var local = result[0], cloud = result[1];
+      var rows = local.status === 'fulfilled' ? local.value : [];
+      if (cloud.status === 'fulfilled') (cloud.value.accounts || []).forEach(function (account) {
+        var chosen = account.selections || [];
+        if (!chosen.length) return;
+        rows.push({directory:true,cloud:true,id:account.id,provider:account.provider,
+          name:account.label || account.provider,detail:cloudSelectionCount(chosen)});
+      });
+      var warning = local.status === 'rejected' || cloud.status === 'rejected' ?
+        '<p class=folder-note role=status>' + esc(t('部分音乐来源暂时无法读取。')) + ' <button class=btn type=button id=folderCloudRetry>' +
+        esc(t('重试')) + '</button></p>' : '';
+      show(rows,t('音乐来源'),null,null,warning);
+    });
+  }
+  if (location.type === 'local') {
+    return apiGetRaw('/api/files?dir=' + encodeURIComponent(location.path)).then(function (j) {
+      if (!alive()) return;
+      if (!j || !j.ok) throw Error(j && j.error || t('无法读取本地目录'));
+      var dir = j.dir || location.path;
+      var rows = (j.dirs || []).map(function (name) { return {name:name,directory:true,path:join(dir,name)}; })
+        .concat((j.files || []).map(function (name) { return {name:name,path:join(dir,name)}; }));
+      show(rows,dir,function () { loadFiles(folderLocalParent(dir)); });
+    }).catch(function (error) { if (alive()) showError(error); });
+  }
+
+  return cloudLibraryRead().then(function (data) {
+    if (!alive()) return;
+    var account = (data.accounts || []).find(function (item) { return item.id === location.id; });
+    if (!account) throw Error(t('找不到该网盘'));
+    var selected = account.selections || [], title = account.label || account.provider;
+    if (location.type === 'account') {
+      var rows = selected.map(function (item) {
+        var path = folderCloudPath(item.path);
+        return {name:item.label || (path ? path.split('/').pop() : t('整个网盘')),
+          detail:!item.label && path.indexOf('/') >= 0 ? '/' + path : '',path:path,directory:item.kind === 'directory'};
+      });
+      show(rows,title,function () { loadFiles(''); },account);
+      return;
+    }
+    var boundary = location.boundary;
+    var chosen = selected.some(function (item) { return item.kind === 'directory' && folderCloudPath(item.path) === boundary; });
+    if (!chosen || (boundary && location.path !== boundary && !location.path.startsWith(boundary + '/')))
+      throw Error(t('该文件夹已从网盘音乐中移除'));
+    var state = folderCachedState(FOLDER_SELECTION,key);
+    var more = function () {
+      return cloudFolderBatch(state,account.id,location.path,function (items) {
+        return folderCloudItems(items,location.path);
+      });
+    };
+    var first = state.remoteRequest || (state.remoteRows ? Promise.resolve() : more());
+    return first.then(function () {
+      if (!alive()) return;
+      if (!state.remoteRows) throw Error(state.remoteError || t('无法读取当前网盘目录'));
+      show(state.remoteRows,title + ' / ' + location.path,function () {
+        if (location.path === boundary) folderOpenCloudAccount(account.id);
+        else renderFolderLocation({type:'cloud',id:account.id,path:folderCloudParent(location.path),boundary:boundary});
+      },account,null,state.remoteNext === null && !state.remoteRows.length ? null : more);
+    });
+  }).catch(function (error) { if (alive()) showError(error); });
+}
+
+function folderSideActive() {
+  return S.view === 'files' || (S.view === 'cloud' && (S.cloudAccountId || D('cloudLibraryPicker')));
+}
+window.addEventListener('mousedown',function (event) {
+  if (folderSideActive() && (event.button === 3 || event.button === 4)) event.preventDefault();
+},true);
+document.addEventListener('auxclick',function (event) {
+  if (!folderSideActive() || (event.button !== 3 && event.button !== 4)) return;
+  event.preventDefault();
+  var delta = event.button === 3 ? -1 : 1;
+  if (S.view === 'files') folderGo(delta);
+  else if (S.cloudAccountId) cloudBrowseGo(delta);
+  else {
+    var picker = D('cloudLibraryPicker');
+    if (picker && picker.cloudPicker) picker.cloudPicker.move(delta);
+  }
+},true);
 
 /* ---------------- 最近播放 ---------------- */
 function loadRecent() {
@@ -4119,6 +4394,11 @@ function updateNextTrackInfo() {
       tqBadge.style.display = 'none';
     }
   }
+  if (S.cd) {
+    if (el) el.style.display = 'none';
+    if (heroEl) heroEl.style.display = 'none';
+    return;
+  }
   if (!S.playing || !qLen) {
     if (el) el.style.display = 'none';
     if (heroEl) heroEl.style.display = 'none';
@@ -4187,44 +4467,7 @@ function loadQ() {
     D('rcnt').textContent = tf('共 {0} 首', [S.q.items.length]);
     updateNextTrackInfo();
     if (typeof rlHomeActive === 'function' && rlHomeActive()) { rlPaintQueue(); rlPaintHome(); }
-    if (!S.q.items.length) {
-      D('qlist').innerHTML = '<div class=empty style="padding:26px 14px">' + t('队列为空') + '<br><span style="font-size:11px">' + t('右键专辑或曲目可加入') + '</span></div>';
-      return;
-    }
-    var h = '';
-    S.q.items.forEach(function (f, i) {
-      h += '<div class="qi' + (i === S.q.index ? ' on' : '') + '" data-i=' + i + ' draggable=true>' +
-           '<span class=n>' + (i + 1) + '</span><span class=t title="' + esc(f) + '">' + esc(nam(f)) + '</span>' +
-           '<button class=qdel data-i=' + i + ' title="从队列移除">\u00d7</button></div>';
-    });
-    D('qlist').innerHTML = h;
-    Array.prototype.forEach.call(D('qlist').children, function (e) {
-      if (e.dataset.i === undefined) return;
-      var i = +e.dataset.i;
-      e.onclick = function (ev) {
-        if (ev.target.classList.contains('qdel')) return;
-        var c = (S.q.cues || [])[i] || [-1, -1];
-        playPath(S.q.items[i], c[0], c[1], i);
-      };
-      e.oncontextmenu = function (ev) {
-        ev.preventDefault();
-        showQueueContextMenu(ev.clientX, ev.clientY, i);
-      };
-      var d = e.querySelector('.qdel');
-      if (d) d.onclick = function (ev) {
-        ev.stopPropagation();
-        api('/api/qdel?i=' + i, '').then(function () { toast('已移除'); loadQ(); });
-      };
-      e.ondragstart = function (ev) { ev.dataTransfer.setData('text/plain', e.dataset.i); };
-      e.ondragover = function (ev) { ev.preventDefault(); };
-      e.ondrop = function (ev) {                  // 拖动排序
-        ev.preventDefault();
-        var from = parseInt(ev.dataTransfer.getData('text/plain'), 10);
-        var to = parseInt(e.dataset.i, 10);
-        if (isNaN(from) || isNaN(to) || from === to) return;
-        api('/api/qmove?from=' + from + '&to=' + to, '').then(loadQ);
-      };
-    });
+    queueDrawerAccept(S.q);
   }).catch(function () { });
 }
 
@@ -4252,11 +4495,14 @@ function refreshCurrentCover() {
     if (S.lastCur) loadMeta(S.lastCur);
   }, 150);
 }
-function saveTrackCover(file, image) {
+function mediaCueSuffix(cue) {
+  return typeof cue === 'number' && cue >= 0 ? '&cue=' + encodeURIComponent(cue) : '';
+}
+function saveTrackCover(file, image, cue) {
   if (!file || !image) return Promise.reject(new Error('Missing cover target'));
   return new Promise(function (resolve, reject) {
     var x = new XMLHttpRequest();
-    x.open('POST', '/api/cover/set?file=' + encodeURIComponent(file));
+    x.open('POST', '/api/cover/set?file=' + encodeURIComponent(file) + mediaCueSuffix(cue));
     x.timeout = 20000;
     x.onload = function () {
       var result;
@@ -4265,18 +4511,20 @@ function saveTrackCover(file, image) {
       if (x.status < 200 || x.status >= 300 || !result || result.ok !== true) {
         reject(new Error((result && result.error) || t('设置失败'))); return;
       }
-      if (S.lastCur === file) loadMeta(file);
+      rlArtForget('track',file,cue);
+      if (S.lastCur === file && mediaCueSuffix(S.mediaCue) === mediaCueSuffix(cue)) loadMeta(file);
       resolve(result);
     };
     x.onerror = x.ontimeout = function () { reject(new Error(t('设置失败：网络错误'))); };
     x.send(image);
   });
 }
-function resetTrackCover(file) {
+function resetTrackCover(file, cue) {
   if (!file) return Promise.resolve();
-  return api('/api/cover/reset?file=' + encodeURIComponent(file), '').then(function (result) {
+  return api('/api/cover/reset?file=' + encodeURIComponent(file) + mediaCueSuffix(cue), '').then(function (result) {
     if (!result || result.ok !== true) throw new Error((result && result.error) || t('设置失败'));
-    if (S.lastCur === file) loadMeta(file);
+    rlArtForget('track',file,cue);
+    if (S.lastCur === file && mediaCueSuffix(S.mediaCue) === mediaCueSuffix(cue)) loadMeta(file);
     return result;
   });
 }
@@ -4291,39 +4539,65 @@ function stopCurrentCachedCover() {
 // metadata here could start unrelated online/LLM work merely to repaint art.
 function watchCurrentCachedCover(file) {
   stopCurrentCachedCover();
-  var watch = { file: file, request: S.metaRequest, deadline: Date.now() + 60000, image: null };
+  var cloud = file.indexOf('rlcloud://') === 0;
+  var watch = { file: file, request: S.metaRequest, deadline: Date.now() + 60000, image: null, pending: false,
+    fallback: !!(S.curMeta && S.curMeta.hasCover), lookupComplete: false };
+  var cue = mediaCueSuffix(S.mediaCue);
   S.coverCacheWatch = watch;
   function current() {
     return S.coverCacheWatch === watch && S.lastCur === file && S.metaRequest === watch.request;
   }
-  watch.timer = setInterval(function () {
+  function paint(url, result) {
+    if (!current()) return;
+    var unchanged = S.curMeta && S.curMeta.coverUrl === url;
+    if (S.curMeta) {
+      S.curMeta.hasCover = true; S.curMeta.coverUrl = url;
+      if (result) { S.curMeta.coverSource = result.coverSource; S.curMeta.coverTrackOwned = result.trackOwned; }
+    }
+    if (unchanged) return;
+    var bg = 'url(' + JSON.stringify(url) + ')';
+    D('cv').style.backgroundImage = bg;
+    if (D('npPage') && D('npPage').classList.contains('on')) {
+      D('npbg').style.backgroundImage = bg;
+      D('npCover').src = url;
+      D('npCover').style.display = '';
+    }
+  }
+  function probe() {
     if (!current() || Date.now() >= watch.deadline) { if (S.coverCacheWatch === watch) stopCurrentCachedCover(); return; }
-    if (watch.image) return;
+    if (cloud || (watch.fallback && typeof META !== 'undefined' && META.on && !S.cd && !cue && !/^https?:/i.test(file))) {
+      if (watch.pending) return;
+      watch.pending = true;
+      var endpoint = cloud || watch.lookupComplete ? '/api/cover/observe?file=' : '/api/cover/lookup?file=';
+      api(endpoint + encodeURIComponent(file), '').then(function (j) {
+        if (!current()) return;
+        if (!j || !j.ok) { stopCurrentCachedCover(); return; }
+        if (j.hasCover && typeof j.coverUrl === 'string' && j.coverUrl.indexOf('/api/cover?') === 0 &&
+            new URL(j.coverUrl, location.href).searchParams.get('file') === file) paint(j.coverUrl, j);
+        if (j.trackOwned || (cloud && j.hasCover)) stopCurrentCachedCover();
+        if (!j.pending) watch.lookupComplete = true;
+      }).catch(function () {}).finally(function () { watch.pending = false; });
+      return;
+    }
+    if (watch.image || (S.curMeta && S.curMeta.hasCover)) return;
     var image = watch.image = new Image();
-    var url = '/api/cover?file=' + encodeURIComponent(file) + '&_cov=' + Date.now();
-    image.onload = function () {
-      if (!current()) return;
-      var bg = 'url(' + JSON.stringify(url) + ')';
-      D('cv').style.backgroundImage = bg;
-      if (S.curMeta) { S.curMeta.hasCover = true; S.curMeta.coverUrl = url; }
-      if (D('npPage') && D('npPage').classList.contains('on')) {
-        D('npbg').style.backgroundImage = bg;
-        D('npCover').src = url;
-        D('npCover').style.display = '';
-      }
-      stopCurrentCachedCover();
-    };
+    var url = '/api/cover?file=' + encodeURIComponent(file) + cue + '&_cov=' + Date.now();
+    image.onload = function () { if (current()) { paint(url); stopCurrentCachedCover(); } };
     image.onerror = function () { if (current()) watch.image = null; };
     image.src = url;
-  }, 2000);
+  }
+  watch.timer = setInterval(probe, 2000);
+  if (cloud) probe();
 }
 window.addEventListener('pagehide', stopCurrentCachedCover);
 function loadMeta(f) {
   if (!f) return;
   stopCurrentCachedCover();
   var request = S.metaRequest = (S.metaRequest || 0) + 1;
-  if (S.metaFile !== f) {
+  var cue = mediaCueSuffix(S.mediaCue);
+  if (S.metaFile !== f || S.metaCue !== cue) {
     S.metaFile = f;
+    S.metaCue = cue;
     S.curMeta = null;
     S.curCh = 0;
     S.npMetaHtml = '';
@@ -4334,8 +4608,9 @@ function loadMeta(f) {
     D('npart').title = '';
     if (D('npPage') && D('npPage').classList.contains('on')) renderNp();
   }
-  function current() { return request === S.metaRequest && S.lastCur === f; }
-  return api('/api/meta?file=' + encodeURIComponent(f)).then(function (m) {
+  function current() { return request === S.metaRequest && S.lastCur === f && mediaCueSuffix(S.mediaCue) === cue; }
+  var art = f.indexOf('rlcloud://') === 0 ? '&art=cache' : '';
+  return api('/api/meta?file=' + encodeURIComponent(f) + cue + art).then(function (m) {
     if (!current()) return;
     if (!m || m.ok === false) throw new Error('Metadata unavailable');
     S.curMeta = m;
@@ -4354,9 +4629,9 @@ function loadMeta(f) {
     D('npart').textContent = subStr;
     D('npart').title = subStr;
     var coverUrl = typeof m.coverUrl === 'string' && m.coverUrl.indexOf('/api/cover?') === 0
-      ? m.coverUrl : '/api/cover?file=' + encodeURIComponent(f) + '&_cov=' + request;
+      ? m.coverUrl : '/api/cover?file=' + encodeURIComponent(f) + cue + '&_cov=' + request;
     D('cv').style.backgroundImage = m.hasCover ? 'url(' + JSON.stringify(coverUrl) + ')' : '';
-    if (!m.hasCover) watchCurrentCachedCover(f);
+    if (!m.hasCover || m.coverTrackOwned === false) watchCurrentCachedCover(f);
     // 补全芯片：存全局，renderNp 统一填进 #npMeta；整页开着就立刻刷一次（meta 是异步回来的）
     S.npMetaHtml = buildNpMetaHtml(m);
     if (D('npPage') && D('npPage').classList.contains('on')) {
@@ -4391,7 +4666,7 @@ function bpBadgeInfo() {
     // 2026-10-30：第四态。链路没改样本，但源本身有损（mp3/aac/ogg…）。
     // 旧实现把它塞进 'no' ⟹ 用户看到"非 bit-perfect"就去改设置，怎么改都不变
     // （实测：同一会话里 16bit WAV 报 yes、MP3 报 no，差别只在解码容器是 float32）。
-    else if (bpv === 'lossy') { t = '链路逐位·源有损'; c = 'bp-lossy'; title = title || '链路不改解码结果；源本身有损，无原始 PCM 可比'; }
+    else if (bpv === 'lossy') { t = '源有损 · 无法 bit-perfect'; c = 'bp-lossy'; title = title || '源本身有损（如 Vorbis/MP3），解码结果没有原始 PCM 可比；不是设置或链路故障'; }
     else if (bpv === 'no') { t = '非 bit-perfect'; c = 'bp-no'; title = title || '没有升频，但链路里有改动（原因见信号链）'; }
     // 2026-10-29（261029-01 #11）：探测不到就**不显示**，绝不落成红色的「非 bit-perfect」。
   else if (bpv === 'unknown') { t = ''; c = 'bp-unknown'; title = title || '无法判定：渲染器未声明能力，本机不做猜测'; }
@@ -4406,8 +4681,13 @@ function bpBadgeInfo() {
   return { text: t, cls: c, title: title };
 }
 
+function cloudPlaybackCaption(j) {
+  var caption = t('正在准备网盘曲目');
+  if (j.cloudTotal > 0) caption += ' · ' + Math.min(100, Math.floor(j.cloudBytes * 100 / j.cloudTotal)) + '%';
+  return caption;
+}
 function syncPlaybackCaption(j, srcCh) {
-  var caption = j.error || ((j.playing ? (j.paused ? '已暂停' : '播放中') : '已停止') +
+  var caption = j.error || (j.cloudPreparing ? cloudPlaybackCaption(j) : (j.playing ? (j.paused ? '已暂停' : '播放中') : '已停止') +
     (j.outRate ? ' \u00b7 ' + j.outRate + ' Hz / ' + j.outBits + ' bit' : '') + chSuffix(srcCh));
   if (D('nps')) D('nps').textContent = caption;
   // The open track page otherwise keeps the caption captured by renderNp()
@@ -4470,18 +4750,37 @@ function tick() {
     // 2026-11-02（用户反馈）：共享 WASAPI 下「永远不是 bit-perfect」但界面不提示。
     //   底栏芯片现在会是 bit-perfect=no 且 tooltip 写明原因；这里再给一次性 toast，
     //   否则用户只会觉得"怎么调都不是"。每进程只提示一次，不打扰。
-    if (j && j.outShared && j.playing && !S.sharedHinted) {
+    if (j && !j.cd && j.outShared && j.playing && !S.sharedHinted) {
       S.sharedHinted = 1;
       toast('共享输出：采样经 Windows 混音器，无法 bit-perfect。设置 → 输出 改为「WASAPI（独占 · 事件驱动）」');
     }
     if (j && j.qa && !QA.on) { QA.on = true; QA.timer = setInterval(qaTick, 500); }
-    S.playing = !!j.playing; S.paused = !!j.paused; S.dur = j.dur; S.pos = j.pos;
-    S.cd = !!j.cd; S.cdTitle = j.cdTitle || '';
-    // CD 音轨没有本地文件元数据；标题用 /api/status 的 cdTitle（CD-Text 或 Track NN），
-    // 不让底栏显示 Track01.cda 这种索引文件名。
-    if (j.cd && D('npt')) {
-      var cdName = j.cdTitle || ('Track ' + String(j.cdTrack || 0).padStart(2, '0'));
-      if (D('npt').textContent !== cdName) { D('npt').textContent = cdName; D('npt').title = cdName; }
+    S.playing = !!j.playing; S.cloudPreparing = !!j.cloudPreparing; S.paused = !!j.paused; S.dur = j.dur; S.pos = j.pos;
+    syncGpuSettingsStatus(j);
+    var cdChanged = !!j.cd && (!S.cd || S.lastCur !== j.current || S.cdRevision !== j.cdRevision);
+    S.cd = !!j.cd; S.cdTitle = j.cdTitle || ''; S.cdRevision = j.cdRevision || '';
+    var mediaCue = typeof j.cueStart === 'number' ? j.cueStart : -1;
+    var cueChanged = mediaCueSuffix(S.mediaCue) !== mediaCueSuffix(mediaCue);
+    var coverEdited = S.coverEditRevision !== undefined && j.coverEditRevision !== S.coverEditRevision;
+    var lyricsEdited = S.lyricEditRevision !== undefined && j.lyricEditRevision !== S.lyricEditRevision;
+    S.coverEditRevision = j.coverEditRevision; S.lyricEditRevision = j.lyricEditRevision;
+    S.mediaCue = mediaCue;
+    syncMediaPickerTrack(j.cd ? '' : j.current, mediaCue);
+    if (cdChanged) {
+      stopCurrentCachedCover();
+      S.metaRequest = (S.metaRequest || 0) + 1;
+      S.lastCur = j.current || '';
+      S.metaFile = '';
+      S.curMeta = null;
+      S.curCh = 0;
+      S.npMetaHtml = '';
+      D('cv').style.backgroundImage = '';
+      D('npart').textContent = D('npart').title = '';
+      D('npt').textContent = D('npt').title = S.cdTitle || nam(j.current);
+      LY.lines = []; LY.raw = ''; LY.timed = false;
+      LYRETRY.file = '';
+      if (LYRETRY.timer) { clearTimeout(LYRETRY.timer); LYRETRY.timer = 0; }
+      D('lyricbox').textContent = t('没有歌词');
     }
     // Re-label a cached report only when the existing playback state changes.
     // No signal request, measurement, or audio scan is started by this observer.
@@ -4509,7 +4808,8 @@ function tick() {
     if (typeof j.summaryEnabled === 'boolean') META.summaryEnabled = j.summaryEnabled;
     // 正在播放整页：进度条 / 时间 / 播放图标
     if (D('npPage') && D('npPage').classList.contains('on')) {
-      if (D('npIcP')) D('npIcP').setAttribute('d', (S.playing && !S.paused)
+      if (D('npPlay')) D('npPlay').title = t(S.cloudPreparing ? '取消准备' : '暂停 / 继续');
+      if (D('npIcP')) D('npIcP').setAttribute('d', S.cloudPreparing ? 'M6 6h12v12H6z' : (S.playing && !S.paused)
         ? 'M7 5h4v14H7zM13 5h4v14h-4z' : 'M8 5l12 7-12 7z');
       renderNpLyric();
     }
@@ -4532,17 +4832,25 @@ function tick() {
       var scanStr = (typeof j.scanMs === 'number' && j.scanMs > 0) ? (j.scanMs >= 1000 ? (j.scanMs/1000).toFixed(2) + ' s' : j.scanMs.toFixed(0) + ' ms') : '–';
       D('chainTiming').textContent = tf('解码 {0}  \u00b7  临时WAV {1}  \u00b7  DSP {2}  \u00b7  库扫描 {3}', [decStr, wavStr, dspStr, scanStr]);
     }
-    D('icP').setAttribute('d', S.playing && !S.paused
+    D('bPause').title = t(S.cloudPreparing ? '取消准备' : '暂停 / 继续');
+    D('icP').setAttribute('d', S.cloudPreparing ? 'M6 6h12v12H6z' : S.playing && !S.paused
       ? 'M7 5h4v14H7zM13 5h4v14h-4z'                     /* 暂停图标 */
       : 'M8 5v14l11-7z');                                 /* 播放图标 */
     if (j.cd) {
-      // CD 没有本地元数据：不要拿上一首本地文件的 current 去 loadMeta，否则
-      // 底栏会显示上一首的标题/封面。标题由上面的 cdTitle 负责，这里只补播放状态行。
       syncPlaybackCaption(j, 2);
-      if (D('fmt')) { D('fmt').textContent = '44.1k/16'; D('fmt').title = t('CD 音频（44.1 kHz / 16 bit / 2ch）'); }
+      S.gpuUsed = false; S.gpuOn = false;
+      D('gpub').style.display = 'none';
+      if (D('fmt')) {
+        D('fmt').textContent = j.outRate && j.outBits ? (j.outRate / 1000) + 'k/' + j.outBits : '44.1k/16';
+        D('fmt').title = j.cdOutputName || t('CD 音频（44.1 kHz / 16 bit / 2ch）');
+      }
+      if (cdChanged) renderNp();
       updateNextTrackInfo();
     } else if (j.current) {
-      if (S.lastCur !== j.current) { S.lastCur = j.current; loadMeta(j.current); loadLyrics(j.current); }
+      var trackChanged = S.lastCur !== j.current || cueChanged;
+      S.lastCur = j.current;
+      if (trackChanged || coverEdited) loadMeta(j.current);
+      if (trackChanged || lyricsEdited) loadLyrics(j.current);
       syncLyrics(j.pos);
       // P2（2026-10-27 261027-05 A4「多声道就都标记出来就好了」）：底栏这一行原来是
       // 「播放中 · 96000 Hz / 24 bit」，6 声道文件与 2.0 完全看不出区别 ⟹ 多声道追加布局名（· 5.1）。
@@ -4567,7 +4875,7 @@ function tick() {
       S.gpuUsed = false; S.gpuOn = false;
       D('fmt').textContent = '--';
       D('gpub').style.display = 'none';
-      if (S.lastCur) { stopCurrentCachedCover(); S.lastCur = ''; S.metaFile = ''; S.curMeta = null; S.metaRequest = (S.metaRequest || 0) + 1; D('npt').textContent = '未播放'; D('npart').textContent = ''; D('nps').textContent = '选择一个专辑开始'; D('cv').style.backgroundImage = ''; S.npMetaHtml = ''; if (D('npMeta')) D('npMeta').innerHTML = ''; }
+      if (S.lastCur) { stopCurrentCachedCover(); S.lastCur = ''; S.metaFile = ''; S.curMeta = null; S.metaRequest = (S.metaRequest || 0) + 1; D('npt').textContent = '未播放'; D('npart').textContent = ''; D('nps').textContent = '选择一个专辑开始'; D('cv').style.backgroundImage = ''; S.npMetaHtml = ''; if (D('npMeta')) D('npMeta').innerHTML = ''; loadLyrics(''); }
       updateNextTrackInfo();
     }
     // 2026-10-23 #1：底栏常驻一个「b-p」徽标，不打开信号链也能知道当前是否 bit-perfect。
@@ -4715,6 +5023,7 @@ function saveSettings(immediate) {
 }
 function loadSettings() {
   var generation = ++PLAYBACK_SETTINGS.generation;
+  var modeGeneration = upnpDsdModeGeneration;
   PLAYBACK_SETTINGS.ready = false; PLAYBACK_SETTINGS.loading = true; PLAYBACK_SETTINGS.failed = false; PLAYBACK_SETTINGS.invalidVolume = false;
   updatePlaybackSettingsGate();
   // 2026-10-27 P0：必须用 apiGetRaw（真 GET）。api() 会走 POST，只回 {merged:true}、不回 kv，
@@ -4818,6 +5127,11 @@ function loadSettings() {
     if(kv.upnpUpsample!==undefined)ADV.upnpUpsample=(kv.upnpUpsample==='1'||kv.upnpUpsample==='true')?1:0;
     if(kv.upnpForceRate!==undefined)ADV.upnpForceRate=(kv.upnpForceRate==='1'||kv.upnpForceRate==='true')?1:0;
     if(kv.upnpRateCeiling!==undefined)ADV.upnpRateCeiling=Number(kv.upnpRateCeiling)||192000;
+    if(!upnpDsdModeSave&&modeGeneration===upnpDsdModeGeneration)ADV.upnpDsdToPcm=kv.upnpDsdToPcm==='1'?1:0;
+    if(D('sp_upnp_dsd_pcm')){
+      setSelectValue(D('sp_upnp_dsd_pcm'),String(ADV.upnpDsdToPcm));
+      backendHint();
+    }
     if(kv.cleanup!==undefined)ADV.cleanup=(kv.cleanup==='1'||kv.cleanup==='true')?1:0;
     ADV.cleanupAuto=(kv.cleanup_auto==='0'||kv.cleanup_auto==='false')?0:1;
     if(kv.cleanup_strength!==undefined)ADV.cleanupStrength=Number(kv.cleanup_strength);
@@ -5208,8 +5522,8 @@ function loadLibStats() {
         var msg = tf('扫描完成：共 {0} 首曲目，{1} 张专辑', [(j.tracks || 0), (j.albums || 0)]);
         toast(msg);
         window._lastScanSummary = { tracks: j.tracks, albums: j.albums };
-        if (S.view === 'albums') loadAlbums('');
-        else if (S.view === 'tracks') loadTracks(S.tracksQuery || '');
+        if (S.view === 'albums' && !S.albumsSubset) loadAlbums(S.albumsQuery || '',S.albumsTitle,true);
+        else if (S.view === 'tracks') loadTracks(S.tracksQuery || '',true);
       } else if (j.tracks === 0 && S.view === 'albums' && !D('list').children.length) {
         loadAlbums('');
       }
@@ -5232,53 +5546,501 @@ function loadLibStats() {
   }).catch(function () { });
 }
 
-/* ---------------- 流媒体 ---------------- */
-function loadRemote(id) {
-  if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin('remote');
-  S.view = 'remote';
-  api('/api/src/browse?id=' + encodeURIComponent(id || '')).then(function (j) {
-    if (j.err && !(j.items || []).length) {
-      // 评审 #7：以前错误态整屏只留一行裸文本，像"页面坏了"。改成带说明 + 去配置入口的空态卡。
-      head('流媒体', '', '');
-      D('list').innerHTML = '<div class="card" style="max-width:560px;width:100%;margin:clamp(24px,10vh,90px) auto 0;padding:24px 26px;background:var(--phbg);border:1px solid var(--line);border-radius:12px">' +
-        '<div style="font-size:14px;font-weight:650;margin-bottom:6px">还没有可浏览的流媒体服务器</div>' +
-        '<div style="color:var(--mut);font-size:12.5px;line-height:1.7;margin-bottom:14px">' +
-        esc(j.err) + '<br>支持 Navidrome / Subsonic / Emby（只取原始文件，不转码）。先在「设置 → 流媒体」添加并启用一台服务器，保存后回到这里即可浏览。</div>' +
-        '<button class="btn pri" id=remoteGoSet>去设置里配置</button>' +
-        '<button class="btn" id=remoteRetry style="margin-left:8px">重试</button></div>';
-      if (D('remoteGoSet')) D('remoteGoSet').onclick = function () { rlOfferProfessional('stream'); };
-      if (D('remoteRetry')) D('remoteRetry').onclick = function () { loadRemote(id || ''); };
-      return;
+
+/* ---------------- 网盘（内置 cloudcore / OpenList 驱动） ---------------- */
+function cloudConnectionForm() {
+  return '<form id=cloudConfigForm class="sfld wide" method=post action="/api/cloudcore/config" autocomplete=off>' +
+    '<fieldset class=srvform id=cloudConfigFields style="min-width:0;margin:0;border:0;padding:0" disabled>' +
+    '<div class="sfld wide" id=cloudSavedRow hidden><label for=cloudSavedAccount>已保存的网盘</label>' +
+    '<select id=cloudSavedAccount></select> <button class=btn id=cloudSwitchAccount type=button>切换网盘</button>' +
+    ' <button class=btn id=cloudConfigBrowse type=button>浏览网盘</button></div>' +
+    '<div class=sfld><label for=cloudDriver>连接类型</label><select id=cloudDriver></select></div>' +
+    '<div class=sfld><label for=cloudAccountLabel>网盘名称</label><input type=text id=cloudAccountLabel maxlength=80></div>' +
+    '<div class=sfld id=cloudRootField><label for=cloudRoot id=cloudRootLabel>本地目录</label>' +
+    '<input type=text id=cloudRoot spellcheck=false maxlength=4096></div>' +
+    '<div class="sfld wide" id=cloudProviderFields></div>' +
+    '<div class="sfld wide" id=cloudOfficialWebRow hidden><button class=btn id=cloudOfficialWeb type=button>从官网选曲</button>' +
+    '<div class=hint>在官网登录并下载音频，完成后加入队列。</div></div>' +
+    '<div class="sfld wide" id=cloudAuthRow hidden><button class=btn id=cloudAuthStart type=button>开始官方授权</button>' +
+    ' <button class=btn id=cloudAuthOpen type=button hidden>打开官方授权页</button>' +
+    ' <code id=cloudAuthCode></code><canvas id=cloudAuthQR hidden role=img aria-label="115 手机扫码授权二维码"></canvas>' +
+    '<label><input id=cloudAuthRemember type=checkbox> 记住此应用</label></div>' +
+    '<div class="sfld wide"><button class="btn pri" id=cloudConfigSave type=submit>验证并保存</button>' +
+    '<div id=cloudConfigStatus class=hint role=status aria-live=polite>正在读取连接设置…</div></div>' +
+    '</fieldset></form>';
+}
+function loadCloudConnection(providerId, accountId) {
+  var form = D('cloudConfigForm');
+  if (!form || form.cloudLoaded) return;
+  form.cloudLoaded = true;
+  var catalog = [], accounts = [], activeId = '', selectedAccount = '', auth = null, generation = 0;
+  var driver = D('cloudDriver'), saved = D('cloudSavedAccount'), status = D('cloudConfigStatus');
+  var root = D('cloudRoot'), providerFields = D('cloudProviderFields'), label = D('cloudAccountLabel');
+  var save = D('cloudConfigSave'), start = D('cloudAuthStart'), open = D('cloudAuthOpen');
+  var alive = function () { return form === D('cloudConfigForm'); };
+  var provider = function () { return catalog.find(function (item) { return item.id === driver.value; }); };
+  var selected = function () { return accounts.find(function (item) { return item.id === selectedAccount; }); };
+  var message = function (text) { status.textContent = text; };
+  function resetAuth() {
+    ++generation;
+    auth = null;
+    start.disabled = false;
+    D('cloudAuthCode').textContent = '';
+    open.hidden = true;
+    D('cloudAuthQR').hidden = true;
+    D('cloudAuthQR').width = 0;
+  }
+  function inputFor(field) {
+    var input = document.createElement('input');
+    input.id = field.id === 'password' ? 'cloudPassword' : field.id === 'address' ? 'cloudAddress' :
+      field.id === 'username' ? 'cloudUsername' : 'cloudField-' + field.id;
+    input.dataset.cloudField = field.id;
+    input.type = field.type === 'secret' || field.type === 'password' ? 'password' :
+      field.type === 'url' ? 'url' : 'text';
+    input.autocomplete = input.type === 'password' ? 'new-password' : 'off';
+    input.spellcheck = false;
+    input.maxLength = 4096;
+    input.placeholder = field.placeholder || '';
+    return input;
+  }
+  function render() {
+    var p = provider(), account = selected();
+    var editable = p && p.availability !== 'unavailable';
+    var oauth = editable && p.oauth;
+    D('cloudAuthRow').hidden = !oauth;
+    D('cloudOfficialWebRow').hidden = !(p && p.officialWeb);
+    D('cloudRootField').hidden = !editable;
+    root.disabled = !editable;
+    root.required = !!editable && p.id === 'local';
+    D('cloudRootLabel').textContent = !p ? '起始目录' : p.id === 'local' ? '本地目录' : p.rootType === 'id' ? '起始文件夹 ID' : '起始目录';
+    root.placeholder = p && p.id === 'local' ? 'D:\\Music' : '/';
+    providerFields.replaceChildren();
+    (editable ? p.fields || [] : []).forEach(function (field) {
+      if (field.id === 'root') return;
+      var line = document.createElement('div'), caption = document.createElement('label');
+      var input = inputFor(field);
+      line.className = 'sfld';
+      caption.htmlFor = input.id;
+      caption.textContent = field.label;
+      if (account && (field.id === 'address' || field.id === 'username')) input.value = account[field.id] || '';
+      if (account && input.type === 'password' && (field.id === 'password' && account.hasPassword ||
+          (account.configuredFields || []).includes(field.id))) input.placeholder = '留空沿用已保存的值';
+      if (p.id === '139' && field.id === 'approved_redirect')
+        input.placeholder = 'http://127.0.0.1:' + (window.location.port || '80') + '/api/cloudcore/auth/callback';
+      if (field.required && !oauth && !(account && input.type === 'password')) input.required = true;
+      line.append(caption, input);
+      providerFields.append(line);
+    });
+    save.disabled = !editable || !!oauth && !account;
+    if (p && p.availability === 'unavailable') message(p.reason || '开放平台授权尚未可用');
+    else if (oauth) message((p.id === '139' ? '已获批本机回调和令牌兑换时，可使用官方 Windows 授权。' :
+      p.id === '115' ? '使用自己的开放平台应用 ID，用 115 手机客户端扫码。' :
+      '使用自己的开放平台应用凭据，在系统浏览器完成授权。') + (p.reason || ''));
+    else message(account ? '可修改已保存的连接' : p && p.reason ? p.reason : '填写连接信息后验证并保存');
+  }
+  function applyConfig(j) {
+    accounts = Array.isArray(j.accounts) ? j.accounts : [];
+    activeId = j.activeId || '';
+    saved.replaceChildren(new Option('连接新网盘', ''));
+    accounts.forEach(function (account) {
+      saved.add(new Option((account.label || account.provider) + (account.id === activeId ? '（当前）' : ''), account.id));
+    });
+    D('cloudSavedRow').hidden = true;
+    saved.value = accountId || '';
+    showAccount(saved.value);
+    if (!accountId && providerId) {
+      driver.value = providerId;
+      render();
     }
-    S.remote = j.items || []; S.rpath = id || '';
-    head('流媒体', S.remote.length + ' 项', '');
-    var h = '';
-    if (id) h += '<div class="row rowdir" data-r=-1><span class=ico>&#128193;</span><span class=nm>返回上一级</span></div>';
-    S.remote.forEach(function (it, i) {
-      h += '<div class="row' + (it.dir ? ' rowdir' : '') + '" data-r=' + i + '>' +
-           '<span class=ico>' + (it.dir ? '&#128193;' : '&#127925;') + '</span>' +
-           '<span class=nm>' + esc(it.t) + '</span><span class=meta>' + esc(it.dir ? '' : (it.ar || '')) + '</span></div>';
+  }
+  function showAccount(id) {
+    resetAuth();
+    selectedAccount = id;
+    var account = selected();
+    driver.value = account ? account.provider : 'local';
+    D('cloudAuthRemember').checked = false;
+    label.value = account ? account.label || '' : '';
+    root.value = account ? account.root || '' : '';
+    D('cloudConfigBrowse').disabled = !activeId;
+    D('cloudSwitchAccount').disabled = !account || id === activeId;
+    render();
+  }
+  function fields() {
+    var body = new URLSearchParams({provider: driver.value, root: root.value.trim(), label: label.value.trim()});
+    if (selectedAccount) body.set('id', selectedAccount);
+    if (auth && auth.status === 'ready') body.set('authId', auth.authId);
+    providerFields.querySelectorAll('input').forEach(function (input) {
+      var key = input.dataset.cloudField;
+      if (input.value && key !== 'approved_redirect' && key !== 'app_title') body.set('field.' + key, input.value);
     });
-    if (!S.remote.length) h = '<div class=empty>此目录为空<br><span style="font-size:11px">先在右侧「设置」里填服务器地址并保存</span></div>';
-    D('list').innerHTML = h;
-    Array.prototype.forEach.call(D('list').children, function (e) {
-      if (e.dataset.r === undefined) return;
-      var i = +e.dataset.r;
-      e.onclick = function () {
-        if (i < 0) loadRemote(S.rpath.split('/').slice(0, -1).join('/'));
-        else { var it = S.remote[i]; if (it.dir) loadRemote(it.id); else playRemote(it); }
-      };
+    return body;
+  }
+  function checked(j, fallback) {
+    if (!j || !j.ok) throw Error(j && j.error || fallback);
+    return j;
+  }
+  saved.onchange = function () { showAccount(saved.value); };
+  driver.onchange = function () {
+    resetAuth();
+    if (selectedAccount) { selectedAccount = ''; saved.value = ''; label.value = ''; }
+    root.value = '';
+    D('cloudAuthRemember').checked = false;
+    render();
+  };
+  D('cloudOfficialWeb').onclick = function () {
+    var p = provider();
+    if (!p || !p.officialWeb) return;
+    if (!WV) { message('从官网选曲需在 Windows RLPlayer 应用中打开。'); return; }
+    wcmd('cloudweb:' + p.id);
+  };
+  D('cloudConfigBrowse').onclick = function () { setView('cloud'); loadCloud('', activeId); };
+  D('cloudSwitchAccount').onclick = function () {
+    D('cloudConfigFields').disabled = true;
+    apiRaw('/api/cloudcore/switch', new URLSearchParams({id: selectedAccount})).then(function (j) {
+      checked(j, '切换网盘失败');
+      return apiGetRaw('/api/cloudcore/config');
+    }).then(function (j) {
+      if (alive()) { applyConfig(checked(j, '无法读取网盘连接')); message('已切换网盘'); }
+    }).catch(function (err) { if (alive()) message(err.message); })
+      .finally(function () { if (alive()) D('cloudConfigFields').disabled = false; });
+  };
+  form.onsubmit = function (event) {
+    event.preventDefault();
+    var input = fields();
+    providerFields.querySelectorAll('input[type=password]').forEach(function (element) { element.value = ''; });
+    D('cloudConfigFields').disabled = true;
+    message('正在验证连接并读取目录…');
+    apiRaw('/api/cloudcore/config', input).then(function (j) {
+      checked(j, '网盘连接保存失败');
+      if (alive()) cloudLibraryManage(selectedAccount || j.activeId || j.accountId);
+    }).catch(function (err) {
+      if (alive()) {
+        resetAuth();
+        updateSaveButton();
+        message(err.name === 'AbortError' ? '暂未收到连接结果，请返回网盘页确认' : err.message);
+      }
+    }).finally(function () { if (alive()) D('cloudConfigFields').disabled = false; });
+  };
+  function poll(attempt) {
+    if (!alive() || attempt !== generation || !auth) return;
+    apiRaw('/api/cloudcore/auth/poll', new URLSearchParams({authId: auth.authId})).then(function (j) {
+      if (!alive() || attempt !== generation) return;
+      checked(j, '官方授权失败');
+      auth = Object.assign({}, j, {verificationUrl: j.status === 'ready' ? '' : j.verificationUrl || auth.verificationUrl});
+      if (auth.status === 'ready') {
+        D('cloudAuthCode').textContent = '';
+        open.hidden = true;
+        D('cloudAuthQR').hidden = true;
+        D('cloudAuthQR').width = 0;
+        start.disabled = false;
+        save.disabled = false;
+        message('官方授权已完成，请验证并保存网盘连接');
+      } else {
+        setTimeout(function () { poll(attempt); }, 1000 * (auth.interval || 3));
+      }
+    }).catch(function (err) { if (alive() && attempt === generation) { resetAuth(); updateSaveButton(); message(err.message); } });
+  }
+  function updateSaveButton() {
+    var p = provider();
+    var token = providerFields.querySelector('input[data-cloud-field=' +
+      (p && p.id === '139' ? 'access_token' : 'refresh_token') + ']');
+    save.disabled = !p || p.availability === 'unavailable' ||
+      !!p.oauth && !selectedAccount && !(auth && auth.status === 'ready') && !(token && token.value);
+  }
+  providerFields.addEventListener('input', updateSaveButton);
+  start.onclick = function () {
+    resetAuth();
+    var attempt = generation, input = new URLSearchParams({provider: driver.value});
+    if (D('cloudAuthRemember').checked) input.set('rememberApp','1');
+    var ids = driver.value === '139' ?
+      ['app_id', 'app_key', 'app_secret', 'app_title', 'channel_id', 'device_id', 'approved_redirect'] :
+      ['client_id', 'client_secret', 'tenant', 'scope', 'region'];
+    if (driver.value === '139' && selectedAccount) input.set('id', selectedAccount);
+    ids.forEach(function (id) {
+      var field = providerFields.querySelector('input[data-cloud-field=' + id + ']');
+      if (field && field.value) input.set('field.' + id, field.value);
     });
-  }).catch(function (e) { D('list').innerHTML = '<div class=empty>' + esc(e) + '</div>'; });
+    save.disabled = true;
+    start.disabled = true;
+    message('正在获取官方授权入口…');
+    apiRaw('/api/cloudcore/auth/start', input).then(function (j) {
+      if (!alive() || attempt !== generation) return;
+      checked(j, '无法取得官方授权入口');
+      providerFields.querySelectorAll('input[type=password]').forEach(function (element) { element.value = ''; });
+      auth = j;
+      D('cloudAuthCode').textContent = auth.userCode ? '授权短码 ' + auth.userCode : '';
+      open.hidden = !auth.verificationUrl;
+      if (auth.qrContent) {
+        var canvas = D('cloudAuthQR');
+        var qr = qrcodegen.QrCode.encodeText(auth.qrContent, qrcodegen.QrCode.Ecc.MEDIUM);
+        var step = Math.max(2, Math.floor(200 / (qr.size + 8)));
+        canvas.width = canvas.height = step * (qr.size + 8);
+        var ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = 'black';
+        for (var y = 0; y < qr.size; ++y) {
+          for (var x = 0; x < qr.size; ++x) {
+            if (qr.getModule(x, y)) ctx.fillRect((x + 4) * step, (y + 4) * step, step, step);
+          }
+        }
+        canvas.hidden = false;
+        message('用 115 手机客户端扫码并确认授权');
+      } else {
+        message(auth.userCode ? '打开官方授权页并输入短码' : '在官方授权页选择账号并同意授权');
+      }
+      setTimeout(function () { poll(attempt); }, 1000 * (auth.interval || 3));
+    }).catch(function (err) { if (alive() && attempt === generation) { resetAuth(); updateSaveButton(); message(err.message); } });
+  };
+  open.onclick = function () { if (auth && auth.verificationUrl) openExternal(auth.verificationUrl); };
+  Promise.all([apiGetRaw('/api/cloudcore/providers'), apiGetRaw('/api/cloudcore/config')]).then(function (responses) {
+    if (!alive()) return;
+    catalog = checked(responses[0], '无法读取网盘种类').providers || [];
+    driver.replaceChildren();
+    catalog.forEach(function (item) {
+      driver.add(new Option(item.label + (item.availability === 'unavailable' ? (item.officialWeb ? '（官网选曲）' : '（暂未开放）') : ''), item.id));
+    });
+    applyConfig(checked(responses[1], '无法读取网盘连接'));
+    D('cloudConfigFields').disabled = false;
+  }).catch(function (err) { if (alive()) message(err.message); });
 }
 
+var cloudListRequest = 0;
+var cloudPlayRequest = 0;
+var CLOUD_BROWSE_NAV = folderHistory();
+var CLOUD_BROWSE_SELECTION = new Map();
+function cloudBrowseGo(delta) {
+  return CLOUD_BROWSE_NAV.move(delta,function (location) { loadCloud(location.path,location.id,true); });
+}
+function loadCloud(path, accountId, fromHistory, reloadListing) {
+  if (!accountId) { cloudLibraryHome(); return; }
+  path = folderCloudPath(path);
+  if (!fromHistory) CLOUD_BROWSE_NAV.visit({id:accountId,path:path});
+  var request = ++cloudListRequest;
+  if (typeof rlPageTransitionBegin === 'function') rlPageTransitionBegin('cloud');
+  S.view = 'cloud';
+  S.cloudAccountId = accountId;
+  S.cpath = path;
+  head('网盘', '加载中…', '');
+  var host = D('list');
+  host.innerHTML = '<p class=empty role=status>' + esc(t('正在读取文件…')) + '</p>';
+  var key = JSON.stringify([accountId,path]);
+  if (reloadListing) CLOUD_BROWSE_SELECTION.delete(key);
+  var state = folderCachedState(CLOUD_BROWSE_SELECTION,key);
+  var more = function () { return cloudFolderBatch(state,accountId,path,function (items) { return folderCloudItems(items,path); }); };
+  var first = state.remoteRequest || (state.remoteRows ? Promise.resolve() : more());
+  return first.then(function () {
+    if (S.view !== 'cloud' || request !== cloudListRequest) return;
+    if (!state.remoteRows) {
+      head('网盘', '', '');
+      D('list').innerHTML = '<div class="card" style="max-width:640px;width:100%;margin:clamp(24px,10vh,90px) auto 0;padding:24px 26px;background:var(--phbg);border:1px solid var(--line);border-radius:12px">' +
+        '<div style="font-size:14px;font-weight:650;margin-bottom:6px">无法浏览网盘</div>' +
+        '<div style="color:var(--mut);font-size:12.5px;line-height:1.7;margin-bottom:14px">' +
+        esc(state.remoteError || '请检查网盘连接设置') + '</div>' +
+        '<button class="btn pri" id=cloudConnectionSettings>选择网盘音乐</button> <button class=btn id=cloudRetry>重试</button>' +
+        ' <button class=btn id=cloudWallBack>返回网盘</button></div>';
+      D('cloudConnectionSettings').onclick = function () { cloudLibraryManage(accountId); };
+      D('cloudWallBack').onclick = cloudLibraryHome;
+      if (D('cloudRetry')) D('cloudRetry').onclick = function () { loadCloud(path,accountId,true); };
+      if (state.remoteErrorCode === 'openlist_reauth_required') cloudLibraryRead().then(function (result) {
+        if (S.view !== 'cloud' || request !== cloudListRequest) return;
+        var account = (result.accounts || []).find(function (item) { return item.id === accountId && item.canRelogin; });
+        if (!account) return;
+        var button = D('cloudConnectionSettings'), currentPath = S.cpath;
+        var resume = function () { loadCloud(currentPath,accountId,true); };
+        button.textContent = t('重新登录 OpenList');
+        button.onclick = function () { cloudLibraryRelogin(account,resume,resume); };
+      }).catch(function () {});
+      return;
+    }
+    var rows = state.remoteRows;
+    var alive = function () { return S.view === 'cloud' && request === cloudListRequest; };
+    head('网盘',path || '/',tf('{0} 项',[rows.length]));
+    function draw() {
+      host.innerHTML = '<div class=pathbar><button class=btn type=button id=cloudWallBack>' + esc(t('返回网盘')) + '</button>' +
+        '<button class=pb type=button id=cloudUp title="' + esc(t('上一级')) + '"' + (!path ? ' disabled' : '') + '>↑</button>' +
+        '<input class=pin id=cloudPath value="' + esc(path || '/') + '" spellcheck=false aria-label="' + esc(t('网盘路径')) + '">' +
+        '<button class=pb type=button id=cloudGo title="' + esc(t('转到')) + '">↵</button>' +
+        '<button class=pb type=button id=cloudRefresh title="' + esc(t('刷新')) + '">↻</button>' +
+        folderQueueButton(rows) + '<button class=btn type=button id=cloudConnectionSettings>' +
+        esc(t('选择网盘音乐')) + '</button></div>' +
+        (rows.length || state.remoteNext !== null ? '<p class=folder-note>' + esc(t('双击打开文件夹。按住 Shift 可连续选择曲目。')) + '</p>' +
+          folderRowsHtml(rows,state,true) : '<p class=empty>' + esc(t('此目录没有音乐或文件夹')) + '</p>');
+      D('cloudGo').onclick = function () { loadCloud(D('cloudPath').value.trim(),accountId); };
+      D('cloudPath').onkeydown = function (e) { if (e.key === 'Enter') D('cloudGo').click(); };
+      D('cloudRefresh').onclick = function () { loadCloud(path,accountId,true,true); };
+      D('cloudConnectionSettings').onclick = function () { cloudLibraryManage(accountId); };
+      D('cloudWallBack').onclick = cloudLibraryHome;
+      D('cloudUp').onclick = function () { loadCloud(folderCloudParent(path),accountId); };
+      folderActions(host,rows,state,function (row) {
+        if (row.directory) loadCloud(row.path,accountId);
+        else cloudPlay(row,accountId);
+      },accountId,alive);
+      folderBindPage(host,state,draw,more);
+    }
+    draw();
+  }).catch(function (e) {
+    if (S.view !== 'cloud' || request !== cloudListRequest) return;
+    D('list').innerHTML = '<div class=empty>' + esc(e && e.message || e) + '</div>';
+  });
+}
+function cloudPrepare(it, accountId) {
+  var fields = new URLSearchParams({path:it.relative || it.rel || it.path || it.name});
+  if (accountId) fields.set('accountId', accountId);
+  return apiAct('/api/cloudcore/prepare?' + fields).then(function (j) {
+    if (!j || j.ok === false) throw Error(j && j.error || '取流失败');
+    if (!j.path) throw Error('网盘未返回可播放的文件');
+    return j.path;
+  });
+}
+function cloudQueue(it, accountId) {
+  return cloudPrepare(it, accountId).then(function (source) {
+    return apiAct('/api/add', new URLSearchParams({file: source}));
+  }).then(function (j) {
+    if (!j || !j.ok) throw Error(j && j.error || t('加入队列失败'));
+    toast(t('已加入队列'));
+    loadQ();
+  }).catch(function (err) { toast(err.message || t('加入队列失败')); });
+}
+function cloudPlay(it, accountId) {
+  var request = ++cloudPlayRequest;
+  toast('正在取流…');
+  cloudPrepare(it, accountId).then(function (source) {
+    if (request !== cloudPlayRequest) return;
+    return api('/api/play', 'file=' + encodeURIComponent(source) + '&' + params()).then(function (r) {
+      if (request !== cloudPlayRequest) return;
+      if (r && r.ok === false) toast(r.error || '播放失败'); else loadQ();
+    });
+  }).catch(function (e) { if (request === cloudPlayRequest) toast(e && e.message || '播放失败'); });
+}
+
+/* ---------------- 流媒体 ---------------- */
+function streamingHtml() {
+  return '<div class=streamingPage id=streamingPage>'
+    + '<section class=streamingPanel aria-labelledby=streamingServices><div class=streamingHeader>'
+    + '<h2 id=streamingServices>服务连接</h2><button type=button class="btn pri" id=sp_src_add>添加服务</button></div>'
+    + '<div id=sp_src_list class=srvlist aria-live=polite></div>'
+    + '<div class="sfld wide" id=sp_src_form style="display:none">'
+       + '<div class=srvform>'
+       + '<div class=mh id=sp_src_ftitle>添加服务</div>'
+       + '<div class=sfld><label for=sp_src_name>名称</label><input type=text id=sp_src_name placeholder="例如 客厅 NAS"></div>'
+       + '<div class=sfld><label for=sp_src_kind>类型</label><select id=sp_src_kind>'
+       + '<option value=subsonic>Navidrome / Subsonic</option><option value=emby>Emby</option></select></div>'
+       + '<div class="sfld wide"><label for=sp_src_base>服务器地址' + tip('带 http:// 或 https://，例如 http://192.168.1.10:4533') + '</label>'
+       + '<input type=text id=sp_src_base placeholder="http://192.168.1.10:4533"></div>'
+       + '<div class=sfld><label for=sp_src_user>用户名</label><input type=text id=sp_src_user autocomplete=off spellcheck=false></div>'
+       + '<div class=sfld><label for=sp_src_pass>密码' + tip('编辑已有服务器时留空 = 保持原密码不变；密码只存本机 rlplayer-sources.conf') + '</label>'
+       + '<input type=password id=sp_src_pass autocomplete=new-password placeholder="留空 = 不修改"></div>'
+       + '<div class="sfld wide" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
+       + '<button class="btn pri" id=sp_src_save>保存</button>'
+       + '<button class=btn id=sp_src_testform>测试连接</button>'
+       + '<button class=btn id=sp_src_cancel>取消</button>'
+       + '<span class=hint id=sp_src_fmsg role=status style="margin:0"></span></div>'
+       + '</div></div>'
+    + '</section><section class=streamingPanel aria-labelledby=streamingLibrary>'
+    + '<div class=streamingHeader><h2 id=streamingLibrary>音乐库</h2></div>'
+    + '<div id=streamingBrowse class=streamingBrowse aria-live=polite></div></section>'
+    + '<details class=streamingCast><summary>推送到设备</summary>'
+    + sgroup('推送到设备（UPnP / DLNA）', '一键把当前曲目推送到局域网渲染器；之后的切歌 / 暂停 / 进度都作用在它上面',
+         '<div class="sfld wide" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">'
+       + '<select id=sp_cast_dev style="flex:1;min-width:220px"><option value="">（未发现 UPnP 渲染器）</option></select>'
+       + '<button class=btn id=sp_cast_scan style="white-space:nowrap">重新发现</button></div>'
+       + '<div class="sfld wide"><div class=hint id=sp_cast_devmsg>点「重新发现」扫描局域网里的 MediaRenderer</div></div>'
+       + '<div class="sfld wide" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px">'
+       + '<button class="btn pri" id=sp_cast_push>推送当前曲</button>'
+       + '<button class=btn id=sp_cast_stop disabled>停止投放</button>'
+       + '<span id=sp_cast_msg class=hint style="margin:0"></span></div>'
+       + '<div class="sfld wide in-stat-grid" style="margin-top:6px">'
+       + '<div class=in-stat-item><span class=lbl>运行阶段</span><span class=val id=sp_cast_stat_phase>已停止</span></div>'
+       + '<div class=in-stat-item><span class=lbl>目标渲染器</span><span class="val sm" id=sp_cast_stat_dev>-</span></div>'
+       + '<div class=in-stat-item><span class=lbl>播放进度</span><span class=val id=sp_cast_stat_pos>0:00</span></div>'
+       + '<div class=in-stat-item><span class=lbl>传输状态</span><span class=val id=sp_cast_stat_transport>STOPPED</span></div>'
+       + '<div class=in-stat-item><span class=lbl>供源传输字节</span><span class=val id=sp_cast_stat_bytes>0 B</span></div>'
+       + '<div class=in-stat-item><span class=lbl>供源请求数</span><span class=val id=sp_cast_stat_reqs>0 次</span></div>'
+       + '<div class=in-stat-item><span class=lbl>供源端口</span><span class=val id=sp_cast_stat_port>8912</span></div>'
+       + '<div class=in-stat-item><span class=lbl>投放格式</span><span class="val sm" id=sp_cast_stat_format>—</span></div>'
+       + '<div class=in-stat-item><span class=lbl>采样率取证</span><span class=val id=sp_cast_stat_ratematch>未取证</span></div>'
+       + '<div class=in-stat-item id=sp_cast_stat_warn_box style="grid-column:1/-1;display:none;color:var(--warn, #eab308)">'
+       + '<span class=lbl style="color:var(--warn, #eab308)">采样率告警</span><span class=val id=sp_cast_stat_warn></span></div>'
+       + '<div class=in-stat-item id=sp_cast_stat_err_box style="grid-column:1/-1;display:none;color:var(--err)">'
+       + '<span class=lbl style="color:var(--err)">错误信息</span><span class=val id=sp_cast_stat_err></span></div>'
+       + '</div>')
+    + '</details></div>';
+}
+var SRC_BROWSE = { trail: [], request: 0, config: 0 };
+function openStreaming() {
+  setView('remote');
+  return loadRemote('');
+}
+function loadRemote(id) {
+  if (S.view !== 'remote') setView('remote');
+  var page = D('streamingPage');
+  if (!page) {
+    head(t('流媒体'), '', '');
+    D('list').innerHTML = streamingHtml();
+    bindSrcPage();
+    initCastControls();
+    scanCastDevices(false);
+    pollCastState();
+  }
+  if (!id) SRC_BROWSE.trail = [];
+  ++SRC_BROWSE.request;
+  return loadSrcConfig().then(function (ready) { if (ready) return browseStreaming(id || ''); });
+}
+function browseStreaming(id) {
+  var request = ++SRC_BROWSE.request, panel = D('streamingBrowse');
+  if (!panel || S.view !== 'remote') return;
+  S.rpath = id;
+  if (!SRC.active) {
+    panel.textContent = t('添加并启用一台服务后，即可浏览音乐库。');
+    return;
+  }
+  var prior = SRC_BROWSE.trail.slice(0, -1);
+  panel.textContent = t('正在读取音乐库…');
+  return apiGetRaw('/api/src/browse?id=' + encodeURIComponent(id)).then(function (j) {
+    if (request !== SRC_BROWSE.request || D('streamingBrowse') !== panel || S.view !== 'remote') return;
+    S.remote = j.items || [];
+    var h = id ? '<button class=btn id=streamingBack>' + esc(t('返回上一级')) + '</button>' : '';
+    if (j.err && !S.remote.length)
+      h += '<div class=streamingNotice role=status>' + esc(j.err) + ' <button class=btn id=streamingRetry>' + esc(t('重试')) + '</button></div>';
+    else if (!S.remote.length)
+      h += '<div class=streamingNotice>' + esc(t('此目录为空')) + '</div>';
+    S.remote.forEach(function (it, i) {
+      h += '<button type=button class="row streamingItem' + (it.dir ? ' rowdir' : '') + '" data-r=' + i + '>' +
+           '<span class=ico aria-hidden=true>' + (it.dir ? '&#128193;' : '&#9835;') + '</span>' +
+           '<span class=nm>' + esc(it.t) + '</span><span class=meta>' + esc(it.dir ? '' : (it.ar || '')) + '</span></button>';
+    });
+    panel.innerHTML = h;
+    if (D('streamingBack')) D('streamingBack').onclick = function () {
+      SRC_BROWSE.trail = prior;
+      browseStreaming(prior.length ? prior[prior.length-1].id : '');
+    };
+    if (D('streamingRetry')) D('streamingRetry').onclick = function () { browseStreaming(id); };
+    panel.querySelectorAll('.streamingItem').forEach(function (button) {
+      button.onclick = function () {
+        var item = S.remote[+button.dataset.r];
+        if (item.dir) {
+          SRC_BROWSE.trail.push({id:item.id, label:item.t});
+          browseStreaming(item.id);
+        } else playRemote(item);
+      };
+    });
+  }).catch(function () {
+    if (request === SRC_BROWSE.request && D('streamingBrowse') === panel)
+      panel.textContent = t('读取音乐库失败，请重试。');
+  });
+}
+function refreshStreaming() {
+  if (S.view === 'remote') return loadRemote('');
+}
+ 
 /* ---------------- 流媒体服务器（多台；用户 261024-01 #5） ----------------
    后端契约（tools/rtaweb.cpp）：
      GET  /api/src/config  → {servers:[{id,name,kind,base,user,hasPass,active}], active}
      POST /api/src/config   action=add|update|remove|active（update 时 password 留空 = 保持原密码）
-     POST /api/src/ping     表单里还没保存的配置也能先测；?id=N 测已保存的某台
+     POST /api/src/ping     表单里还没保存的配置也能先测；表单 id=N 测已保存的某台
    密码红线：GET 不回明文，界面也不回填；编辑时留空即不改。 */
-var SRC = { servers: [], active: '', editing: '' };
+var SRC = { servers: [], active: '', editing: '', form: 0, saving: false };
 var SRC_FORM_OPEN = false;
 
 function srcKindName(k) { return k === 'emby' ? 'Emby' : 'Navidrome / Subsonic'; }
@@ -5289,17 +6051,18 @@ function srcFormMsg(t, ok) {
 }
 function srcShowForm(open, s) {
   var box = D('sp_src_form'); if (!box) return;
+  ++SRC.form;
   SRC_FORM_OPEN = !!open;
   box.style.display = open ? '' : 'none';
+  D('sp_src_pass').value = '';
   if (!open) { SRC.editing = ''; return; }
   SRC.editing = s ? String(s.id) : '';
   var ft = D('sp_src_ftitle');
-  if (ft) ft.textContent = s ? (tf('编辑服务器 · {0}', [(s.name || s.base || '')])) : '添加服务器';
+  if (ft) ft.textContent = s ? (tf('编辑服务器 · {0}', [(s.name || s.base || '')])) : '添加服务';
   D('sp_src_name').value = s ? (s.name || '') : '';
   D('sp_src_kind').value = s ? (s.kind || 'subsonic') : 'subsonic';
   D('sp_src_base').value = s ? (s.base || '') : '';
   D('sp_src_user').value = s ? (s.user || '') : '';
-  D('sp_src_pass').value = '';
   D('sp_src_pass').placeholder = s ? '留空 = 保持原密码' : '密码';
   srcFormMsg(s ? (tf('正在编辑「{0}」', [(s.name || s.base)])) : '');
   var f = D('sp_src_name'); if (f) f.focus();
@@ -5315,7 +6078,7 @@ function renderSrcList() {
   var box = D('sp_src_list'); if (!box) return;
   var list = SRC.servers || [];
   if (!list.length) {
-    box.innerHTML = '<div class=srvempty>还没有流媒体服务器 —— 点上面的「添加服务器」</div>';
+    box.innerHTML = '<div class=srvempty>' + esc(t('还没有连接的服务')) + '</div>';
     return;
   }
   var h = '';
@@ -5347,7 +6110,7 @@ function renderSrcList() {
         api('/api/src/config', 'action=active&id=' + encodeURIComponent(id)).then(function (j) {
           if (!j || !j.ok) { toast(tf('启用失败：{0}', [((j && j.error) || '未知错误')])); return; }
           toast(tf('已启用「{0}」', [(s ? (s.name || s.base) : id)]));
-          loadSrcConfig();
+          refreshStreaming();
         }).catch(function () { toast('启用失败：服务没响应'); });
         return;
       }
@@ -5357,20 +6120,30 @@ function renderSrcList() {
           if (!j || !j.ok) { toast(tf('删除失败：{0}', [((j && j.error) || '未知错误')])); return; }
           if (String(SRC.editing) === String(id)) srcShowForm(false);
           toast('已删除');
-          loadSrcConfig();
+          refreshStreaming();
         }).catch(function () { toast('删除失败：服务没响应'); });
       }
     };
   });
 }
 function loadSrcConfig() {
-  if (!D('sp_src_list')) return;    // 流媒体页没渲染就不取
-  return api('/api/src/config').then(function (j) {
-    if (!j || !j.ok) return;
+  var list = D('sp_src_list'), request = ++SRC_BROWSE.config;
+  if (!list) return Promise.resolve(false);
+  return apiGetRaw('/api/src/config').then(function (j) {
+    if (request !== SRC_BROWSE.config || D('sp_src_list') !== list || S.view !== 'remote') return false;
+    if (!j || !j.ok) throw new Error('Streaming configuration unavailable');
     SRC.servers = j.servers || [];
     SRC.active = j.active || '';
     renderSrcList();
-  }).catch(function () { });
+    return true;
+  }).catch(function () {
+    if (request === SRC_BROWSE.config && D('sp_src_list') === list) {
+      list.innerHTML = '<div class=streamingNotice role=status>' + esc(t('读取服务连接失败，请重试。')) +
+        ' <button class=btn id=streamingConfigRetry>' + esc(t('重试')) + '</button></div>';
+      D('streamingConfigRetry').onclick = refreshStreaming;
+    }
+    return false;
+  });
 }
 function bindSrcPage() {
   if (D('sp_src_add')) D('sp_src_add').onclick = function () { srcShowForm(true, null); };
@@ -5378,13 +6151,13 @@ function bindSrcPage() {
   if (D('sp_src_save')) D('sp_src_save').onclick = srcSave;
   if (D('sp_src_testform')) D('sp_src_testform').onclick = srcTestForm;
   if (D('sp_upnp')) D('sp_upnp').onclick = discoverDlna;
-  ['sp_src_base', 'sp_src_user'].forEach(function (id) {
+  ['sp_src_name', 'sp_src_base', 'sp_src_user', 'sp_src_pass'].forEach(function (id) {
     var e = D(id);
     if (e) e.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') srcSave(); });
   });
 }
 function srcSave() {
-  if (!SRC_FORM_OPEN) return;
+  if (!SRC_FORM_OPEN || SRC.saving) return;
   var base = (D('sp_src_base').value || '').trim();
   var user = (D('sp_src_user').value || '').trim();
   if (!base) { srcFormMsg('请填写服务器地址', false); return; }
@@ -5392,32 +6165,44 @@ function srcSave() {
     srcFormMsg('地址要以 http:// 或 https:// 开头', false); return;
   }
   if (!user) { srcFormMsg('请填写用户名', false); return; }
-  var body = 'action=' + (SRC.editing ? 'update' : 'add') +
+  var form = SRC.form, wasEdit = !!SRC.editing;
+  var body = 'action=' + (wasEdit ? 'update' : 'add') +
              (SRC.editing ? ('&id=' + encodeURIComponent(SRC.editing)) : '') + '&' + srcFormBody();
   srcFormMsg('保存中…');
-  api('/api/src/config', body).then(function (j) {
-    if (!j || !j.ok) { srcFormMsg(tf('保存失败：{0}', [((j && j.error) || '未知错误')]), false); return; }
-    var wasEdit = !!SRC.editing;
-    srcShowForm(false);
+  SRC.saving = true;
+  return api('/api/src/config', body).then(function (j) {
+    if (!j || !j.ok) {
+      if (form === SRC.form) srcFormMsg(tf('保存失败：{0}', [((j && j.error) || '未知错误')]), false);
+      return;
+    }
+    if (form === SRC.form) srcShowForm(false);
     toast(wasEdit ? '服务器已更新' : '服务器已添加');
-    loadSrcConfig();
-  }).catch(function () { srcFormMsg('保存失败：服务没响应', false); });
+    refreshStreaming();
+  }).catch(function () {
+    if (form === SRC.form) srcFormMsg('保存失败：服务没响应', false);
+  }).finally(function () { SRC.saving = false; });
 }
 function srcTestForm() {
+  var form = SRC.form;
+  var params = new URLSearchParams(srcFormBody());
+  var saved = SRC.servers.find(function (server) { return String(server.id) === SRC.editing; });
+  var unchanged = saved && !params.get('pass') &&
+    ['kind','base','user'].every(function (key) { return params.get(key) === saved[key]; });
   srcFormMsg('测试中…');
-  api('/api/src/ping', srcFormBody()).then(function (j) {
-    srcFormMsg(j && j.ok ? '\u2713 连接成功' : ('\u2717 ' + ((j && j.error) || '失败')), !!(j && j.ok));
-  }).catch(function () { srcFormMsg('\u2717 服务没响应', false); });
+  return api('/api/src/ping', unchanged ? 'id=' + encodeURIComponent(saved.id) : params.toString()).then(function (j) {
+    if (form === SRC.form) srcFormMsg(j && j.ok ? '\u2713 连接成功' : ('\u2717 ' + ((j && j.error) || '失败')), !!(j && j.ok));
+  }).catch(function () { if (form === SRC.form) srcFormMsg('\u2717 服务没响应', false); });
 }
 function srcTestSaved(id, btn) {
   if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
-  api('/api/src/ping?id=' + encodeURIComponent(id)).then(function (j) {
+  function report(message) {
+    if (S.view !== 'remote' || (btn && !btn.isConnected)) return;
     if (btn) { btn.disabled = false; btn.textContent = '测试'; }
-    toast(j && j.ok ? '连接成功' : ('连接失败：' + ((j && j.error) || '未知错误')));
-  }).catch(function () {
-    if (btn) { btn.disabled = false; btn.textContent = '测试'; }
-    toast('连接失败：服务没响应');
-  });
+    toast(message);
+  }
+  return api('/api/src/ping', 'id=' + encodeURIComponent(id)).then(function (j) {
+    report(j && j.ok ? '连接成功' : ('连接失败：' + ((j && j.error) || '未知错误')));
+  }).catch(function () { report('连接失败：服务没响应'); });
 }
 function discoverDlna() {
   var m = D('sp_upnpmsg'); if (!m) return;
@@ -5434,6 +6219,7 @@ function discoverDlna() {
 // 以前 EQ 是一级视图（setView('eq') + loadEqView()），现在它是设置页里的一个页签。
 // 统一走这个入口，别再直接 setView('eq')（那个视图已经不存在）。
 function openSettingsTab(g, remember) {
+  if (g === 'stream' || g === 'remote') return openStreaming();
   if(['pcm','sdm','eq'].indexOf(g)>=0){
     if(rlMode!=='pro')rlSetMode('pro',!!remember);setView('listening');
     if(typeof rlOpenStudioModule==='function')rlOpenStudioModule(g);return;
@@ -5625,8 +6411,8 @@ function rlPaintShelf() {
   var list = D('rlShelfItems');
   var html = rlHomeAlbums.map(function (a) {
     return '<button type=button class=rlShelfItem data-rl-album="' + esc(a.k) + '"><span class=rlShelfCover aria-hidden=true>'
-      + (a.cv ? '<img alt="" loading=lazy src="/api/lib/cover?k=' + encodeURIComponent(a.k) + '" onerror="this.hidden=true">' : '')
-      + '</span><span><strong>' + esc(a.name) + '</strong><small>' + esc(a.artist || '') + '</small></span></button>';
+      + (a.cv ? '<img alt="" loading=lazy src="' + esc(rlArtUrl({kind:'album',key:a.k},a.cvUrl || '/api/lib/cover?k=' + encodeURIComponent(a.k))) + '" onerror="this.hidden=true">' : '')
+      + '</span><span><strong>' + esc(a.name) + '</strong><small>' + esc(albumArtist(a)) + '</small></span></button>';
   }).join('');
   if (list.rlHtml !== html) { list.rlHtml = html; list.innerHTML = html; }
   shelf.hidden = !rlHomeAlbums.length;
@@ -5657,21 +6443,22 @@ function rlPaintHome() {
   var home = D('rlListenHome');
   if (!home || !rlHomeActive()) return;
   var q = S.q || {}, index = q.index || 0, queued = (q.items || [])[index] || '';
-  var file = S.playing ? S.lastCur : (queued || S.lastCur), cue = (q.cues || [])[index] || [];
+  var file = S.cd || S.playing ? S.lastCur : (queued || S.lastCur), cue = (q.cues || [])[index] || [];
   var current = !!file && file === S.lastCur, m = current && S.metaFile === file ? S.curMeta : null;
   var facts = rlLastStatus && rlLastStatus.current === S.lastCur && rlLastStatus.playing ? rlLastStatus : null;
   rlSetText('rlHomeTitle', rlHomeLabel());
-  var status = S.playing ? (S.paused ? '已暂停' : '播放中') : (file ? '队列待播' : '未播放');
+  var status = S.cloudPreparing && rlLastStatus ? cloudPlaybackCaption(rlLastStatus)
+    : S.playing ? (S.paused ? '已暂停' : '播放中') : (file ? '队列待播' : '未播放');
   rlSetText('rlListenStatus', t(status));
-  var title = m && m.title || (file ? nam(file) : t('等你选一张唱片'));
-  if (file && file === queued && cue[0] >= 0) title += ' · ' + fmt(cue[0]);
+  var title = (S.cd && S.cdTitle) || m && m.title || (file ? nam(file) : t('等你选一张唱片'));
+  if (!S.cd && file && file === queued && cue[0] >= 0) title += ' · ' + fmt(cue[0]);
   rlSetText('rlListenTitle', title);
   rlSetText('rlListenMeta', m ? [m.artist,m.album || m.folderName].filter(Boolean).join(' · ') : (file ? parentFolder(file) : t('从音乐库选择专辑，或添加音乐目录。')));
   var art = D('rlListenCover'), bg = current && S.metaFile === file ? D('cv').style.backgroundImage : '';
   if (art.dataset.image !== bg) {
     art.dataset.image = bg; art.style.backgroundImage = bg; art.classList.toggle('has-art', !!bg);
   }
-  rlPaintListeningFavorite(file);
+  rlPaintListeningFavorite(S.cd ? '' : file);
   rlSetText('rlListenMore', t(current ? '打开曲目详情' : (queued ? '打开音乐库' : '添加音乐目录')));
   D('rlProPath').hidden = rlMode !== 'pro';
   var pending = t('等候播放'), sourceFmt = m && (m.sr || m.rate || m.sampleRate);
@@ -5765,6 +6552,7 @@ function rlSyncProfessionalForm() {
 function settingsProfessionalDraft() {
   var draft={};
   D('setpage').querySelectorAll('input[id],textarea[id],select[id]').forEach(function(el){
+    if(el.closest('#cloudConfigForm'))return;
     if(el.dataset.rlEdited==='1' || ['sp_fbtitle','sp_fbbody','sp_fbsteps','sp_root'].indexOf(el.id)>=0)
       draft[el.id]=el.type==='checkbox'?el.checked:el.value;
   });
@@ -6049,104 +6837,54 @@ function renderQuickStart(force) {
     if (S.view === 'station' && generation === quickStartGeneration) paintQuickStart(j || _capsCache);
   });
 }
-// 2026-11-12（3.3.8）：整页切换原子化。
-// 根因不是右栏显示太早，而是左页的封面/列表还在异步到达：旧实现只藏右栏，右栏位置先露出
-// 主题背景（浅色/蓝色主题下就是黑块），左页封面随后才逐张出现。现在切页时主区+右栏一起藏，
-// 主题色遮罩盖住内容区；等左页 DOM 有内容、首屏图片解码完成（最多 320ms）后同一帧揭示两侧。
-var RL_PAGE_TRANSITION={on:false,timer:0,slowTimer:0,frame:0,observer:null,started:0,target:'',endToken:0,oldText:'',contentChanged:false};
+// Reveal a new page with its text and placeholders. Image decoding remains
+// independent so an uncached cover cannot hide already committed content.
+var RL_PAGE_TRANSITION={on:false,timer:0,slowTimer:0,frame:0,observer:null,target:'',previous:null};
 function rlPageTransitionNow(){return (typeof performance!=='undefined'&&performance.now)?performance.now():Date.now();}
 function rlPageTransitionTrace(tag){
   try{
-    var main=document.querySelector('.main'),right=D('right'),veil=D('pageVeil'),list=D('list');
-    var trace=window.__rlTransitionTrace||(window.__rlTransitionTrace=[]);
+    var app=D('app'), list=D('list'), trace=window.__rlTransitionTrace||(window.__rlTransitionTrace=[]);
     trace.push({t:Math.round(rlPageTransitionNow()),tag:tag,target:RL_PAGE_TRANSITION.target,
-      main:main?getComputedStyle(main).visibility:'',right:right?getComputedStyle(right).visibility:'',
-      veil:veil?getComputedStyle(veil).display:'',children:list?list.children.length:0,
-      text:list?String(list.textContent||'').trim().length:0,
-      imgs:list?list.querySelectorAll('img').length:0,
-      pending:list?Array.prototype.filter.call(list.querySelectorAll('img'),function(i){return !i.complete;}).length:0,
-      visiblePending:list?Array.prototype.filter.call(list.querySelectorAll('img'),function(i){if(i.complete)return false;var r=i.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<(window.innerHeight||800)&&r.right>0&&r.left<(window.innerWidth||1200);}).length:0});
+      hidden:!!(app&&app.classList.contains('rlPageSwitching')),children:list?list.children.length:0});
     if(trace.length>120)trace.splice(0,trace.length-120);
   }catch(e){}
 }
 function rlPageTransitionBegin(target){
-  var app=D('app');if(!app)return;
+  var app=D('app'),list=D('list');if(!app||!list)return;
   target=target||S.view;
-  if(target==='listening'||target==='station'||target==='settings'||target==='queue'){rlPageTransitionEnd(true);return;}
+  if(target==='listening'||target==='station'||target==='settings'||target==='queue'){rlPageTransitionEnd();return;}
+  if(RL_PAGE_TRANSITION.on&&RL_PAGE_TRANSITION.target===target)return;
+  rlPageTransitionEnd();
   RL_PAGE_TRANSITION.on=true;RL_PAGE_TRANSITION.target=target;
-  RL_PAGE_TRANSITION.started=rlPageTransitionNow();
-  var oldList=D('list');RL_PAGE_TRANSITION.oldText=oldList?String(oldList.textContent||'').trim():'';RL_PAGE_TRANSITION.contentChanged=false;
-  app.classList.remove('rlSwitchSlow');
-  // 只有在 90ms 内还没画完才铺遮罩：常见页（专辑缓存命中）根本不会闪，慢页才用同色遮罩过渡。
-  clearTimeout(RL_PAGE_TRANSITION.slowTimer);
-  RL_PAGE_TRANSITION.slowTimer=setTimeout(function(){if(RL_PAGE_TRANSITION.on)app.classList.add('rlSwitchSlow');},90);
+  RL_PAGE_TRANSITION.previous=list.firstElementChild;
   app.classList.add('rlPageSwitching');
   window.__rlTransitionTrace=[];
   rlPageTransitionTrace('begin');
-  clearTimeout(RL_PAGE_TRANSITION.timer);
-  RL_PAGE_TRANSITION.timer=setTimeout(function(){rlPageTransitionEnd(true);},6000);
-  rlPageTransitionWatch();
-}
-function rlPageTransitionEnd(force){
-  if(!RL_PAGE_TRANSITION.on)return;
-  if(!force&&rlPageTransitionNow()-RL_PAGE_TRANSITION.started<70){
-    clearTimeout(RL_PAGE_TRANSITION.timer);
-    RL_PAGE_TRANSITION.timer=setTimeout(function(){rlPageTransitionTryEnd();},35);
-    return;
+  RL_PAGE_TRANSITION.slowTimer=setTimeout(function(){if(RL_PAGE_TRANSITION.on)app.classList.add('rlSwitchSlow');},90);
+  RL_PAGE_TRANSITION.timer=setTimeout(rlPageTransitionEnd,6000);
+  if(typeof MutationObserver!=='function'||typeof requestAnimationFrame!=='function'){
+    rlPageTransitionEnd();return;
   }
+  RL_PAGE_TRANSITION.observer=new MutationObserver(function(){
+    if(RL_PAGE_TRANSITION.frame||!list.firstElementChild||list.firstElementChild===RL_PAGE_TRANSITION.previous)return;
+    RL_PAGE_TRANSITION.frame=requestAnimationFrame(rlPageTransitionEnd);
+  });
+  RL_PAGE_TRANSITION.observer.observe(list,{childList:true});
+}
+function rlPageTransitionEnd(){
+  if(!RL_PAGE_TRANSITION.on)return;
   RL_PAGE_TRANSITION.on=false;
-  clearTimeout(RL_PAGE_TRANSITION.timer);RL_PAGE_TRANSITION.timer=0;
-  if(RL_PAGE_TRANSITION.frame&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(RL_PAGE_TRANSITION.frame);
-  RL_PAGE_TRANSITION.frame=0;
-  if(RL_PAGE_TRANSITION.observer){try{RL_PAGE_TRANSITION.observer.disconnect();}catch(e){}RL_PAGE_TRANSITION.observer=null;}
-  clearTimeout(RL_PAGE_TRANSITION.slowTimer);RL_PAGE_TRANSITION.slowTimer=0;
+  clearTimeout(RL_PAGE_TRANSITION.timer);clearTimeout(RL_PAGE_TRANSITION.slowTimer);
+  if(RL_PAGE_TRANSITION.frame)cancelAnimationFrame(RL_PAGE_TRANSITION.frame);
+  RL_PAGE_TRANSITION.frame=0;RL_PAGE_TRANSITION.previous=null;
+  if(RL_PAGE_TRANSITION.observer){RL_PAGE_TRANSITION.observer.disconnect();RL_PAGE_TRANSITION.observer=null;}
   var app=D('app');if(app)app.classList.remove('rlPageSwitching','rlSwitchSlow');
   rlPageTransitionTrace('end');
 }
-function rlPageTransitionWatch(){
-  var list=D('list');if(!list)return;
-  if(RL_PAGE_TRANSITION.observer){try{RL_PAGE_TRANSITION.observer.disconnect();}catch(e){}RL_PAGE_TRANSITION.observer=null;}
-  if(typeof MutationObserver!=='function'||typeof requestAnimationFrame!=='function')return;
-  var observer=new MutationObserver(function(){rlPageTransitionTryEnd();});
-  observer.observe(list,{childList:true,subtree:true,characterData:true});
-  RL_PAGE_TRANSITION.observer=observer;
-}
-function rlPageTransitionTryEnd(){
-  if(!RL_PAGE_TRANSITION.on)return;
-  if(RL_PAGE_TRANSITION.frame&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(RL_PAGE_TRANSITION.frame);
-  var token=++RL_PAGE_TRANSITION.endToken;
-  // 双 rAF：先让本次 innerHTML 完成布局，再检查内容/封面；两侧始终在同一帧揭示。
-  RL_PAGE_TRANSITION.frame=requestAnimationFrame(function(){
-    RL_PAGE_TRANSITION.frame=requestAnimationFrame(function(){
-      if(!RL_PAGE_TRANSITION.on||token!==RL_PAGE_TRANSITION.endToken)return;
-      rlPageTransitionTrace('probe');
-      var list=D('list');if(!list)return rlPageTransitionEnd(true);
-      if(!list.children.length||!String(list.textContent||'').trim())return; // 还在 loading 空态，等下一次 DOM 更新
-      var nowText=String(list.textContent||'').trim();
-      if(!RL_PAGE_TRANSITION.contentChanged&&nowText===RL_PAGE_TRANSITION.oldText&&rlPageTransitionNow()-RL_PAGE_TRANSITION.started<700)return; // 还是旧页，等新页替换
-      RL_PAGE_TRANSITION.contentChanged=true;
-      // 只等首屏可见封面：178 张全部 decode 会把切页拖到数秒；首屏就绪即可整页揭示，
-      // 首屏以下继续由浏览器懒加载，不会出现「右边先出、左边封面最后才一张张冒出来」。
-      var vh=window.innerHeight||800,vw=window.innerWidth||1200;
-      var imgs=Array.prototype.slice.call(list.querySelectorAll('img')).filter(function(img){
-        if(img.complete)return false;var r=img.getBoundingClientRect();
-        return r.width>0&&r.height>0&&r.bottom>0&&r.top<vh&&r.right>0&&r.left<vw;
-      }).slice(0,24);
-      if(!imgs.length)return rlPageTransitionEnd();
-      var done=false,finish=function(){if(done)return;done=true;rlPageTransitionEnd();};
-      var timer=setTimeout(finish,500);
-      Promise.all(imgs.map(function(img){
-        if(img.decode)return img.decode().catch(function(){});
-        return new Promise(function(resolve){
-          if(img.complete)return resolve();
-          img.addEventListener('load',resolve,{once:true});img.addEventListener('error',resolve,{once:true});
-        });
-      })).then(function(){clearTimeout(timer);finish();},function(){clearTimeout(timer);finish();});
-    });
-  });
-}
 function setView(v, sameViewRefresh) {
   if(v==='station')v='listening';
+  if (v !== S.view) rlBrowseLeave();
+  if (S.view === 'cloud' && v !== 'cloud') cloudForgetConnect();
   if(typeof rlPageTransitionBegin==='function')rlPageTransitionBegin(v);
   if(v==='settings'&&rlMode!=='pro')rlSetMode('pro',true);
   if (v !== 'settings') ++CLEANUP_UI.generation;
@@ -6155,7 +6893,16 @@ function setView(v, sameViewRefresh) {
   if (blockedQuickStart) v = 'albums';
   // 261024-05 #T2：离开专辑页 → 立即停掉整张专辑的曲目预取队列，切页面后不再发旧 key 的请求
   if (v !== 'album' && (v !== 'albums' || S.view !== 'albums')) albPrefStop();
+  if (S.view === 'remote' && v !== 'remote' && D('streamingPage')) {
+    srcShowForm(false);
+    D('list').replaceChildren();
+  }
+  if(v!==S.view){
+    rlStopLibraryGrid();
+    rlArtStop();
+  }
   S.view = v;
+  if (D('cloudLibraryUpdated')) D('cloudLibraryUpdated').hidden = true;
   // 2026-10-23（uicheck 复现的真实 bug）：全局搜索框有 260ms 防抖，输入后立刻点左侧别的导航，
   // 定时器仍会触发 setView('tracks')+loadTracks，把用户刚切的页面顶掉（队列页就是这么被换掉的）。
   // 规则：切换视图即取消未触发的搜索，"最后一次用户操作"胜出。
@@ -6213,11 +6960,12 @@ Array.prototype.forEach.call(document.querySelectorAll('.nav'), function (e) {
     } else if (v === 'listening' && D('rlListenHome')) {
       D('rlListenHome').scrollIntoView({block:'start'});
     }
-    if (v === 'albums') loadAlbums('');
+    if (v === 'albums') loadAlbums(rlLastAlbums ? rlLastAlbums.query : '', rlLastAlbums && rlLastAlbums.title, false, rlLastAlbums);
     else if (v === 'artists') loadArtists();
-    else if (v === 'tracks') loadTracks('');
-    else if (v === 'files') loadFiles(S.dir || '');
-    else if (v === 'remote') loadRemote('');
+    else if (v === 'tracks') loadTracks(rlLastTracks ? rlLastTracks.query : '', false, rlLastTracks);
+    else if (v === 'files') resumeFiles();
+    else if (v === 'remote') openStreaming();
+    else if (v === 'cloud') cloudLibraryHome();
     else if (v === 'queue') { renderQueuePage(); }
     else if (v === 'recent') loadRecent();
     // 261026-08：#5 我的最爱 / #6 歌单详情；#2（261026-09）播放列表入口已撤
@@ -6238,20 +6986,21 @@ if (D('qClear')) {
     D('q').value = '';
     updateSearchClearBtn();
     D('q').focus();
-    loadAlbums('');
+    if (S.view === 'tracks') loadTracks('');
+    else loadAlbums('');
   };
 }
 D('q').oninput = function () {
   var v = this.value.trim();
   updateSearchClearBtn();
   clearTimeout(searchTimer);
+  if (!v && S.view === 'tracks') { loadTracks(''); return; }
   searchTimer = setTimeout(function () {
     // ★ 2026-10-26（261026-05 #1）：**按当前视图分派**搜索。
     // 旧实现无条件 setView('tracks') + loadTracks(v) ⟹ 在专辑页/艺术家页搜索任何东西都会
     // 被强行跳到曲目页，表现为"搜不到专辑和艺术家"。
     if (!v) {
-      if (S.view === 'tracks') loadAlbums('');
-      else if (S.view === 'albums') loadAlbums('');
+      if (S.view === 'albums') loadAlbums('');
       else if (S.view === 'artists') loadArtists();
       return;
     }
@@ -6266,7 +7015,8 @@ D('q').onkeydown = function (e) {
   if (e.key === 'Escape') {
     this.value = '';
     updateSearchClearBtn();
-    loadAlbums('');
+    if (S.view === 'tracks') loadTracks('');
+    else loadAlbums('');
   }
   if (e.key === 'Enter' && S.view === 'tracks') {
     var first = document.querySelector('#list .trow');
@@ -6279,7 +7029,7 @@ D('bStop').onclick = function () { api('/api/stop', '').then(function(){ loadQ()
 function skipTrack(dir) {
   if (!ensurePlaybackSettings()) return;
   // Before this session's first play, backend skip parameters may still be defaults.
-  if (!S.playing) {
+  if (!S.playing && !S.cloudPreparing) {
     var q = S.q || {}, items = q.items || [];
     if (!items.length) { toast('队列是空的，先拖一首歌进来'); return; }
     var i = (((q.index || 0) + dir) % items.length + items.length) % items.length;
@@ -6291,6 +7041,10 @@ function skipTrack(dir) {
 D('bNext').onclick = function () { skipTrack(1); };
 D('bPrev').onclick = function () { skipTrack(-1); };
 function playOrPause() {
+  if (S.cloudPreparing) {
+    api('/api/stop', '').then(loadQ);
+    return;
+  }
   if (!ensurePlaybackSettings()) return;
   if (!S.playing) {
     // 停止之后点播放：必须重新起播并把最新参数（采样率/滤波器/位深…）一起下发，
@@ -6407,7 +7161,7 @@ function rlPaintVolumeKnob(prefix,db,locked){
   var arc=D(prefix+'KnobArc');if(arc)arc.setAttribute('d',rlVolArcPath(norm));
   var needle=D(prefix+'KnobNeedle');
   if(needle){needle.setAttribute('x2',(32+19*Math.cos(angle)).toFixed(2));needle.setAttribute('y2',(32+19*Math.sin(angle)).toFixed(2));}
-  var val=D(prefix+'KnobVal');if(val)val.textContent=db.toFixed(1);
+  var val=D(prefix+'KnobVal');if(val&&document.activeElement!==val)val.value=db.toFixed(1);
   knob.setAttribute('aria-valuenow',db.toFixed(1));
   knob.setAttribute('aria-valuetext',db.toFixed(1)+' dB');
   knob.setAttribute('aria-disabled',String(locked));
@@ -6444,6 +7198,7 @@ function rlBindVolumeKnob(prefix){
   }
   // 只有真实按下左键才进入拖动；鼠标只是移过（未按下）绝不改音量。
   knob.addEventListener('pointerdown',function(ev){
+    if(ev.target.closest('input,button'))return;
     if(knob.dataset.locked==='true')return;
     if(ev.button!==0&&ev.pointerType==='mouse')return;
     ev.preventDefault();dragging=true;paint(ev);
@@ -6459,8 +7214,9 @@ function rlBindVolumeKnob(prefix){
   knob.addEventListener('lostpointercapture',stopDrag);
   window.addEventListener('pointerup',stopDrag);
   window.addEventListener('blur',stopDrag);
-  knob.addEventListener('wheel',function(ev){if(knob.dataset.locked==='true')return;ev.preventDefault();var step=ev.shiftKey?0.1:VOL_STEP;setVol(volClamp((Number(S.vol)||0)+(ev.deltaY>0?-step:step)),true);commitVolumeGesture();},{passive:false});
+  knob.addEventListener('wheel',function(ev){if(ev.target.closest('input,button'))return;if(knob.dataset.locked==='true')return;ev.preventDefault();var step=ev.shiftKey?0.1:VOL_STEP;setVol(volClamp((Number(S.vol)||0)+(ev.deltaY>0?-step:step)),true);commitVolumeGesture();},{passive:false});
   knob.addEventListener('keydown',function(ev){
+    if(ev.target.closest('input,button'))return;
     if(knob.dataset.locked==='true')return;
     var step=ev.shiftKey?0.1:VOL_STEP,cur=Number(S.vol)||0,next=null;
     if(ev.key==='ArrowUp'||ev.key==='ArrowRight')next=cur+step;
@@ -6522,11 +7278,13 @@ function syncVolUi(live) {
   if(!Number.isFinite(db))return;
   var label=db.toFixed(1)+' dB';
   ['vol','npVol'].forEach(function(id){var e=D(id);if(!e)return;if(Math.abs(Number(e.value)-db)>1e-9)e.value=db;e.setAttribute('aria-valuetext',label);e.title=locked?rawVolumeMessage():t('音量（dB）；正增益可能削波');});
-  ['barVolInput','npVolInput'].forEach(function(id){var e=D(id);if(!e)return;if(locked||document.activeElement!==e){e.value=db.toFixed(1);e.removeAttribute('aria-invalid');}e.title=locked?rawVolumeMessage():t('输入 -120 至 +20 dB，Enter 确认，Esc 取消。');});
+  ['volKnobVal','npVolKnobVal'].forEach(function(id){var e=D(id);if(!e)return;if(locked||document.activeElement!==e){e.value=db.toFixed(1);e.removeAttribute('aria-invalid');}e.title=locked?rawVolumeMessage():t('输入 -120 至 +20 dB，Enter 确认，Esc 取消。');});
   rlPaintVolumeKnob('vol',db,locked);rlPaintVolumeKnob('npVol',db,locked);
-  ['barVolDb','npVolLab'].forEach(function(id){var lab=D(id);if(lab){lab.hidden=false;lab.textContent=label;}});
+  if(typeof rlStudioSyncActiveKnob==='function')rlStudioSyncActiveKnob(db,locked);
+  ['npVolLab'].forEach(function(id){var lab=D(id);if(lab){lab.hidden=false;lab.textContent=label;}});
   ['npRawVolumeNotice','rlStudioRawVolumeNotice'].forEach(function(id){var notice=D(id);if(!notice)return;notice.hidden=!locked;notice.textContent=id==='npRawVolumeNotice'?t('设备调音'):rawVolumeMessage();notice.title=rawVolumeMessage();});
   ['volFloor','npVolFloor'].forEach(function(id){var floor=D(id);if(!floor)return;var muted=db<=-120;floor.disabled=locked||!ready||muted&&volumeRestore===null;floor.setAttribute('aria-pressed',String(!locked&&muted));floor.title=locked?rawVolumeMessage():t(muted&&volumeRestore!==null?'恢复先前音量':'静音')+(muted&&volumeRestore!==null?' ('+volumeRestore.toFixed(1)+' dB)':' (−120 dB)');floor.setAttribute('aria-label',floor.title);});
+  ['volZero','npVolZero'].forEach(function(id){var z=D(id);if(!z)return;z.disabled=locked||!ready;z.title=locked?rawVolumeMessage():t('一键将音量归 0 dB');});
   document.querySelectorAll('[data-volume-step]').forEach(function(button){button.disabled=!ready||locked||(Number(button.dataset.volumeStep)>0?db>=VOL_MAX:db<=VOL_MIN);button.title=locked?rawVolumeMessage():t('每次 0.5 dB；按住 Shift 每次 0.1 dB。');});
 }
 function toggleVolumeMute(){
@@ -6538,6 +7296,13 @@ function toggleVolumeMute(){
   commitVolumeGesture();
 }
 ['volFloor','npVolFloor'].forEach(function(id){if(D(id))D(id).onclick=toggleVolumeMute;});
+function zeroVolume(){
+  if(!ensurePlaybackSettings())return;
+  if(isRawVolumeLocked()){syncVolUi();return;}
+  if(Number(D('vol').value)<=-120)volumeRestore=null;
+  setVol(0,true);commitVolumeGesture();
+}
+['volZero','npVolZero'].forEach(function(id){if(D(id))D(id).onclick=zeroVolume;});
 function commitPreciseVolume(field){
   if(!ensurePlaybackSettings()||isRawVolumeLocked()){syncVolUi();return;}
   var text=field.value.trim(),value=Number(text);
@@ -6546,7 +7311,8 @@ function commitPreciseVolume(field){
   if(value===Number(S.vol)&&(!VOLUME_WRITE.current||VOLUME_WRITE.current.value===value)){commitVolumeGesture();return;}
   setVol(value,true);commitVolumeGesture();
 }
-['barVolInput','npVolInput'].forEach(function(id){var field=D(id);if(!field)return;
+['volKnobVal','npVolKnobVal'].forEach(function(id){var field=D(id);if(!field)return;
+  ['pointerdown','click','dblclick'].forEach(function(type){field.addEventListener(type,function(event){event.stopPropagation();});});
   field.addEventListener('change',function(){commitPreciseVolume(field);});
   field.addEventListener('keydown',function(event){
     if(event.key==='Enter'){event.preventDefault();event.stopPropagation();commitPreciseVolume(field);field.blur();syncVolUi();}
@@ -6561,10 +7327,13 @@ if (D('npVol')) {
   };
   D('npVol').addEventListener('change',commitVolumeGesture);
 }
-D('tq').onclick = function () {
-  S.queueHidden = !S.queueHidden;
-  applyRTab(S.view === 'settings');
-};
+D('tq').onclick = function () { queueDrawerToggle(this); };
+D('npQueueDrawer').onclick = function () { queueDrawerToggle(this); };
+D('queueDrawerClose').onclick = function () { queueDrawerToggle(); };
+D('right').addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); queueDrawerToggle(); }
+});
+window.addEventListener('resize', function () { queueDrawerSync(S.queueHidden || S.view==='settings' || S.view==='listening'); });
 // #2：唯一写入口 = /api/playmode（0关/1专辑循环/2单曲循环/3随机）。
 D('sRep').onchange = function () {
   var v = parseInt(this.value, 10) || 0;
@@ -6647,8 +7416,10 @@ D('bHelp').onclick = function () {
        '想要 bit-perfect：输出采样率选「保持源采样率」、抖动选「none」、音量 0 dB。</div>';
   D('mbody').innerHTML = h;
 };
-D('mclose').onclick = function () { D('modal').classList.remove('on'); };
-D('modal').onclick = function (e) { if (e.target === D('modal')) D('modal').classList.remove('on'); };
+D('mclose').onclick = function () { if (!closeMediaPicker()) D('modal').classList.remove('on'); };
+D('modal').onclick = function (e) {
+  if (e.target === D('modal') && !closeMediaPicker()) D('modal').classList.remove('on');
+};
 D('bScan').onclick = function () {
   api('/api/lib/scan', '').then(function () { toast('开始扫描音乐库'); loadLibStats(); });
 };
@@ -6671,6 +7442,15 @@ var seekControls = [
   { input:'transportSeek', bar:'bar', pos:'tpos', dur:'tdur' },
   { input:'npTransportSeek', bar:'npBar', pos:'npPos', dur:'npDur' }
 ];
+var seekAction = Promise.resolve(), seekGeneration = 0;
+function transportTrackKey(status) {
+  if (!status || !status.playing) return '';
+  return JSON.stringify([status.current, status.cdRevision, status.queueIndex, status.cueStart, status.cueEnd]);
+}
+function transportCanSeek(status) {
+  return !!status && status.playing && status.dur > 0 &&
+    (status.cd ? !!status.seekWritable : status.seekWritable !== false);
+}
 function paintTransportTime(control, seconds, duration) {
   var node = D(control.input);
   var position = Math.max(0, Math.min(duration, Number(seconds) || 0));
@@ -6684,9 +7464,10 @@ function syncNpWaveform(status){
   var host=D('npWaveform');if(!host||typeof rlMountWaveform!=='function')return;
   if(!D('npPage')||!D('npPage').classList.contains('on')){if(npWaveform){npWaveform.destroy();npWaveform=null;}return;}
   var current=status||rlLastStatus||{},file=status?status.current||'':S.lastCur||'',duration=status?status.dur:S.dur,position=status?status.pos:S.pos;
+  var cd=status?!!status.cd:!!S.cd,revision=status?status.cdRevision:S.cdRevision;
   var cueStart=Number.isFinite(current.cueStart)&&current.cueStart>=0?current.cueStart:0,cueLength=Number.isFinite(current.cueEnd)&&current.cueEnd>cueStart?current.cueEnd-cueStart:0;
-  var trackKey=JSON.stringify([file,current.queueIndex,cueStart,cueLength]);
-  var props={file:file,duration:duration,position:position,trackKey:trackKey,clipStart:cueStart,clipLength:cueLength,disabled:!S.playing,onSeek:function(seconds){if(file===(S.lastCur||'')&&npWaveformFile===trackKey&&S.dur>0)doSeek(seconds/S.dur);}};
+  var trackKey=JSON.stringify(cd?[file,revision||'']:[file,current.queueIndex,cueStart,cueLength]);
+  var props={file:cd?'':file,timelineOnly:cd,duration:duration,position:position,trackKey:trackKey,clipStart:cueStart,clipLength:cueLength,disabled:!transportCanSeek(current),onSeek:function(seconds){if(file===(S.lastCur||'')&&npWaveformFile===trackKey&&S.dur>0)doSeek(seconds/S.dur);}};
   if(!npWaveform||host.rlWaveform!==npWaveform)npWaveform=rlMountWaveform(host,props);else npWaveform.update(props);
   npWaveformFile=trackKey;
 }
@@ -6696,10 +7477,11 @@ function syncTransportSeek(status) {
   seekControls.forEach(function (control) {
     var node = D(control.input);
     if (!node) return;
-    node.disabled = !status.playing || !duration;
+    node.disabled = !transportCanSeek(status);
     node.max = Math.max(duration, 0.001);
-    if (control.gesture && control.file !== status.current) control.cancelled = true;
-    control.file = status.current || '';
+    var track = transportTrackKey(status);
+    if (control.gesture && control.track !== track) control.cancelled = true;
+    control.track = track;
     if (!control.gesture || control.cancelled) node.value = Math.max(0, Number(status.pos) || 0);
     paintTransportTime(control, Number(node.value), duration);
   });
@@ -6730,12 +7512,29 @@ seekControls.forEach(function (control) {
   });
 });
 function doSeek(frac) {
-  if (!S.playing || !(S.dur > 0) || !Number.isFinite(frac)) return;
-  var f = Math.max(0, Math.min(0.9999, frac));
-  api('/api/seek?pos=' + f.toFixed(4), '');
+  if (!transportCanSeek(rlLastStatus) || !Number.isFinite(frac)) return;
+  var cd = S.cd, track = transportTrackKey(rlLastStatus), generation = ++seekGeneration;
+  var f = Math.max(0, Math.min(cd ? 1 : 0.9999, frac));
+  var url = '/api/seek?pos=' + f.toFixed(cd ? 8 : 4);
+  if (cd) url += '&ifRevision=' + encodeURIComponent(S.cdRevision);
+  function isCurrent() {
+    return generation === seekGeneration && track === transportTrackKey(rlLastStatus);
+  }
+  // Both progress controls share one request order. While one seek is in
+  // flight, only the newest pending gesture needs to reach the same track.
+  seekAction = seekAction.then(function () {
+    if (isCurrent() && transportCanSeek(rlLastStatus)) return api(url, '');
+  }).then(function (result) {
+    if (isCurrent() && result && !result.ok) toast(result.error || t('定位失败'));
+    return result;
+  }).catch(function (error) {
+    if (isCurrent()) toast(error.message || t('定位失败'));
+  });
+  if (cd) return seekAction;
   lyricReposition();
   if (D('npPage') && D('npPage').classList.contains('on')) renderNpLyric();
   if (RTAB === 'l') syncLyrics(f * (S.dur || 0));
+  return seekAction;
 }
 function seekRel(d) {
   if (!S.dur || S.dur <= 0) return;
@@ -6794,12 +7593,14 @@ var RTAB = 'q';
 function applyRTab(forceHide) {
   forceHide=forceHide||S.queueHidden||S.view==='settings'||S.view==='queue'||S.view==='station'||S.view==='listening';
   D('app').classList.toggle('noq',!!forceHide);
-  D('qlist').style.display = (!forceHide && RTAB === 'q') ? '' : 'none';
-  D('lyricbox').style.display = (!forceHide && RTAB === 'l') ? '' : 'none';
+  D('qlist').style.display = RTAB === 'q' ? '' : 'none';
+  D('lyricbox').style.display = RTAB === 'l' ? '' : 'none';
   D('qclr').style.display = (RTAB === 'q') ? '' : 'none';
   Array.prototype.forEach.call(document.querySelectorAll('.rtab'), function (e) {
     e.classList.toggle('on', e.dataset.t === RTAB);
+    e.setAttribute('aria-pressed',e.dataset.t === RTAB ? 'true' : 'false');
   });
+  queueDrawerSync(forceHide);
 }
 function setRTab(t) {
   RTAB = t;
@@ -6946,16 +7747,27 @@ function lyricReposition() { LYMAN.until = 0; LY.lastPos = -1; LY.at = -1; }
 // 于是表现为「等很久才出现」或「必须切走再切回才出现」。
 // 处理：歌词为空时做**有限次退避重试**（1s/2s/3s/5s），并在切到歌词页时也触发一次。
 // 重试仅在前端，不增加后端负担；一旦拿到内容就停止。
-var LYRETRY = { file: "", n: 0, timer: 0 };
+var LYRETRY = { file: "", n: 0, timer: 0, request: 0 };
 function loadLyrics(file, isRetry) {
-  if (!file) { D('lyricbox').innerHTML = '<div class="ly none">还没有播放曲目</div>'; return; }
-  if (/^https?:/.test(file)) { D('lyricbox').innerHTML = '<div class="ly none">网络曲目暂无歌词</div>'; return; }
+  var cue = mediaCueSuffix(S.mediaCue);
+  var changed = LYRETRY.file !== file || LYRETRY.cue !== cue, request = ++LYRETRY.request;
+  var box = D('lyricbox');
   if (!isRetry) {
-    LYRETRY.file = file; LYRETRY.n = 0;
+    LYRETRY.file = file; LYRETRY.cue = cue; LYRETRY.n = 0;
     if (LYRETRY.timer) { clearTimeout(LYRETRY.timer); LYRETRY.timer = 0; }
   }
-  api('/api/lyrics?file=' + encodeURIComponent(file)).then(function (j) {
-    LY.lines = j.ok ? parseLrc(j.lrc) : [];
+  function playingPage() { return D('npPage') && D('npPage').classList.contains('on'); }
+  function current() { return LYRETRY.request === request && S.lastCur === file && !S.cd && mediaCueSuffix(S.mediaCue) === cue; }
+  if (changed || !file || /^https?:/i.test(file)) {
+    LY.lines = []; LY.raw = ''; LY.timed = false; LY.at = -1;
+    box.innerHTML = '<div class="ly none">' + t(!file ? '还没有播放曲目' :
+      (/^https?:/i.test(file) ? '网络曲目暂无歌词' : '歌词加载中…')) + '</div>';
+    if (playingPage()) renderNpLyric();
+  }
+  if (!file || /^https?:/i.test(file) || S.cd) return;
+  return api('/api/lyrics?file=' + encodeURIComponent(file) + cue).then(function (j) {
+    if (!current()) return;
+    LY.lines = j && j.ok ? parseLrc(j.lrc) : [];
     LY.raw = (j && j.lrc) || '';
     LY.timed = lyricTimed();
     LY.at = -1; LY.lastPos = -1; LYMAN.until = 0;   // 换歌：清掉上一首的高亮/手动保护
@@ -6975,9 +7787,10 @@ function loadLyrics(file, isRetry) {
       LYRETRY.n++;
       if (LYRETRY.timer) clearTimeout(LYRETRY.timer);
       LYRETRY.timer = setTimeout(function () {
-        if (LYRETRY.file === file && S.lastCur === file) loadLyrics(file, true);
+        if (current()) loadLyrics(file, true);
       }, w);
       D("lyricbox").innerHTML = '<div class="ly none">歌词加载中…<br><span style="font-size:11px">正在等后台补全（首次播放新曲目时可能要几秒）</span></div>';
+      if (playingPage()) renderNpLyric();
       return;
     }
     Array.prototype.forEach.call(D('lyricbox').children, function (e) {
@@ -6988,8 +7801,8 @@ function loadLyrics(file, isRetry) {
       };
     });
     syncLyrics(S.pos);
-    if (D('npPage') && D('npPage').classList.contains('on')) renderNpLyric();
-  }).catch(function () { D('lyricbox').innerHTML = '<div class="ly none">歌词加载失败</div>'; });
+    if (playingPage()) renderNpLyric();
+  }).catch(function () { if (current()) box.innerHTML = '<div class="ly none">歌词加载失败</div>'; });
 }
 // 右栏歌词（#lyricbox）：与整页歌词共用同一套解析/居中逻辑（261024-02 #4）
 function syncLyrics(pos, force) {
@@ -7035,6 +7848,23 @@ function showChain() {
   api('/api/signal').then(function (j) {
     if (!j.ok) { D('mbody').innerHTML = '<div class=empty>还没有开始播放</div>' + shortcuts; return; }
     var p = j.path;
+    if (p && p.cd) {
+      var rate = Number(p.outRate) || 0;
+      var format = [rate > 0 ? rate + ' Hz' : '', p.outBits > 0 ? p.outBits + ' bit' : '',
+        p.outChannels > 0 ? p.outChannels + ' ch' : '', p.outFormat || ''].filter(Boolean).join(' · ');
+      var cdRows = [
+        [t('源文件'), (p.cdTitle || nam(p.src)) + ' · CD-DA · 44100 Hz / 16 bit / 2 ch'],
+        [t('采样率转换'), p.resample ? '44100 → ' + rate + ' Hz' : (rate ? t('采样率一致') : t('输出采样率未核验'))],
+        [t('音量'), p.cdOutputEndpoint ? (Number(p.volume)||0).toFixed(1) + ' dB' : t('设备调音')],
+        [t('输出'), p.cdOutputEndpoint ? [p.outBackend || 'WASAPI', p.cdOutputName || p.cdOutputEndpoint, format].filter(Boolean).join(' · ') : 'Windows MCI'],
+        [p.bitPerfect === 'no' ? t('非 bit-perfect') : t('BIT-PERFECT 状态未知'), p.bitPerfectWhy || ''],
+      ];
+      D('mbody').innerHTML = '<div class=chain>' + cdRows.map(function (row) {
+        return '<div class=cnode><div class=dot></div><div><div class=k>' + esc(row[0]) +
+          '</div><div class=v>' + esc(row[1]) + '</div></div></div>';
+      }).join('<div class=cline></div>') + '</div>';
+      return;
+    }
     observeCleanupReport(p, 'local');
     var nodes = [];
     // 2026-10-23（用户 261023-02 #1）：把「本次是否 bit-perfect」放在**最显眼的位置**（第一条），
@@ -7044,18 +7874,28 @@ function showChain() {
       var bp = p.bitPerfect || '';
       var why = p.bitPerfectWhy || '';
       var label, color, icon;
-      if (bp === 'direct') { label = 'BIT-PERFECT · 1-bit 直通'; color = '#a78bfa'; icon = '\u25c6'; }
-      else if (bp === 'yes') { label = 'BIT-PERFECT'; color = '#34d399'; icon = '\u2713'; }
-      // 2026-10-30：第四态（链路逐位但源有损）—— 与 'no' 分开，否则用户会一直去调设置。
-      else if (bp === 'lossy') { label = '链路逐位 · 源本身有损'; color = '#38bdf8'; icon = '\u25cf'; }
-      else if (bp === 'no') { label = '非 bit-perfect'; color = '#fbbf24'; icon = '!'; }
+      var bpState = 'neutral';
+      if (bp === 'direct') { label = 'BIT-PERFECT · 1-bit 直通'; color = '#a78bfa'; icon = '\u25c6'; bpState = 'pass'; }
+      else if (bp === 'yes') { label = 'BIT-PERFECT'; color = '#34d399'; icon = '\u2713'; bpState = 'pass'; }
+      // 有损源不是“设置错了”：单独用蓝色标出，避免用户一直去调音量/升频。
+      else if (bp === 'lossy') { label = '源有损 · 无法 bit-perfect'; color = '#38bdf8'; icon = '\u25cf'; bpState = 'lossy'; }
+      else if (bp === 'no') { label = '非 bit-perfect'; color = '#ef4444'; icon = '!'; bpState = 'break'; }
       else { label = 'BIT-PERFECT 状态未知'; color = '#94a3b8'; icon = '?'; }
-      nodes.push({ k: icon + ' ' + t(label), v: why || t('（本次未记录）'), _bp: bp, _color: color });
+      nodes.push({ k: icon + ' ' + t(label), v: why || t('（本次未记录）'), _bp: bp, _color: color, state: bpState });
     }());
-    nodes.push({ k: '源文件', v: nam(p.src) + (p.codec ? '  \u00b7  ' + p.codec.toUpperCase() : '') });
+    var lossySource = p.srcLossy === true || p.bitPerfect === 'lossy';
+    nodes.push({ k: '源文件', v: nam(p.src) + (p.codec ? '  \u00b7  ' + p.codec.toUpperCase() : ''),
+      state: lossySource ? 'lossy' : 'pass' });
     // P2（261027-05 A4）：解码环也要标多声道 —— 原来只有 "6 ch"，用户得自己知道 6 ch 就是 5.1。
-    nodes.push({ k: '解码', v: (p.note || '原生无损解码') + '  \u00b7  ' + p.inRate + ' Hz / ' + p.inBits + ' bit / ' +
-      p.inCh + ' ch' + (chMark(p.inCh) ? '（' + chLayout(p.inCh) + '）' : '') });
+    nodes.push({ k: '解码', v: (lossySource ? '有损解码（' + (p.codec || '').toUpperCase() + '）' : (p.note || '原生无损解码')) +
+      '  \u00b7  ' + p.inRate + ' Hz / ' + p.inBits + ' bit / ' +
+      p.inCh + ' ch' + (chMark(p.inCh) ? '（' + chLayout(p.inCh) + '）' : '') +
+      (p.inFloat ? '  \u00b7  float32' : ''),
+      state: lossySource ? 'lossy' : (p.inFloat && !p.pipeBitPerfect ? 'break' : 'pass') });
+    if (p.inFloat) nodes.push({ k: 'PCM 数值格式',
+      v: 'float32 → ' + (p.outBits || '?') + ' bit' +
+        (p.pipeZeroPad ? '（整数无损展宽）' : (lossySource ? '（有损源，无整数原样）' : '（非逐位）')),
+      state: p.pipeZeroPad ? 'pass' : 'break' });
     // 261024-04 #8：绿色节点 = 本次**真的**由 GPU 参与计算的那一环。
     // 旧实现给「采样率转换」无条件加 gpu:true ⟹ 只要开了升频，信号链就永远有一个绿色节点，
     // 用户看到的"GPU"其实和本次播放是否用 GPU 无关。
@@ -7065,16 +7905,17 @@ function showChain() {
     var convGpu = (typeof p.convGpu === 'boolean') ? p.convGpu : (p.irGpu === true);
     var sigGpuUsed = (typeof p.gpuUsed === 'boolean') ? p.gpuUsed : !!S.gpuUsed;
     nodes.push({k:t('录音噪声清理'),v:cleanupStatusText(p,{enabled:!!ADV.cleanup,auto:ADV.cleanupAuto!==0,
-      manualNoiseDb:ADV.cleanupNoiseDb,playing:S.playing,paused:S.paused,current:CLEANUP_UI.currentFile})});
-    if (p.resample) nodes.push({ k: '采样率转换', v: (p.filter || 'Kaiser sinc') + '  \u00b7  ' + p.phase + '  \u00b7  ' + p.taps + t(' 抽头') + (p.twoStage ? t('  ·  两段式') : '') + '  \u2192  ' + p.outRate + ' Hz' + (sigGpuUsed ? '  \u00b7  GPU' : ''), gpu: !!sigGpuUsed });
-    else nodes.push({ k: '采样率转换', v: '旁路（源采样率与输出一致，逐位直通）' });
+      manualNoiseDb:ADV.cleanupNoiseDb,playing:S.playing,paused:S.paused,current:CLEANUP_UI.currentFile}),
+      state:p.cleanupRequested?'break':'pass'});
+    if (p.resample) nodes.push({ k: '采样率转换', v: (p.filter || 'Kaiser sinc') + '  \u00b7  ' + p.phase + '  \u00b7  ' + p.taps + t(' 抽头') + (p.twoStage ? t('  ·  两段式') : '') + '  \u2192  ' + p.outRate + ' Hz' + (sigGpuUsed ? '  \u00b7  GPU' : ''), gpu: !!sigGpuUsed, state: 'break' });
+    else nodes.push({ k: '采样率转换', v: '旁路（源采样率与输出一致，逐位直通）', state: 'pass' });
     // 261024-04 #8：EQ / 卷积单独成一环，并且**只有卷积真的走 GPU 时**才标绿（后端 convGpu 字段）
-    if (p.crossfeedRequested || p.crossfeed) nodes.push({k:t('耳机交叉馈送'),v:p.crossfeed?tf('已启用 · {0} Hz / 交叉衰减 {1} dB',[p.crossfeedFreq,p.crossfeedLevelDb]):t('已请求，当前链路未应用')});
+    if (p.crossfeedRequested || p.crossfeed) nodes.push({k:t('耳机交叉馈送'),v:p.crossfeed?tf('已启用 · {0} Hz / 交叉衰减 {1} dB',[p.crossfeedFreq,p.crossfeedLevelDb]):t('已请求，当前链路未应用'), state:p.crossfeed?'break':'pass'});
     if (p.eq || p.conv) {
       var eqParts = [];
       if (p.eq) eqParts.push(tf('参数 EQ{0}', [(ADV.eq ? (' ' + nam(ADV.eq)) : '')]));
       if (p.conv) eqParts.push(tf('FIR 卷积{0}', [(ADV.ir ? (' ' + nam(ADV.ir)) : '')]));
-      nodes.push({ k: 'EQ / 卷积', v: eqParts.join('  \u00b7  ') + '  \u00b7  ' + (convGpu ? 'GPU 计算' : 'CPU 计算'), gpu: convGpu });
+      nodes.push({ k: 'EQ / 卷积', v: eqParts.join('  \u00b7  ') + '  \u00b7  ' + (convGpu ? 'GPU 计算' : 'CPU 计算'), gpu: convGpu, state: 'break' });
     }
     // B3（2026-10-27）：房间校正自动应用 —— 单独一环。它和上面手填的 IR 是两件不同的事：
     // 一个是"测出来、自动挂上"，一个是"用户自己挑的文件"。三种状态都必须看得见：
@@ -7088,12 +7929,12 @@ function showChain() {
              ' 抽头  \u00b7  ' + (rc.fs || 0) + ' Hz' +
              (rc.subDelaySamples || rc.subGainDb ? ('  \u00b7  超低对齐 ' + (+rc.subDelaySamples || 0).toFixed(1) +
                tf(' 样 / {0} dB（未接进播放链）', [(+rc.subGainDb || 0).toFixed(1)])) : '') +
-             (rc.why ? ('  \u00b7  ' + rc.why) : '') });
+             (rc.why ? ('  \u00b7  ' + rc.why) : ''), state: 'break' });
       } else if (rc.enabled) {
         nodes.push({ k: rc.mismatch ? '房间校正 未应用（布局不匹配）' : '房间校正 未应用',
-          v: rc.why || '（后端没有给出原因）' });
+          v: rc.why || '（后端没有给出原因）', state: 'neutral' });
       } else {
-        nodes.push({ k: '房间校正 已关闭', v: '设置「声音校准 → 自动应用校正」为关；只认手填的 IR' });
+        nodes.push({ k: '房间校正 已关闭', v: '设置「声音校准 → 自动应用校正」为关；只认手填的 IR', state: 'neutral' });
       }
     }
     // 2026-10-24（原生 DSD 接入）：ASIO 原生 DSD 既不调制也不装 DoP 载波 —— 单独一环。
@@ -7103,31 +7944,36 @@ function showChain() {
     if (p.dsdNative) {
       nodes.push({ k: '原生 DSD', v: '类型 ' + (p.dsdNativeType || '?') +
         (p.dsdNativeTypeCode ? '（' + p.dsdNativeTypeCode + '）' : '') +
-        '  \u00b7  ' + (p.dsdNativeRate || p.outRate) + ' Hz  \u00b7  1-bit 直送驱动（不经 PCM / DoP）' });
+        '  \u00b7  ' + (p.dsdNativeRate || p.outRate) + ' Hz  \u00b7  1-bit 直送驱动（不经 PCM / DoP）', state: 'pass' });
     } else if (p.dsd) {
-      nodes.push({ k: p.directSdm ? t('DSD 直通') : t('DSD 调制'), v: 'DSD' + p.dsd + '（' + (p.dsdRate / 1000000).toFixed(4) + ' MHz）\u00b7 1-bit \u00b7 ' + sdmOrderText(p) });
+      nodes.push({ k: p.directSdm ? t('DSD 直通') : t('DSD 调制'), v: 'DSD' + p.dsd + '（' + (p.dsdRate / 1000000).toFixed(4) + ' MHz）\u00b7 1-bit \u00b7 ' + sdmOrderText(p), state: p.directSdm ? 'pass' : 'break' });
       // 载波率必须用 p.carrier：DirectSDM / 回落的信号链里 outRate 记的是 DSD 位率（2822400），
       // DoP 真正开给设备的率是 carrier（DSD64 -> 176400）。旧写法会把 2822400 说成"24-bit 载波"。
-      nodes.push({ k: 'DoP 封装', v: t('24-bit 载波 ') + (p.carrier || p.outRate) + t(' Hz · 标记 0x05/0xFA 交替') });
+      nodes.push({ k: 'DoP 封装', v: t('24-bit 载波 ') + (p.carrier || p.outRate) + t(' Hz · 标记 0x05/0xFA 交替'), state: 'break' });
     } else {
-      nodes.push({ k: '抖动 / 噪声整形', v: (p.shaper && p.shaper !== 'none') ? p.shaper : '无抖动（仅取整）' });
-      if (p.quantizationBits > 0) nodes.push({ k: t('DAC 有效位深'), v: tf('实际量化 {0} bit · 驱动容器 {1} bit',[p.quantizationBits,p.outBits]) });
+      nodes.push({ k: '抖动 / 噪声整形', v: (p.shaper && p.shaper !== 'none') ? p.shaper : '无抖动（仅取整）', state: (p.shaper && p.shaper !== 'none') ? 'break' : 'pass' });
+      if (p.quantizationBits > 0) nodes.push({ k: t('DAC 有效位深'), v: tf('实际量化 {0} bit · 驱动容器 {1} bit',[p.quantizationBits,p.outBits]), state: (p.srcBits > 0 && p.quantizationBits < p.srcBits) ? 'break' : 'pass' });
     }
     // 原生 DSD 失败回落 DoP：原因原样显示，绝不让用户以为这一曲是原生 DSD
     if (p.dsdFallback) nodes.push({ k: 'DoP 回落', v: p.dsdFallback });
     if (p.modFallback) nodes.push({ k: 'DSD 实际处理说明', v: p.modFallback });
     if (p.preAtten && p.preAtten < 0) {
       nodes.push({ k: '峰值保护', v: '检测到过采样峰值 ' + (p.ispPeak * 100).toFixed(1) + '%（' + p.ispOver +
-        tf(' 个点超出满幅）→ 预衰减 {0} dB', [p.preAtten.toFixed(1)]) });
+        tf(' 个点超出满幅）→ 预衰减 {0} dB', [p.preAtten.toFixed(1)]), state: 'break' });
     }
-    if (p.loudness) nodes.push({ k: '等响度补偿', v: '开启' });
-    nodes.push({ k: '音量', v: volText(p.volume), id: 'chainVol' });
-    var isNullOutput = p.device === 'Null 输出（不出声）';
+    if (p.loudness) nodes.push({ k: '等响度补偿', v: '开启', state: 'break' });
+    nodes.push({ k: '音量', v: volText(p.volume), id: 'chainVol', state: Math.abs(Number(p.volume) || 0) > 0.05 ? 'break' : 'pass' });
+    var isNullOutput = p.outBackend === 'null';
+    var routeLabel = p.outAccess === 'shared' ? t('共享模式（非 bit-perfect）')
+      : p.outAccess === 'exclusive' ? t('独占模式')
+      : p.outBackend === 'asio' ? 'ASIO' : p.outBackend === 'upnp' ? 'UPnP' : '';
+    var endpointName = isNullOutput ? t('Null 输出（不出声）') : p.outDeviceName || '–';
     var endpointRate = p.dsd && !p.dsdNative ? (p.carrier || p.outRate) : p.outRate;
-    nodes.push({ k: '输出', v: (isNullOutput ? t('Null 输出（不出声）') : p.device) + '  \u00b7  ' + endpointRate + ' Hz / ' + p.outBits + ' bit / ' + p.outCh +
+    nodes.push({ k: '输出', v: endpointName + '  \u00b7  ' + endpointRate + ' Hz / ' + p.outBits + ' bit / ' + p.outCh +
       ' ch' + (chMark(p.outCh) ? '（' + chLayout(p.outCh) + '）' : '') +
-      (isNullOutput ? '' : ('  \u00b7  ' + t((ADV.backend === 'wasapi-shared') ? '共享模式（非 bit-perfect）' : '独占模式'))) +
-      tf('  \u00b7  缓冲 {0} ms', [p.buffer]) });
+      (routeLabel ? ('  \u00b7  ' + routeLabel) : '') +
+      tf('  \u00b7  缓冲 {0} ms', [p.buffer]),
+      state: p.outAccess === 'shared' ? 'break' : (isNullOutput ? 'neutral' : 'pass') });
 
     var tDec = (typeof p.decodeMs === 'number' && p.decodeMs > 0)
       ? (p.decodeMs >= 1000 ? (p.decodeMs / 1000).toFixed(2) + ' s' : p.decodeMs.toFixed(1) + ' ms')
@@ -7153,22 +7999,33 @@ function showChain() {
     nodes.push({
       k: '耗时统计',
       v: tf('解码 {0}  \u00b7  临时WAV {1}  \u00b7  DSP {2}  \u00b7  库扫描 {3}', [tDec, tWav, tDsp, tScan]),
-      id: 'chainTiming'
+      id: 'chainTiming', state: 'neutral'
     });
-    var h = '<div class=chain>';
+    var legend = '<div class=chainlegend>' +
+      '<span><i style="background:var(--ok)"></i>' + t('逐位直通') + '</span>' +
+      '<span><i style="background:#fbbf24"></i>' + t('GPU 参与') + '</span>' +
+      '<span><i style="background:#ef4444"></i>' + t('改变样本') + '</span>' +
+      '<span><i style="background:#38bdf8"></i>' + t('源有损') + '</span></div>';
+    var h = legend + '<div class=chain>';
     nodes.forEach(function (n, i) {
       // _bp 节点是「本次是否 bit-perfect」横幅：整块高亮 + 左侧色条，要一眼能看到
       var isBp = !!n._bp;
+      var state = n.state || (n.gpu ? 'gpu' : 'pass');
       var style = isBp
         ? ' style="border-left:3px solid ' + n._color + ';background:rgba(255,255,255,.04);padding-left:10px;border-radius:6px"'
         : '';
       var kStyle = isBp ? ' style="color:' + n._color + ';font-weight:700;letter-spacing:.3px"' : '';
-      h += '<div class="cnode' + (n.gpu ? ' gpu' : '') + '"' + style + '><div class=dot></div><div><div class=k' + kStyle + '>' + esc(n.k) + '</div>' +
+      var tags = '';
+      if (n.gpu) tags += '<span class="chainTag gpu">GPU</span>';
+      if (state === 'break') tags += '<span class="chainTag break">' + t('改变样本') + '</span>';
+      else if (state === 'lossy') tags += '<span class="chainTag lossy">' + t('源有损') + '</span>';
+      h += '<div class="cnode ' + state + '"' + style + '><div class=dot></div><div><div class=k' + kStyle + '>' + esc(n.k) + tags + '</div>' +
            '<div class=v' + (n.id ? ' id=' + n.id : '') + '>' + esc(n.v) + '</div></div></div>';
       if (i !== nodes.length - 1) h += '<div class=cline></div>';
     });
     h += '</div>';
-    h += '<div style="margin-top:14px;font-size:11px;color:#5b6478;line-height:1.7">绿色节点表示该环节本次由 GPU 实际参与计算（没参与就不标绿）。<br>只要每一环都不做多余处理，输出就是逐位（bit-perfect）的。</div>';
+    h += '<div style="margin-top:14px;font-size:11px;color:#5b6478;line-height:1.7">' +
+      t('绿=逐位直通；黄=GPU 参与；红=改变样本；蓝=源有损。红色节点就是破坏 bit-perfect 的环节。') + '</div>';
     D('mbody').innerHTML = h + shortcuts;
   }).catch(function () { D('mbody').innerHTML = '<div class=empty>读取失败</div>'; });
 }
@@ -7302,7 +8159,7 @@ function backendHint() {
     // 那会让界面宣称"推到 127.0.0.1"而其实根本没发现端点（本轮截图自检抓到）。
     var ep = (epSel && epSel.value) || '';
     // 未发现时的原因已经写在黄色结论行（sp_naa_msg）里，这里不再重复，避免同一屏两遍同样的话。
-    m.textContent = tf('NAA：把 PCM 按 RTANet 协议推到 {0}（端点机需运行 rtanet_rx）。', [(ep || '端点（尚未发现）')]);
+    m.textContent = tf('NAA：把 PCM 按 RLNet 协议推到 {0}（端点机需运行 rlnet_rx）。', [(ep || '端点（尚未发现）')]);
   } else if (bk === 'upnp') {
     // 261024-01 #9：后端下拉新增「UPnP / DLNA 投放」。提示用渲染器**名字**，不回显整条描述 URL。
     var devSel = D('sp_upnp_dev');
@@ -7310,8 +8167,9 @@ function backendHint() {
     if (devSel && devSel.selectedIndex >= 0 && devSel.value) {
       devName = devSel.options[devSel.selectedIndex].textContent || '';
     }
-    m.textContent = 'UPnP / DLNA 投放：播放 / 切歌 / 暂停 / 拖动进度都会作用到渲染器 ' +
-      (devName || '（未选择渲染器）') + '。按源文件原采样率供源，不经本机 DSP。';
+    m.textContent = tf('UPnP / DLNA 投放到 {0}。', [devName || t('（未选择渲染器）')]) + ' ' +
+      t(ADV.upnpDsdToPcm ? 'DSD 将转换为兼容 PCM。' : 'DSD 按渲染器能力供源。') + ' ' +
+      t('PCM 曲目可按投放设置升频。');
   } else if (bk === 'asio') {
     if (ASIO_DRIVERS === null) m.textContent = 'ASIO：正在检测本机驱动…';
     else if (!ASIO_DRIVERS.length) m.textContent = 'ASIO：本机未检测到 ASIO 驱动。';
@@ -7515,6 +8373,7 @@ function stopInputCapture() {
 
 /* ---------------- UPnP/DLNA 媒体投放 ---------------- */
 var _castPollTimer = null;
+var _castPolling = false;
 var _castDevices = [];
 
 function fmtBytes(b) {
@@ -7537,6 +8396,7 @@ function updateCastStateUi(st) {
   if (pEl) {
     var pMap = {
       'discovering': '设备发现中',
+      'preparing': '正在准备音频',
       'serving': '本地供源就绪',
       'playing': '投放播放中',
       'stopped': '已停止',
@@ -7582,6 +8442,13 @@ function updateCastStateUi(st) {
     portEl.textContent = String(st.servePort || 8912);
   }
 
+  var format = D('sp_cast_stat_format');
+  if(format)format.textContent=st.serveFormat || '—';
+  var outFormat = D('sp_upnp_format');
+  if(outFormat){
+    outFormat.hidden=!st.serveFormat;
+    outFormat.textContent=st.serveFormat || '';
+  }
   var rmEl = D('sp_cast_stat_ratematch');
   if (rmEl) {
     if (st.rateMatch === 'match') {
@@ -7703,9 +8570,7 @@ function renderNaaEndpoints() { /* 已删除 */ }
 function discoverNaa() { clearTimeout(_naaPollTimer); /* 已删除 */ }
 
 /* ---------------- 后端相关控件的显隐 / 启用状态（261024-01 #9/#11） ---------------- */
-// 261024-01 #9/#11：后端 = UPnP 时，本机设备 / 采样率 / 位深 / 声道 / 缓冲 / 渐变 / 输出模式 /
-// 声道微调**全都不参与**（投放按源文件原采样率供源，不经本机 DSP）。这些字段直接隐藏，而不是
-// 置灰摆着 —— 用户已反馈设置页控件/文本太多（261024-01 #7），没用就别占地方。
+// UPnP 输出隐藏仅适用于本机设备的控件。网络投放自己的格式和升频设置仍可使用。
 // 注意：字段仍保留在 DOM 里（display:none），collectSettings / saveSettings 照旧读得到值。
 // 2026-10-29（管理员反馈 261029-01 #10：「设置-PCM中，输出格式的设置选项不见了！」）：
 //   真因：backend=upnp 时这里连 sp_rate / sp_bits 一起隐藏，而「输出格式（PCM）」那一组只有这两个字段
@@ -7832,14 +8697,23 @@ function applyCastUi(st) {
   if (stop) stop.disabled = !running;
   updateCastStateUi(st);
 }
-function pollCastState(once) {
-  clearTimeout(_castPollTimer);
+function wantCastPoll() {
   var outPane = document.querySelector('#setpage .spane[data-g=out]');
-  var streamPane = document.querySelector('#setpage .spane[data-g=stream]');
-  var wantLoop = (streamPane && streamPane.classList.contains('on') && D('setpage') && D('setpage').classList.contains('on'))
-              || (outPane && outPane.classList.contains('on') && D('setpage') && D('setpage').classList.contains('on'))
-              || (D('npPage') && D('npPage').classList.contains('on'))
-              || (CAST.state && CAST.state.running);
+  return (S.view === 'remote' && !!D('streamingPage'))
+      || (outPane && outPane.classList.contains('on') && D('setpage').classList.contains('on'))
+      || (D('npPage') && D('npPage').classList.contains('on'))
+      || (CAST.state && CAST.state.running);
+}
+function pollCastState() {
+  if (_castPolling) return;
+  clearTimeout(_castPollTimer);
+  _castPolling = true;
+  function schedule(delay) {
+    _castPolling = false;
+    if (wantCastPoll()) _castPollTimer = setTimeout(function () {
+      if (wantCastPoll()) pollCastState();
+    }, delay);
+  }
   api('/api/cast/state').then(function (st) {
     observeCleanupReport(st && st.ok ? st : null, 'cast');
     // 2026-10-29（#9 的连带）：投放失败后把后端回退，否则 ADV.backend 一直停在 upnp，
@@ -7854,9 +8728,9 @@ function pollCastState(once) {
       }
     }
     applyCastUi(st);
-    if (!once && wantLoop) _castPollTimer = setTimeout(function () { pollCastState(); }, 1000);
+    schedule(1000);
   }).catch(function () {
-    if (!once && wantLoop) _castPollTimer = setTimeout(function () { pollCastState(); }, 1500);
+    schedule(1500);
   });
 }
 function openModal(title, html) {
@@ -7905,7 +8779,7 @@ function castPush(file, devOverride) {
     saveSettings();
     playPath(file);
     toast(tf('已推送到 {0}', [castDevNameOf(dev)]));
-    pollCastState(true);
+    pollCastState();
   };
   var dev = (devOverride || ADV.upnpDev || '').trim();
   if (dev) go(dev);
@@ -7920,7 +8794,7 @@ function castStop() {
     saveSettings();
     toast(tf('已停止投放，输出回到 {0}', [back]));
     if (S.lastCur) playPath(S.lastCur);
-    pollCastState(true);
+    pollCastState();
   }).catch(function () { toast('停止投放失败'); });
 }
 function castToggle() {
@@ -8193,13 +9067,19 @@ function rlFbDetailHtml(it) {
     '<figure><figcaption>' + esc(t('通带放大（偏差轴）')) + '</figcaption>' + pass + '</figure>' +
     '<figure><figcaption>' + esc(t('群延迟（实测）')) + '</figcaption>' + gd + '</figure>' +
     '<figure><figcaption>' + esc(t('冲激响应 · 峰值两侧')) + '</figcaption>' + imp + '</figure></div>' +
-    '<p class=rlFbNote>' + esc(tf('读数来自当前生产系数的 {0} 点全频带 FFT（10 Hz–Nyquist），UI 曲线 {1} 点；实际播放会按设备采样率重新设计，数值会随输出率与抽头预算变化。', [it.fullBandPoints || 0, it.responseCount || 0])) + '</p>';
+    '<p class=rlFbNote>' + esc(tf('读数来自当前生产系数的 {0} 点全频带 FFT（10 Hz–Nyquist），UI 曲线 {1} 点；实际播放会按设备采样率重新设计，数值会随输出率与抽头预算变化。', [it.fullBandPoints || 0, it.responseCount || 0])) + '</p>' +
+    '<div class=rlFbNote style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line,#3a3a3a);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+    '<span id=rlFbShaperHint role=status></span>' +
+    '<button type=button class=btn id=rlFbShaperHelp style="min-height:26px;padding:3px 10px;font-size:11px">' + esc(t('抖动说明')) + '</button></div>' +
+    '<p class=rlFbNote style="margin-top:4px">' + esc(t('DAC 有效位深：仅在已知 DAC 精度时手动设置；18/20 bit 可装入 24/32 bit 容器，不改变驱动传输位深。')) + '</p>';
 }
 function rlFbRender() {
   var host = D('rlFbDetail');
   if (!host) return;
   var it = RL_FB.cache[RL_FB.preview];
   host.innerHTML = rlFbDetailHtml(it);
+  if (D('rlFbShaperHelp')) D('rlFbShaperHelp').onclick = rlOpenShaperInfo;
+  if (typeof rlRefreshShaperGuidance === 'function') rlRefreshShaperGuidance();
   var btn = D('rlFbUse');
   if (btn) { btn.disabled = !RL_FB.chosen; btn.textContent = RL_FB.chosen ? tf('选用「{0}」', [RL_FB.chosen]) : t('选用此滤波器'); }
   var st = D('rlFbState');
@@ -9011,6 +9891,110 @@ function bindPresetCard() {
   }
 }
 
+var PERF = { status: null, loading: false };
+function perfSelectedMask() {
+  if (!PERF.status) return 0;
+  if (D('sp_perf_cores_mode') && D('sp_perf_cores_mode').value === 'auto')
+    return parseInt(PERF.status.allMask, 16) || 0;
+  var mask = 0;
+  var grid = D('sp_perf_cores_grid');
+  if (grid) grid.querySelectorAll('input[data-core]').forEach(function (cb) {
+    if (!cb.checked) return;
+    var core = (PERF.status.topology || []).filter(function (c) { return String(c.core) === cb.dataset.core; })[0];
+    if (core) mask |= parseInt(core.mask, 16) || 0;
+  });
+  return mask;
+}
+function perfRender() {
+  var st = PERF.status;
+  if (!st || !D('sp_perf_power')) return;
+  D('sp_perf_power').value = st.config.power || 'off';
+  D('sp_perf_cores_mode').value = (st.config.cores === 'auto') ? 'auto' : 'manual';
+  var selected = (st.config.cores === 'auto') ? (parseInt(st.allMask, 16) || 0) : (parseInt(st.config.cores, 16) || 0);
+  if (!selected) selected = parseInt(st.allMask, 16) || 0;
+  var grid = D('sp_perf_cores_grid');
+  if (grid) {
+    grid.innerHTML = '';
+    (st.topology || []).forEach(function (c) {
+      var mask = parseInt(c.mask, 16) || 0;
+      var label = document.createElement('label');
+      label.style.cssText = 'display:flex;align-items:center;gap:5px;font-size:11px;color:var(--txt2);padding:4px 5px;border:1px solid var(--line);border-radius:5px;cursor:pointer';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.dataset.core = String(c.core); cb.checked = !!(selected & mask);
+      label.appendChild(cb);
+      var span = document.createElement('span');
+      span.textContent = 'Core ' + c.core;
+      label.appendChild(span);
+      var small = document.createElement('small');
+      small.style.cssText = 'color:var(--mut2);font-size:9px';
+      small.textContent = 'CPU ' + (c.logical || []).join('/');
+      label.appendChild(small);
+      grid.appendChild(label);
+    });
+    var manual = D('sp_perf_cores_mode').value === 'manual';
+    grid.querySelectorAll('input[data-core]').forEach(function (cb) { cb.disabled = !manual; });
+  }
+  if (D('sp_perf_isolate')) D('sp_perf_isolate').checked = !!st.config.isolate;
+  if (D('sp_perf_msg')) {
+    var bits = [];
+    bits.push(st.elevated ? t('管理员权限：可用') : t('非管理员：锁频/实验性隔离需要以管理员身份运行'));
+    if (st.power && st.power.lockActive) {
+      var modeName = st.power.mode === '50' ? '50% 基频' : st.power.mode === '80' ? '80% 基频' :
+        st.power.mode === '100' ? '100% 基频' : st.power.mode === 'boost' ? 'Boost 满速（非锁定）' : st.power.mode;
+      bits.push(t('电源方案已生效') + '：' + modeName);
+    } else if (st.power && st.power.backup) bits.push(t('有未恢复的电源方案备份'));
+    if (st.power && st.power.baseMhz > 0) {
+      var b = st.power.baseMhz;
+      bits.push(tf('基频自动探测 {0} MHz；50%={1}、80%={2}、100%={3} MHz', [b, Math.round(b * .5), Math.round(b * .8), b]));
+    }
+    if (st.audioCore >= 0) bits.push(t('播放线程自动') + ' CPU' + st.audioCore);
+    if (st.isolation && st.isolation.active) bits.push(tf('实验性隔离：已移动 {0} 个进程（一次性）', [st.isolation.moved]));
+    bits.push(t('进程掩码') + ' ' + st.processMask);
+    D('sp_perf_msg').textContent = bits.join(' · ') + '。' + (st.warning || '');
+  }
+}
+function loadPerfStatus() {
+  if (PERF.loading) return Promise.resolve();
+  PERF.loading = true;
+  return apiGetRaw('/api/perf/status').then(function (j) {
+    if (j && j.ok) { PERF.status = j; perfRender(); }
+  }).catch(function () {
+    if (D('sp_perf_msg')) D('sp_perf_msg').textContent = t('性能状态读取失败');
+  }).then(function () { PERF.loading = false; });
+}
+function initPerfSettings() {
+  if (!D('sp_perf_power')) return;
+  D('sp_perf_apply').onclick = function () {
+    var mask = perfSelectedMask();
+    if (!mask) { toast(t('至少选择一个物理核心')); return; }
+    var body = 'power=' + encodeURIComponent(D('sp_perf_power').value) +
+      '&cores=' + mask.toString(16) +
+      '&isolate=' + (D('sp_perf_isolate').checked ? '1' : '0');
+    if (D('sp_perf_msg')) D('sp_perf_msg').textContent = t('正在应用…');
+    apiRaw('/api/perf/apply', body).then(function (j) {
+      if (!j || !j.ok) throw new Error((j && j.error) || t('应用失败'));
+      PERF.status = j; perfRender(); toast(t('性能与核心设置已应用'));
+    }).catch(function (e) {
+      if (D('sp_perf_msg')) D('sp_perf_msg').textContent = t('应用失败：') + ((e && e.message) || t('未知原因'));
+    });
+  };
+  D('sp_perf_restore').onclick = function () {
+    if (D('sp_perf_msg')) D('sp_perf_msg').textContent = t('正在恢复…');
+    apiRaw('/api/perf/restore', '').then(function (j) {
+      if (!j || !j.ok) throw new Error((j && j.error) || t('恢复失败'));
+      PERF.status = j; perfRender(); toast(t('已恢复默认核心/电源设置'));
+    }).catch(function (e) {
+      if (D('sp_perf_msg')) D('sp_perf_msg').textContent = t('恢复失败：') + ((e && e.message) || t('未知原因'));
+    });
+  };
+  D('sp_perf_cores_mode').onchange = function () {
+    var manual = this.value === 'manual';
+    var grid = D('sp_perf_cores_grid');
+    if (grid) grid.querySelectorAll('input[data-core]').forEach(function (cb) { cb.disabled = !manual; });
+  };
+  loadPerfStatus();
+}
+
 function renderSettingsPage() {
   ++CLEANUP_UI.generation;
   var filts = D('sFilt') ? D('sFilt').innerHTML : '';
@@ -9036,7 +10020,6 @@ function renderSettingsPage() {
      // 放到这里，直接将分析放到正在播放的那首歌音乐上」⟹ 三类结果（动态/音质/假无损）改挂在单曲页
      // 的 #npAnal 分析条上，播放即自动跑一次。版本对比仍是曲目右键的「对比版本…」（功能没删）。
      // 2026-10-24（用户 261024-01 #5）：「流媒体」从「高级」拆出来的独立页签。
-     + '<button class=stab data-g=stream>流媒体</button>'
      // 关于与更新（261027-02 #5）：当前版本 / 检查 / 增量下载 / 重启完成。
      // 「诊断」独立成页：用户 2026-10-22 功能3 明确要求不要塞在元数据里。
      // 开发期它是必需品（报错时要拿现场），所以与输入/输出/PCM/SDM/高级 平级。
@@ -9073,10 +10056,13 @@ function renderSettingsPage() {
       + '<select id=sp_upnp_dev style="flex:1"><option value="">（正在发现…）</option></select>'
       + '<button class=btn id=sp_upnp_scan style="white-space:nowrap">重新发现</button>'
       + '</div>'
+      + sel('sp_upnp_dsd_pcm','DSD 网络投放',
+          opt('0','保留 DSD（自动）',String(ADV.upnpDsdToPcm)) + opt('1','兼容 PCM',String(ADV.upnpDsdToPcm)),
+          '如果渲染器不支持曲目的 DSD 规格，选择兼容 PCM。此设置从下一首起生效。')
       + chk('sp_upnp_upsample', '投放前升频', !!ADV.upnpUpsample, '目标采样率与滤波器使用 PCM 页设置；保持源采样率时不会升频。',true)
       + chk('sp_upnp_force','强制使用未声明的目标率',!!ADV.upnpForceRate,'仍遵守同族整数倍和上限；设备可能拒播。',true)
       + sel('sp_upnp_ceiling','投放采样率上限',[88200,96000,176400,192000,352800,384000,705600,768000].map(function(r){return opt(r,r/1000+' kHz',ADV.upnpRateCeiling);}).join(''),'只选择位深、声道与速率同时匹配的设备格式。')
-      + '<div class=hint>'+esc('先在本机准备完整 WAV，再向设备供源；准备时可以停止取消。')+'</div>'
+      + '<div class=hint id=sp_upnp_format hidden></div>'
       + '<div class=hint id=sp_upnp_msg>播放 / 切歌自动投放到该渲染器（与下方「投放」共用会话）</div>'
       + '</div>'
        // 2026-11-15：一键直通按钮已删除，这里不再有第二套控制入口。
@@ -9273,6 +10259,26 @@ function renderSettingsPage() {
 
   // ---------- 高级 ----------
   h += '<div class=spane data-g=adv>'
+     + sgroup('性能与核心', '降低频率切换和调度迁移；这是亲和性隔离，不是把核心从 Windows 清空',
+         sel('sp_perf_power', '频率策略',
+             opt('off', '关闭（默认）', ADV.perfPower || 'off') +
+             opt('50', '50% 基频（锁定）', ADV.perfPower || 'off') +
+             opt('80', '80% 基频（锁定）', ADV.perfPower || 'off') +
+             opt('100', '100% 基频（锁定）', ADV.perfPower || 'off') +
+             opt('boost', 'Boost 满速（非锁定）', ADV.perfPower || 'off'),
+             '50/80/100 = 最小/最大处理器状态锁定在该百分比并关闭 Boost；基频由 CPU 自动探测，' +
+             '目标 MHz 显示在下方。Boost 档允许 CPU 自行浮动到加速频率，Windows 用户态无法锁死 Boost。')
+       + sel('sp_perf_cores_mode', '核心分配',
+             opt('auto', '自动（全部核心）', ADV.perfCores || 'auto') +
+             opt('manual', '手动选择', ADV.perfCores || 'auto'),
+             '手动 = 只允许音频引擎跑在所选物理核；Windows 系统线程/中断仍可能使用这些核心。')
+       + '<div class="sfld wide" id=sp_perf_cores_grid style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px"></div>'
+       + chk('sp_perf_isolate', '实验性：把其他用户进程移出所选核心', false,
+             '一次性尽力而为：只移动当前会话里能打开、非关键的普通用户进程；受保护进程、系统线程和内核中断仍会使用这些核心。', true)
+       + '<div class="sfld wide" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">'
+       + '<button class=btn pri id=sp_perf_apply>应用</button>'
+       + '<button class=btn id=sp_perf_restore>恢复默认</button></div>'
+       + '<div class="sfld wide"><div class=hint id=sp_perf_msg></div></div>')
      + sgroup('外观',
          '<div class=sfld><label>主题' + tip('顶栏右侧的小圆点也可以快速切换主题') + '</label><select id=sp_theme>'
        + opt('dark', '深色（默认）', S.theme) + opt('light', '白色', S.theme) + opt('blue', '浅蓝色', S.theme)
@@ -9290,6 +10296,11 @@ function renderSettingsPage() {
        + opt('es', 'Español', ADV.uiLang || 'auto')
        + opt('ar', 'العربية', ADV.uiLang || 'auto')
         + '</select></div>')
+     + sgroup('启动', '登录 Windows 后自动在后台启动（托盘）',
+         chk('sp_autostart', '开机自动启动', false,
+             '只写入当前用户的启动项（HKCU），不需要管理员权限。移动程序目录后，关闭再开启一次即可更新路径；' +
+             '启动后停留在托盘，不主动弹出窗口。')
+       + '<div class="sfld wide"><div class=hint id=sp_autostartmsg></div></div>')
      + sgroup('GPU',
          sel('sp_gpu', 'GPU 后端',
              opt('auto', '自动', ADV.gpuvendor || 'auto') + opt('amd', 'AMD（HIP）', ADV.gpuvendor || 'auto') +
@@ -9303,7 +10314,7 @@ function renderSettingsPage() {
      //   ① 「流媒体服务器」整组搬去新增的「流媒体」页签（这里不再保留副本，避免重复 id）；
      //   ② 「音乐库与网络」改名「本地音乐库」—— 只放本地库根目录 / 扫描 / 线程；
      //   ③ 原组里的「发现 DLNA 设备」与结果区搬去「流媒体」页（DLNA 归流媒体）。
-     + sgroup('本地音乐库', '本地目录扫描入索引；DLNA / UPnP 在「流媒体」页',
+     + sgroup('本地音乐库', '扫描本地目录并添加到音乐库',
          '<div class="sfld wide libstats" id=sp_libstats></div>'
        + txt('sp_root', '添加音乐目录', '', '填好后点「添加目录」', 'D:\\Music')
        + '<div class="sfld wide" style="display:flex;gap:8px;flex-wrap:wrap">'
@@ -9342,57 +10353,6 @@ function renderSettingsPage() {
   // ---------- 分析（2026-10-27 261027-04 #4）：**整块删除** ----------
   // 三类结果（动态 / 音质 / 假无损）已搬到单曲页 #npAnal（见 anlPaint）；
   // 「版本对比」保留原入口（曲目右键 →「对比版本…」→ openCompareModal）。
-
-  // ---------- 流媒体（用户 261024-01 #5/#6：从「高级」拆成独立页签 + 多服务器 + DLNA 归位）----------
-  h += '<div class=spane data-g=stream>'
-     + sgroup('流媒体服务器', '可保存多台，同一时刻启用一台；只取原始文件，不转码',
-         '<div class="sfld wide" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
-       + '<button class="btn pri" id=sp_src_add>添加服务器</button></div>'
-       + '<div class="sfld wide"><div id=sp_src_list class=srvlist></div></div>'
-       + '<div class="sfld wide" id=sp_src_form style="display:none">'
-       + '<div class=srvform>'
-       + '<div class=mh id=sp_src_ftitle>添加服务器</div>'
-       + '<div class=sfld><label>名称</label><input type=text id=sp_src_name placeholder="例如 客厅 NAS"></div>'
-       + '<div class=sfld><label>类型</label><select id=sp_src_kind>'
-       + '<option value=subsonic>Navidrome / Subsonic</option><option value=emby>Emby</option></select></div>'
-       + '<div class="sfld wide"><label>服务器地址' + tip('带 http:// 或 https://，例如 http://192.168.1.10:4533') + '</label>'
-       + '<input type=text id=sp_src_base placeholder="http://192.168.1.10:4533"></div>'
-       + '<div class=sfld><label>用户名</label><input type=text id=sp_src_user autocomplete=off spellcheck=false></div>'
-       + '<div class=sfld><label>密码' + tip('编辑已有服务器时留空 = 保持原密码不变；密码只存本机 rlplayer-sources.conf') + '</label>'
-       + '<input type=password id=sp_src_pass autocomplete=new-password placeholder="留空 = 不修改"></div>'
-       + '<div class="sfld wide" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
-       + '<button class="btn pri" id=sp_src_save>保存</button>'
-       + '<button class=btn id=sp_src_testform>测试连接</button>'
-       + '<button class=btn id=sp_src_cancel>取消</button>'
-       + '<span class=hint id=sp_src_fmsg style="margin:0"></span></div>'
-       + '</div></div>')
-     // 261024-02 #5：用户原话「你现在只有一个发现DLNA设备按钮，但是没有推送上去的按钮，导致无法测试」
-     // ⟹ 这里从"只发现"升级为完整推送区：设备下拉 + 推送当前曲 / 停止投放 + 实时状态。
-     // 状态与单曲页按钮、底栏徽标同源（/api/cast/state，1 秒轮询）。
-     + sgroup('推送到设备（UPnP / DLNA）', '一键把当前曲目推送到局域网渲染器；之后的切歌 / 暂停 / 进度都作用在它上面',
-         '<div class="sfld wide" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">'
-       + '<select id=sp_cast_dev style="flex:1;min-width:220px"><option value="">（未发现 UPnP 渲染器）</option></select>'
-       + '<button class=btn id=sp_cast_scan style="white-space:nowrap">重新发现</button></div>'
-       + '<div class="sfld wide"><div class=hint id=sp_cast_devmsg>点「重新发现」扫描局域网里的 MediaRenderer</div></div>'
-       + '<div class="sfld wide" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px">'
-       + '<button class="btn pri" id=sp_cast_push>推送当前曲</button>'
-       + '<button class=btn id=sp_cast_stop disabled>停止投放</button>'
-       + '<span id=sp_cast_msg class=hint style="margin:0"></span></div>'
-       + '<div class="sfld wide in-stat-grid" style="margin-top:6px">'
-       + '<div class=in-stat-item><span class=lbl>运行阶段</span><span class=val id=sp_cast_stat_phase>已停止</span></div>'
-       + '<div class=in-stat-item><span class=lbl>目标渲染器</span><span class="val sm" id=sp_cast_stat_dev>-</span></div>'
-       + '<div class=in-stat-item><span class=lbl>播放进度</span><span class=val id=sp_cast_stat_pos>0:00</span></div>'
-       + '<div class=in-stat-item><span class=lbl>传输状态</span><span class=val id=sp_cast_stat_transport>STOPPED</span></div>'
-       + '<div class=in-stat-item><span class=lbl>供源传输字节</span><span class=val id=sp_cast_stat_bytes>0 B</span></div>'
-       + '<div class=in-stat-item><span class=lbl>供源请求数</span><span class=val id=sp_cast_stat_reqs>0 次</span></div>'
-       + '<div class=in-stat-item><span class=lbl>供源端口</span><span class=val id=sp_cast_stat_port>8912</span></div>'
-       + '<div class=in-stat-item><span class=lbl>采样率取证</span><span class=val id=sp_cast_stat_ratematch>未取证</span></div>'
-       + '<div class=in-stat-item id=sp_cast_stat_warn_box style="grid-column:1/-1;display:none;color:var(--warn, #eab308)">'
-       + '<span class=lbl style="color:var(--warn, #eab308)">采样率告警</span><span class=val id=sp_cast_stat_warn></span></div>'
-       + '<div class=in-stat-item id=sp_cast_stat_err_box style="grid-column:1/-1;display:none;color:var(--err)">'
-       + '<span class=lbl style="color:var(--err)">错误信息</span><span class=val id=sp_cast_stat_err></span></div>'
-       + '</div>')
-     + '</div>';
 
   // ---------- 诊断（用户 2026-10-22 功能3：独立页签）----------
   // 用户原话：「导出诊断信息其实就是一个 log，最好是直接导出一个压缩包或一个整体的
@@ -9560,7 +10520,30 @@ function renderSettingsPage() {
   D('setpage').oninput = function(event) {
     if(event.target.id)event.target.dataset.rlEdited='1';
   };
+  // 开机自动启动：独立端点（HKCU Run），不走 /api/settings 的整份合并写。
+  (function () {
+    var autoStart = D('sp_autostart'), autoMsg = D('sp_autostartmsg');
+    if (!autoStart) return;
+    apiRaw('/api/autostart', 'action=status').then(function (j) {
+      if (j && j.ok) autoStart.checked = !!j.enabled;
+    }).catch(function () {});
+    autoStart.onchange = function () {
+      var on = autoStart.checked;
+      if (autoMsg) autoMsg.textContent = on ? '正在写入启动项…' : '正在移除启动项…';
+      apiRaw('/api/autostart', 'enabled=' + (on ? '1' : '0')).then(function (j) {
+        if (!j || !j.ok) throw new Error((j && j.error) || '写入失败');
+        autoStart.checked = !!j.enabled;
+        if (autoMsg) autoMsg.textContent = j.enabled
+          ? '已开启：登录 Windows 后自动在后台启动。'
+          : '已关闭开机自动启动。';
+      }).catch(function (e) {
+        autoStart.checked = !on;
+        if (autoMsg) autoMsg.textContent = '设置失败：' + ((e && e.message) || '未知原因');
+      });
+    };
+  })();
 
+  initPerfSettings();
   bindPresetCard();
   if (D('sp_filt_browse')) D('sp_filt_browse').onclick = function () { rlFilterBrowserOpen('filter'); };
   if (D('sp_filtNx_browse')) D('sp_filtNx_browse').onclick = function () { rlFilterBrowserOpen('filterNx'); };
@@ -9620,20 +10603,17 @@ function renderSettingsPage() {
       });
       if (b.dataset.g === 'pcm') refreshCleanupStatus();
       // 评审 #12：诊断页是纯操作页（导出/写回），底部「保存设置/恢复默认」在这里没有意义 → 隐藏。
-      // 2026-10-24 #5：流媒体页的增删改/启用都是即时落盘，同样不需要底部保存。
       var foot = document.querySelector('#setpage .setfoot');
-      if (foot) foot.style.display = (b.dataset.g === 'diag' || b.dataset.g === 'stream') ? 'none' : '';
+      if (foot) foot.style.display = (b.dataset.g === 'diag') ? 'none' : '';
       if (b.dataset.g === 'in') {
         loadInputDevices();
         pollInputState();
       } else if (b.dataset.g === 'out') {
         applyBackendState();
+        pollCastState();
         // 只有"输出后端 = UPnP"时才需要渲染器列表（目标设备下拉在输出页里）
         if (((D('sp_backend') && D('sp_backend').value) || 'wasapi') === 'upnp') scanCastDevices(false);
-      } else if (b.dataset.g === 'stream') {
-        loadSrcConfig();
-        scanCastDevices(false);   // 推送区块的设备列表
-        pollCastState();          // 推送区块的实时状态（与单曲页按钮同源）
+
       }
     };
   });
@@ -9656,6 +10636,21 @@ function renderSettingsPage() {
     if (this.value === 'upnp') scanCastDevices(true);
   };
   // 261024-05：NAA 端点下拉绑定已删除（控件不再存在）
+  if(D('sp_upnp_dsd_pcm'))D('sp_upnp_dsd_pcm').onchange=function(){
+    var chosen=Number(this.value);
+    ++upnpDsdModeGeneration;
+    ADV.upnpDsdToPcm=chosen;
+    backendHint();
+    var pending=persistSettings('upnpDsdToPcm='+chosen).then(function(result){
+      var saved=!!(result&&result.ok&&!result.skipped);
+      if(upnpDsdModeSave===pending){
+        upnpDsdModeSave=null;
+        if(!saved)return loadSettings().then(function(){return false;});
+      }
+      return saved;
+    });
+    upnpDsdModeSave=pending;
+  };
   [['sp_upnp_upsample','upnpUpsample'],['sp_upnp_force','upnpForceRate'],['sp_cleanup','cleanup'],['sp_crossfeed','crossfeed']].forEach(function(x){if(D(x[0]))D(x[0]).onchange=function(){ADV[x[1]]=this.checked?1:0;saveSettings();if(x[1]==='cleanup')refreshCleanupStatus();};});
   [['sp_upnp_ceiling','upnpRateCeiling'],['sp_cleanup_strength','cleanupStrength'],['sp_cleanup_noise','cleanupNoiseDb'],['sp_crossfeed_freq','crossfeedFreq'],['sp_crossfeed_level','crossfeedLevel'],['sp_dacbits','dacbits']].forEach(function(x){if(D(x[0]))D(x[0]).onchange=function(){if(!validateProcessingSettings())return;ADV[x[1]]=Number(this.value);saveSettings();rlRefreshShaperGuidance();};});
   if(D('sp_cleanup_noise_mode'))D('sp_cleanup_noise_mode').onchange=function(){
@@ -9821,32 +10816,7 @@ function renderSettingsPage() {
 
   // 事件
   loadDeviceList();
-  // GPU 后端：把 AMD 标成本机真实状态（哪块卡、后端有没有编出来）
-  api('/api/gpu').then(function (j) {
-    var sg = D('sp_gpu');
-    if (sg) {
-      Array.prototype.forEach.call(sg.options, function (o) {
-        if (o.value === 'amd') o.text = j.amd ? 'AMD（HIP）· 后端已就位' : 'AMD（HIP）· 本目录无 rtagpu.dll';
-        // 2026-10-23：CUDA DLL 自 1.3.10 起随包内置 → 还分「有文件」和「本机真的能用」两种状态，
-        // 否则 AMD 机器会看到"NVIDIA 后端已就位"的假象（cudaUsable=false）。
-        if (o.value === 'nvidia') {
-          o.text = !j.cuda ? 'NVIDIA（CUDA）· 本目录无 rtagpu_cuda.dll'
-                 : (j.cudaUsable === false ? 'NVIDIA（CUDA）· 已内置，本机未检测到可用 NVIDIA 显卡（会自动回退）'
-                                           : 'NVIDIA（CUDA）· 后端已就位');
-        }
-      });
-    }
-    var m = D('sp_gpumsg');
-    if (m) {
-      // 2026-10-24 #7：只在页面上留一句结论，DLL 明细收进 (?) 提示（动态内容写 title）。
-      m.textContent = tf('当前状态：{0}', [(j.available ? t('GPU 可用') : t('走 CPU（未找到可执行的 GPU 后端）'))]);
-      m.title = tf('rtagpu.dll={0}，rtagpu_cuda.dll={1}，AMD HIP 运行库={2}',
-                   [(j.amd ? t('有') : t('无')),
-                    (j.cuda ? (j.cudaUsable === false ? t('有（本机不可用）') : t('有（可用）')) : t('无')),
-                    (j.hip ? t('有') : t('无'))]) +
-                tf('；厂商偏好={0}', [(j.vendor || 'auto')]);
-    }
-  }).catch(function () { });
+  loadGpuSettingsStatus();
   // ASIO 驱动列表（Native DSD 需要 ASIO 后端）
   api('/api/asio').then(function (j) {
     var d = j.drivers || [];
@@ -9862,9 +10832,6 @@ function renderSettingsPage() {
     m.title = d.length ? d.join('、') : '';
   }).catch(function () { });
   if (ADV.inBackend === 'wasapi') loadInputDevices();
-  // 流媒体页（用户 261024-01 #5）：列表 / 添加 / 编辑 / 删除 / 启用 / 测试 —— 全部即时落盘
-  bindSrcPage();
-  loadSrcConfig();
   D('sp_save').onclick = applySettings;
   D('sp_reset').onclick = function () {
     if (!confirm('把所有参数恢复成默认值？')) return;
@@ -13004,6 +13971,61 @@ function collectSettings() {
   applyRep(D('sRep').value);      // 图标/角标跟着设置页的选择走（同一真相源）
 }
 
+function gpuSettingsStatusKey(vendor, state, cudaState, inUse) {
+  return [vendor, state, cudaState, state === 'disabled' && !!inUse].join('|');
+}
+
+function syncGpuSettingsStatus(j) {
+  if (S.view !== 'settings' || !j.gpuProbeState) return;
+  var m = D('sp_gpumsg');
+  if (!m || !m.closest('.spane.on')) return;
+  var key = gpuSettingsStatusKey(j.gpuPreference, j.gpuProbeState, j.gpuCudaProbeState, j.playing && j.gpuUsed);
+  if (m.dataset.gpuStatus === key) return;
+  m.dataset.gpuStatus = key;
+  loadGpuSettingsStatus();
+}
+
+var gpuSettingsStatusRequest = 0;
+function loadGpuSettingsStatus() {
+  var m = D('sp_gpumsg');
+  if (!m) return;
+  var request = ++gpuSettingsStatusRequest;
+  // Opening settings only displays cached results. GPU probing happens when playback needs it.
+  api('/api/gpu').then(function (j) {
+    if (request !== gpuSettingsStatusRequest || D('sp_gpumsg') !== m) return;
+    m.dataset.gpuStatus = gpuSettingsStatusKey(j.vendor, j.probeState, j.cudaProbeState, j.currentPlaybackUsesGpu);
+    var sg = D('sp_gpu');
+    if (sg) {
+      Array.prototype.forEach.call(sg.options, function (o) {
+        if (o.value === 'amd') o.text = j.amd ? 'AMD（HIP）· 后端已就位' : 'AMD（HIP）· 本目录无 rtagpu.dll';
+        if (o.value === 'nvidia') {
+          o.text = !j.cuda ? 'NVIDIA（CUDA）· 本目录无 rtagpu_cuda.dll'
+                 : j.cudaProbeState === 'unavailable' ? 'NVIDIA（CUDA）· 已内置，本机未检测到可用 NVIDIA 显卡（会自动回退）'
+                 : 'NVIDIA（CUDA）· 后端已就位';
+        }
+      });
+    }
+    if (m) {
+      var state = {
+        unprobed: 'GPU 尚未检测（使用时检测）',
+        probing: '正在检测 GPU',
+        available: 'GPU 可用',
+        unavailable: '走 CPU（未找到可执行的 GPU 后端）',
+        disabled: 'GPU 已关闭（使用 CPU）'
+      }[j.probeState];
+      if (j.probeState === 'disabled' && j.currentPlaybackUsesGpu)
+        state = '本次播放仍在使用 GPU，下次播放起关闭';
+      m.textContent = tf('当前状态：{0}', [t(state || j.status || '')]);
+      var cuda = !j.cuda ? t('无')
+               : j.cudaUsable ? t('有（可用）')
+               : j.cudaProbeState === 'unavailable' ? t('有（本机不可用）') : t('有');
+      m.title = tf('rtagpu.dll={0}，rtagpu_cuda.dll={1}，AMD HIP 运行库={2}',
+                   [(j.amd ? t('有') : t('无')), cuda, (j.hip ? t('有') : t('无'))]) +
+                tf('；厂商偏好={0}', [(j.vendor || 'auto')]);
+    }
+  }).catch(function () { });
+}
+
 function applySettings() {
   if (!ensurePlaybackSettings()) return Promise.resolve({ok:false,errorCode:'PLAYBACK_SETTINGS_NOT_READY'});
   if (!validateSdmCornerSettings()) return Promise.resolve({ok:false,errorCode:'SDM_CORNER_QUALITY'});
@@ -13014,11 +14036,25 @@ function applySettings() {
     if (!j || !j.ok) {if(j&&j.stale)toast(t('当前组已切换，请重新操作'));return j;}
     var extra = (D('sp_root') && D('sp_root').value.trim()) ? ('&rootpending=1') : '';
     toast(tf('设置已保存{0}', [extra]));
+    loadGpuSettingsStatus();
   });
 }
 
 /* ---------------- 键盘快捷键 ---------------- */
 document.addEventListener('keydown', function (e) {
+  if (D('rlMobileDialog') && D('rlMobileDialog').open) return;
+  if (mediaPickerVisible()) {
+    if (e.key === 'Escape') { e.preventDefault(); closeMediaPicker(); }
+    if (e.key === 'Tab') {
+      var buttons = D('modal').querySelectorAll('button:not([disabled])');
+      var first = buttons[0], last = buttons[buttons.length - 1];
+      if (first && ((e.shiftKey && document.activeElement === first) ||
+          (!e.shiftKey && document.activeElement === last))) {
+        e.preventDefault(); (e.shiftKey ? last : first).focus({preventScroll:true});
+      }
+    }
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
     e.preventDefault();
     var q = D('q');
@@ -13039,8 +14075,10 @@ document.addEventListener('keydown', function (e) {
   if (t.closest && t.closest('#rlViewModes') && /^Arrow/.test(e.key)) {
     e.preventDefault();
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      var other = document.querySelector('#rlViewModes [data-rl-mode="' + (t.dataset.rlMode === 'pro' ? 'listen' : 'pro') + '"]');
-      if (other) other.focus();
+      var buttons = Array.from(D('rlViewModes').querySelectorAll('button'));
+      var direction = (e.key === 'ArrowRight' ? 1 : -1) * (document.documentElement.dir === 'rtl' ? -1 : 1);
+      var index = buttons.indexOf(t.closest('button'));
+      if (index >= 0) buttons[(index + direction + buttons.length) % buttons.length].focus();
     }
     return;
   }
@@ -13072,9 +14110,11 @@ document.addEventListener('keydown', function (e) {
     } else if (D('modal') && D('modal').classList.contains('on')) {
       D('modal').classList.remove('on');
     } else if (D('setpage') && D('setpage').classList.contains('on')) {
-      setView('albums');
+      rlNav('albums');
     } else if (S.view === 'album') {
-      loadAlbums();
+      rlReturnToAlbums();
+    } else if (S.view === 'files' && D('folderUp')) {
+      D('folderUp').click();
     } else if (S.view === 'artist') {
       loadArtists();
     } else if (S.view === 'works') {
@@ -13417,9 +14457,9 @@ function renderQueuePage() {
       S.q.items.forEach(function (f, i) {
         h += '<div class="qrow' + (i === S.q.index ? ' on' : '') + '" data-i=' + i + ' draggable=true>' +
              '<span class=qn>' + (i + 1) + '</span>' +
-             '<span class=qt title="' + esc(f) + '">' + esc(nam(f)) + '</span>' +
+             '<span class=qt title="' + esc(/\.cda$/i.test(f) ? nam(f) : f) + '">' + esc(nam(f)) + '</span>' +
              // 评审 #8：以前这里打完整物理路径，又长又不可读；只显示所在文件夹名，全路径放 tooltip
-             '<span class=qp title="' + esc(f) + '">' + esc(parentFolder(f)) + '</span>' +
+             '<span class=qp title="' + esc(/\.cda$/i.test(f) ? '' : f) + '">' + esc(parentFolder(f)) + '</span>' +
              // ★ 261027-03 #3：× 必须**静止可见**（CSS 里 base opacity .45）。旧版 opacity:0，
              //   只在鼠标精确悬停到那一行才浮现 ⟹ 用户看不到任何删除控件，报「不能删除」。
              '<button class=qdel data-i=' + i + ' title="从队列移除这首" aria-label="从队列移除">\u00d7</button></div>';
@@ -13434,12 +14474,22 @@ function renderQueuePage() {
         };
         // 右键菜单（此前队列页没有 → 帮助浮层里那句「右键队列条目 → 从队列移除」是空头支票）
         e.oncontextmenu = function (ev) { ev.preventDefault(); ev.stopPropagation(); showQueueRowMenu(ev.clientX, ev.clientY, i); };
-        e.ondragstart = function (ev) { ev.dataTransfer.setData('text/plain', String(i)); ev.dataTransfer.effectAllowed = 'move'; };
-        e.ondragover = function (ev) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'move'; };
+        e.ondragstart = function (ev) {
+          ev.dataTransfer.setData('application/x-rlplayer-queue-page-index', String(i));
+          ev.dataTransfer.effectAllowed = 'move';
+        };
+        e.ondragover = function (ev) {
+          if (Array.from(ev.dataTransfer && ev.dataTransfer.types || []).includes('application/x-rlplayer-queue-page-index')) {
+            ev.preventDefault();
+            ev.dataTransfer.dropEffect = 'move';
+          }
+        };
         e.ondrop = function (ev) {
+          var fromStr = ev.dataTransfer && ev.dataTransfer.getData('application/x-rlplayer-queue-page-index');
+          if (!/^\d+$/.test(fromStr)) return;
           ev.preventDefault(); ev.stopPropagation();
-          var from = parseInt(ev.dataTransfer.getData('text/plain'), 10);
-          if (isNaN(from) || from === i) return;
+          var from = parseInt(fromStr, 10);
+          if (from === i) return;
           api('/api/qmove?from=' + from + '&to=' + i, '').then(function () { renderQueuePage(); loadQ(); });
         };
         var d = e.querySelector('.qdel');
@@ -13459,15 +14509,19 @@ function renderQueuePage() {
 }
 
 /* ---------------- 正在播放整页 ---------------- */
+var rlBeforeNowPlaying = null;
 function openNowPlaying() {
   var pg = D('npPage'); if (!pg) return;
+  if (!pg.classList.contains('on') && rlBrowsePage && rlBrowsePage.ready)
+    rlBeforeNowPlaying = {page:rlBrowsePage,position:rlBrowsePosition()};
   pg.classList.add('on');
+  queueDrawerMove(true);
   // 每次都刷新：上一首的 LY 可能还在；而且内嵌歌词是异步加载的，
   // 只更新 #lyricbox 不会刷新整页的 #npLyric（用户反馈"整页没有歌词"）。
   if (S.lastCur) {
     loadLyrics(S.lastCur);
     if (!S.curMeta) loadMeta(S.lastCur);
-    else if (!S.curMeta.hasCover && !S.coverCacheWatch) watchCurrentCachedCover(S.lastCur);
+    else if ((!S.curMeta.hasCover || S.curMeta.coverTrackOwned === false) && !S.coverCacheWatch) watchCurrentCachedCover(S.lastCur);
   }
   renderNp();
   // 261024-04 #7：进入单曲页立刻自动加载这首歌的 AI 整理（不必等 400ms 的 renderNp 轮询）
@@ -13475,9 +14529,16 @@ function openNowPlaying() {
   // 整页控件是底栏/设置页的镜像：进来时刷一次，绝不显示与底栏不同的值
   applyRep(D('sRep') ? D('sRep').value : 0);
   syncVolUi();
-  pollCastState(true);   // 261024-02 #5：进来就取一次投放状态（按钮文案/高亮由 applyCastUi 统一刷）
+  pollCastState();   // 261024-02 #5：打开单曲页后刷新投放状态（按钮文案由 applyCastUi 更新）
 }
-function closeNowPlaying() { stopCurrentCachedCover(); var pg = D('npPage'); if (pg) pg.classList.remove('on'); }
+function closeNowPlaying() {
+  stopCurrentCachedCover();
+  var pg = D('npPage');
+  if (pg) { pg.classList.remove('on'); queueDrawerMove(false); }
+  if (rlBeforeNowPlaying && rlBeforeNowPlaying.page === rlBrowsePage && rlBrowsePage.ready)
+    rlBrowseRestore(rlBeforeNowPlaying.position);
+  rlBeforeNowPlaying = null;
+}
 
 /* ---------------- 单曲页「资料」面板（用户 261023-04 #7/#9） ----------------
    数据：GET /api/entity/summary?kind=track|release|person&name=..&artist=..&lang=zh
@@ -14456,6 +15517,11 @@ function renderNp() {
   var pg = D('npPage'); if (!pg || !pg.classList.contains('on')) return;
   syncNpWaveform();
   D('npTitle').textContent = (D('npt') && D('npt').textContent) || '未播放';
+  if (D('npTrackSource')) {
+    var sourceFallback = /^rlcloud:/i.test(S.lastCur || '') ? 'cloud' :
+      /^https?:/i.test(S.lastCur || '') ? 'remote' : '';
+    D('npTrackSource').innerHTML = S.lastCur && !S.cd ? sourceBadgeHtml(S.curMeta, sourceFallback) : '';
+  }
   var sub = (D('npart') && D('npart').textContent) || '';
   var st = (D('nps') && D('nps').textContent) || '';
   // P2（261027-05 A4）：单曲页副标题也要标多声道。底栏那行由 tick() 每 400 ms 刷，
@@ -14464,10 +15530,11 @@ function renderNp() {
   if (chm && st.indexOf(chm) < 0) st = st + '  ·  ' + chm;
   D('npSub').textContent = sub + (st ? '  ·  ' + st : '');
   if (D('npKind')) D('npKind').textContent = npPlayingKindText(S.curMeta);
-  if (D('npSetCover')) D('npSetCover').disabled = !S.lastCur;
+  if (D('npSetCover')) D('npSetCover').disabled = S.cd || !S.lastCur;
+  if (D('npSource')) D('npSource').disabled = S.cd || !S.lastCur || /^https?:/i.test(S.lastCur);
   if (D('npResetCover')) {
-    D('npResetCover').disabled = !S.lastCur;
-    D('npResetCover').style.display = S.curMeta && S.curMeta.coverSource === 'track_manual' ? '' : 'none';
+    D('npResetCover').disabled = S.cd || !S.lastCur;
+    D('npResetCover').style.display = S.curMeta && /^track_(manual|inherited)$/.test(S.curMeta.coverSource) ? '' : 'none';
   }
   // 元数据补全芯片 + 当前 EQ/IR 芯片（loadMeta / loadSettings 异步回来时也会走到这里刷一次）
   if (D('npMeta')) {
@@ -14863,15 +15930,26 @@ function dropFiles(e) {
   }
   if (skipped) toast(tf('跳过 {0} 个非音频文件', [skipped]));
   // 某些情况下浏览器不给真实路径：把内容上传到本机服务，再由服务端入队
-  var done = 0, added = [];
+  var done = 0, added = [], failed = 0;
   files.forEach(function (f) {
     var x = new XMLHttpRequest();
     x.open('POST', '/api/upload?name=' + encodeURIComponent(f.name));
+    function finishOne(okPath) {
+      if (okPath) added.push(okPath);
+      else ++failed;
+      if (++done === files.length) {
+        if (failed && !added.length) toast(t('拖拽上传失败，请重试'));
+        if (added.length) addMany(added);
+      }
+    }
     x.onload = function () {
-      try { var r = JSON.parse(x.responseText); if (r && r.path) added.push(r.path); } catch (err) { }
-      if (++done === files.length) addMany(added);
+      var okPath = '';
+      if (x.status >= 200 && x.status < 300) {
+        try { var r = JSON.parse(x.responseText); if (r && r.ok && r.path) okPath = r.path; } catch (err) { }
+      }
+      finishOne(okPath);
     };
-    x.onerror = function () { if (++done === files.length) addMany(added); };
+    x.onerror = x.onabort = x.ontimeout = function () { finishOne(''); };
     x.send(f);
   });
 }
@@ -14887,22 +15965,41 @@ function dropFiles(e) {
     for (var i = 0; i < t.length; ++i) if (t[i] === 'Files') return true;
     return false;
   }
+  function hasLibrary(e) {
+    return QDRAW.drag && e.dataTransfer && Array.from(e.dataTransfer.types).includes(MUSIC_DROP_TYPE);
+  }
+  function accepts(e) { return hasLibrary(e) || hasFiles(e); }
+  function resetDrop() { depth=0; mask.classList.remove('on'); }
+  window.addEventListener('dragend', resetDrop);
+  window.addEventListener('blur', resetDrop);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) resetDrop(); });
+  window.addEventListener('keydown', function (e) { if (e.key === 'Escape') resetDrop(); });
+  window.addEventListener('drop', resetDrop, true);
   window.addEventListener('dragenter', function (e) {
-    if (!hasFiles(e)) return;
+    if (!accepts(e)) return;
     e.preventDefault(); ++depth; mask.classList.add('on');
   });
   window.addEventListener('dragover', function (e) {
-    if (!hasFiles(e)) return;
+    if (!accepts(e)) return;
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
   });
   window.addEventListener('dragleave', function (e) {
-    if (!hasFiles(e)) return;
+    if (!accepts(e)) return;
+    if (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight || !e.relatedTarget) {
+      resetDrop();
+      return;
+    }
     if (--depth <= 0) { depth = 0; mask.classList.remove('on'); }
   });
   window.addEventListener('drop', function (e) {
-    if (!hasFiles(e)) return;
-    e.preventDefault(); depth = 0; mask.classList.remove('on');
-    dropFiles(e);
+    resetDrop();
+    if (e.dataTransfer && Array.from(e.dataTransfer.types).includes(MUSIC_DROP_TYPE)) {
+      e.preventDefault();
+      enqueueLibraryDrop(e.dataTransfer);
+    } else if (hasFiles(e)) {
+      e.preventDefault();
+      dropFiles(e);
+    }
   });
 })();
 
@@ -14956,9 +16053,121 @@ initFavs();
 // #6（261026-08）：左栏「保存的队列」列表（我的最爱下面）启动就渲染，重启后能立刻看到
 renderSavedQueues();
 if (D('npFavBtn')) D('npFavBtn').onclick = function (ev) { if (S.lastCur) toggleFav(S.lastCur, ev); };
+function mediaPickerVisible() {
+  var picker = S.mediaPicker;
+  return !!(picker && D('srcList') === picker.list && D('modal').classList.contains('on'));
+}
+function closeMediaPicker() {
+  if (!mediaPickerVisible()) return false;
+  D('modal').classList.remove('on');
+  S.mediaPicker = null;
+  var trigger = D('npSource');
+  if (trigger && !trigger.disabled && typeof trigger.focus === 'function') trigger.focus({preventScroll:true});
+  return true;
+}
+function syncMediaPickerTrack(file, cue) {
+  var picker = S.mediaPicker;
+  if (!picker || (picker.file === file && picker.cue === mediaCueSuffix(cue))) return;
+  closeMediaPicker();
+  S.mediaPicker = null;
+}
+function openSourceChoices(kind) {
+  if (!S.lastCur || S.cd || /^https?:/i.test(S.lastCur)) return;
+  var file = S.lastCur, lyrics = kind === 'lyrics';
+  var cueStart = S.mediaCue, cue = mediaCueSuffix(cueStart);
+  var track = (D('npt') && D('npt').textContent) || nam(file);
+  openModal(t('封面与歌词'),
+    '<div class=media-picker><div class=media-picker-head><div class=media-picker-track>' + esc(track) + '</div>' +
+    '<div class=media-picker-tabs><button type=button id=srcCover aria-pressed=' + !lyrics + '>' + esc(t('封面')) + '</button>' +
+    '<button type=button id=srcLyrics aria-pressed=' + lyrics + '>' + esc(t('歌词')) + '</button></div></div>' +
+    '<div id=srcStatus class=media-picker-status role=status></div><div id=srcList></div></div>');
+  var picker = {file:file,cue:cue,list:D('srcList'),saving:false,deadline:Date.now()+30000};
+  S.mediaPicker = picker;
+  var list = picker.list, status = D('srcStatus'), modal = D('modal');
+  var query = '?file=' + encodeURIComponent(file) + cue + '&kind=' + kind;
+  D('srcCover').onclick = function () { if (lyrics) openSourceChoices('cover'); };
+  D('srcLyrics').onclick = function () { if (!lyrics) openSourceChoices('lyrics'); };
+  var tab = D(lyrics ? 'srcLyrics' : 'srcCover');
+  if (typeof tab.focus === 'function') tab.focus({preventScroll:true});
+  function current() {
+    return S.mediaPicker === picker && sameTrack() && D('srcList') === list && modal.classList.contains('on');
+  }
+  function sameTrack() { return S.lastCur === file && !S.cd && mediaCueSuffix(S.mediaCue) === cue; }
+  function message(text) { status.textContent = text; }
+  function apply(id) {
+    if (!current() || picker.saving) return;
+    picker.saving = true;
+    var buttons = list.querySelectorAll('button[data-choice]');
+    Array.prototype.forEach.call(buttons, function (button) { button.disabled = true; });
+    D('srcCover').disabled = true; D('srcLyrics').disabled = true;
+    message(t('正在保存…'));
+    api('/api/media/source/select' + query + '&choice=' + encodeURIComponent(id), '').then(function (r) {
+      if (r && r.ok && !lyrics) rlArtForget('track',file,cueStart);
+      if (r && r.ok && sameTrack()) {
+        if (lyrics) loadLyrics(file); else loadMeta(file);
+      }
+      if (!current()) return;
+      if (!r || !r.ok) throw new Error((r && r.error) || t('保存失败'));
+      closeMediaPicker();
+      toast(lyrics ? t('歌词选择已保存') : t('封面选择已保存'));
+    }).catch(function (e) {
+      if (current()) message(e.message || t('保存失败'));
+    }).finally(function () {
+      if (!current()) return;
+      picker.saving = false;
+      D('srcCover').disabled = false; D('srcLyrics').disabled = false;
+      Array.prototype.forEach.call(buttons, function (button) { button.disabled = button.getAttribute('aria-current') === 'true'; });
+    });
+  }
+  function show(j) {
+    var items = (j.items || []).filter(function (c) { return c && /^[a-f0-9]{64}$/.test(c.id); });
+    var selected = j.selected || 'auto';
+    var active = items.some(function (c) { return c.id === selected; });
+    message(items.length ? '' : t('没有找到可用候选'));
+    var summary = selected === 'inherited' ? t('当前使用继承的专辑封面') :
+      (selected === 'auto' || active ? '' : t('当前使用已手动选择的版本'));
+    var h = '<div class="media-picker-options ' + (lyrics ? 'lyrics' : 'cover') + '">';
+    items.forEach(function (c, index) {
+      var chosen = c.id === selected;
+      var caption = lyrics ? '' : (c.album || c.title || '');
+      var preview = lyrics ? '<p>' + esc(c.preview || '') + '</p>' :
+        '<img alt="" src="/api/media/source/preview?file=' + encodeURIComponent(file) + (cue ? '&amp;' + cue.slice(1) : '') +
+        '&amp;choice=' + c.id + '">';
+      h += '<button type=button class=media-choice data-choice="' + c.id + '" aria-current=' + chosen + (chosen ? ' disabled' : '') + '>' +
+        preview + (caption ? '<small>' + esc(caption) + '</small>' : '') +
+        '<span class=media-choice-footer><b>' + esc(tf(lyrics ? '歌词 {0}' : '封面 {0}',[index+1])) + '</b><small>' +
+        esc(chosen ? t('当前使用') : t('应用')) + '</small></span></button>';
+    });
+    h += '</div>';
+    if (summary) h += '<div class=media-picker-status>' + esc(summary) + '</div>';
+    if (selected !== 'auto') h += '<button class="btn media-picker-auto" type=button data-choice=auto>' +
+      esc(lyrics ? t('恢复自动歌词') : t('恢复自动封面')) + '</button>';
+    list.innerHTML = h;
+    Array.prototype.forEach.call(list.querySelectorAll('button[data-choice]'), function (button) {
+      button.onclick = function () { apply(button.dataset.choice); };
+    });
+  }
+  function read() {
+    if (!current()) return;
+    api('/api/media/source/options' + query).then(function (j) {
+      if (!current()) return;
+      if (!j || !j.ok) throw new Error((j && j.error) || t('候选读取失败'));
+      if (j.pending && Date.now() < picker.deadline) {
+        setTimeout(read, Math.max(500, Math.min(2000, j.retryAfterMs || 750)));
+        return;
+      }
+      show(j);
+      if (j.pending) message(t('候选读取超时，请重新打开选择窗口'));
+    }).catch(function (e) { if (current()) message(e.message || t('候选读取失败')); });
+  }
+  message(t('正在读取候选…'));
+  read();
+}
+if (D('npSource')) D('npSource').onclick = function () { openSourceChoices('cover'); };
 if (D('npSetCover')) D('npSetCover').onclick = function () {
   if (!S.lastCur) return;
   S.coverEditFile = S.lastCur;
+  S.coverEditCue = S.mediaCue;
   D('npCoverFile').value = '';
   D('npCoverFile').click();
 };
@@ -14966,13 +16175,13 @@ if (D('npCoverFile')) D('npCoverFile').onchange = function (event) {
   var image = event.target.files && event.target.files[0];
   var file = S.coverEditFile;
   if (!image || !file) return;
-  saveTrackCover(file, image).then(function () { toast('歌曲封面已设置'); })
+  saveTrackCover(file, image, S.coverEditCue).then(function () { toast('歌曲封面已设置'); })
     .catch(function (error) { toast(tf('设置失败：{0}', [error.message || String(error)])); });
 };
 if (D('npResetCover')) D('npResetCover').onclick = function () {
   var file = S.lastCur;
   if (!file) return;
-  resetTrackCover(file).then(function () { toast('已恢复自动封面'); })
+  resetTrackCover(file, S.mediaCue).then(function () { toast('已恢复自动封面'); })
     .catch(function (error) { toast(tf('设置失败：{0}', [error.message || String(error)])); });
 };
 // 2.0 UI-1：单曲页「加入队列」与「推送到设备」移到底部控制排（与音量同一行，图标展示）
@@ -15027,7 +16236,6 @@ setInterval(function () {
   if(rlHomeActive()&&PLAYBACK_SETTINGS.ready&&!rlConsole.busy)rlConsole.refresh().catch(function(){});
 }, 2500);
 loadQ();
-loadSrcConfig();
 tick();
 setInterval(tick, 400);
 setInterval(loadQ, 3000);
@@ -15036,8 +16244,9 @@ setInterval(loadLibStats, 2000);
 }
 
 inline const char* rta_ui_script() {
-    static const std::string script = std::string(rta_ui_waveform_js()) + "\n" + rta_ui_workbench_state_js() + "\n" + rta_ui_eq_console_js() + "\n" + rta_ui_studio_js() + "\n" + rta_ui_listening_home_js() + "\n" + rta_ui_listening_library_js() + "\n" + rta_ui_core_script();
+    static const std::string script = std::string(rta_ui_cloud_qr_js()) + "\n" + rta_ui_cloud_library_js() + "\n" + rta_queue_drawer_js() + "\n" + rta_ui_waveform_js() + "\n" + rta_ui_workbench_state_js() + "\n" + rta_ui_eq_console_js() + "\n" + rta_ui_studio_js() + "\n" + rta_ui_listening_home_js() + "\n" + rta_ui_listening_library_js() + "\n" + rta_ui_library_artwork_js() + "\n" + rta_ui_core_script() + "\n" + rta_ui_mobile_remote_js();
     return script.c_str();
 }
 
 } // namespace rta::net
+

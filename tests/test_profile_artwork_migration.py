@@ -7,20 +7,33 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from project_test_temp import project_temp_root, require_safe_output, short_test_directory
 
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--probe',type=Path,required=True)
     parser.add_argument('--evidence-dir',type=Path)
     args=parser.parse_args()
-    root=(args.evidence_dir or Path(tempfile.mkdtemp(prefix='rlplayer-profile-artwork-'))).resolve()
+    evidence_dir = args.evidence_dir
+    if evidence_dir is None:
+        evidence_base = project_temp_root().with_name('build-test-evidence')
+        evidence_base.mkdir(exist_ok=True)
+        evidence_dir = Path(tempfile.mkdtemp(prefix='artwork-', dir=evidence_base))
+    root = require_safe_output(evidence_dir, "--evidence-dir")
     root.mkdir(parents=True,exist_ok=True)
     # Evidence roots supplied by the release runner can be deep; the fixture
     # itself contains version backups plus SHA-named blobs. Keep a unique short
     # private runtime so the gate does not depend on global LongPaths settings.
-    runtime=Path(tempfile.mkdtemp(prefix='rlpam-',dir=Path(tempfile.gettempdir()).anchor))
+    with short_test_directory("rlpam-") as runtime:
+        return run_migration(args, root, Path(runtime))
+
+
+def run_migration(args, root, runtime):
     fixture=runtime/'fixture'
     (root/'runtime.json').write_text(json.dumps({'fixture':str(fixture)}),encoding='utf8')
     env={**os.environ,'RTA_NO_DEVICE':'1','RTA_NET_TESTS':'0'}

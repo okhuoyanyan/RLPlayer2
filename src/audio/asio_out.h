@@ -37,6 +37,8 @@
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <functional>
 #include "dsp/dop.h"
 #include "pcm_dump.h"
@@ -124,6 +126,20 @@ inline const char* asio_sample_type_name(ASIOSampleType t) {
 //   8 个样本才占 1 字节 ⟹ 字节数 = bufferSize / 8。
 //   本机 AudioByte 实测：DSD 模式报 32768，而双缓冲相距只有 4096 字节（VirtualQuery 与逐级试写都证实），
 //   按 32768 字节写会立刻访问冲突 —— 这就是 StackOverflow 52774883 里 DSD "heap corruption" 的同一个坑。
+inline int asio_cd_pcm_bits(ASIOSampleType type) {
+    switch (type) {
+        case ASIOSTInt16LSB: return 16;
+        case ASIOSTInt24LSB: return 24;
+        case ASIOSTInt32LSB: case ASIOSTFloat32LSB: return 32;
+        default: return 0;
+    }
+}
+
+inline int asio_exact_pcm_bits(ASIOSampleType type) {
+    if (type == ASIOSTFloat32LSB) return 24;
+    return asio_cd_pcm_bits(type);
+}
+
 inline long asio_dsd_bytes_per_buffer(long bufferSize) {
     const long b = bufferSize / 8;
     return b > 0 ? b : 1;
@@ -440,8 +456,9 @@ public:
     // sysHandle: 部分驱动的 init() 需要一个有效 HWND；diagNopCallback: 诊断用，回调里不写缓冲
     bool open(const std::string& clsidStr, ASIOSampleRate rate, int wantChannels, int srcBits,
               std::string& err, void* sysHandle = nullptr, bool diagNopCallback = false,
-              double bufferMs = 100.0) {
+              double bufferMs = 100.0, bool cdPcm = false, bool exactPcm = false) {
         close();
+        cdPcm_ = cdPcm;
         rate_ = rate;
         wantCh_ = wantChannels;
         bufferMs_ = bufferMs > 0.0 ? bufferMs : 100.0;
@@ -458,7 +475,11 @@ public:
             err = std::string("CoCreateInstance 失败 ") + b;
             return false;
         }
-        if (!drv_->init(sysHandle)) { err = "IASIO::init 返回 false"; free_drv(); return false; }
+        if (!((cdPcm_ || exactPcm) ? asio_guarded_init(drv_, sysHandle) : drv_->init(sysHandle))) {
+            err = "IASIO::init 返回 false";
+            free_drv();
+            return false;
+        }
 
         char nm[64] = {0};
         drv_->getDriverName(nm);
@@ -468,6 +489,7 @@ public:
         if (drv_->getChannels(&inCh, &outCh) != ASE_OK) { err = "getChannels 失败"; free_drv(); return false; }
         inCh_ = inCh; outCh_ = outCh;
         if (outCh_ <= 0) { err = "驱动没有输出声道"; free_drv(); return false; }
+        if (cdPcm_ && outCh_ < 2) { err = "ASIO 驱动没有双声道输出"; free_drv(); return false; }
         ch_ = (wantCh_ > 0 && wantCh_ <= outCh_) ? wantCh_ : (int)outCh_;
 
         long mn = 0, mx = 0, pref = 0, gran = 0;
@@ -475,13 +497,23 @@ public:
         minBuf_ = mn; maxBuf_ = mx; prefBuf_ = pref; granBuf_ = gran;
         bufSize_ = asio_pick_buffer_size(mn, mx, pref, gran, rate_, bufferMs_);
 
-        const ASIOError cr = drv_->canSampleRate(rate_);
+        auto cr = drv_->canSampleRate(rate_);
+        if (cdPcm_ && cr != ASE_OK && rate_ == 44100.0 && drv_->canSampleRate(48000.0) == ASE_OK) {
+            rate_ = 48000.0;
+            cr = ASE_OK;
+            bufSize_ = asio_pick_buffer_size(mn, mx, pref, gran, rate_, bufferMs_);
+        }
         if (cr != ASE_OK) {
             char b[128];
             std::snprintf(b, sizeof(b), "驱动不接受 %u Hz（canSampleRate=0x%lx）", (unsigned)rate_, (unsigned long)cr);
             err = b; free_drv(); return false;
         }
         if (drv_->setSampleRate(rate_) != ASE_OK) { err = "setSampleRate 失败"; free_drv(); return false; }
+        if ((cdPcm_ || exactPcm) && std::abs(sample_rate_readback() - rate_) > 0.5) {
+            err = cdPcm_ ? "ASIO 驱动无法确认 CD 所用的采样率" : "ASIO 驱动无法确认 RLNet 所请求的采样率";
+            free_drv();
+            return false;
+        }
 
         // 时钟源：有的驱动在 start() 里假定已经选好时钟，没选就解引用空指针
         // 不主动改时钟源：getClockSources/setClockSource 在部分驱动上会打断流
@@ -494,7 +526,14 @@ public:
             ASIOChannelInfo ci{};
             ci.channel = c;
             ci.isInput = ASIOFalse;
-            if (drv_->getChannelInfo(&ci) == ASE_OK) {
+            const auto info = (cdPcm_ || exactPcm) ? asio_guarded_channel_info(drv_, &ci) : drv_->getChannelInfo(&ci);
+            if ((cdPcm_ && (info != ASE_OK || !asio_cd_pcm_bits(ci.type))) ||
+                (exactPcm && (info != ASE_OK || asio_exact_pcm_bits(ci.type) < srcBits_))) {
+                err = "ASIO 输出声道 " + std::to_string(c + 1) + " 的 PCM 格式不可用";
+                free_drv();
+                return false;
+            }
+            if (info == ASE_OK) {
                 types_[(size_t)c] = ci.type;
                 chNames_[(size_t)c] = std::string(ci.name, strnlen(ci.name, 32));
             }
@@ -524,7 +563,7 @@ public:
 
         {
             std::string attempts;
-            const long used = create_buffers_resilient(bufSize_, attempts);
+            const long used = cdPcm_ ? create_cd_buffers(attempts) : create_buffers_resilient(bufSize_, attempts);
             if (used == 0) {
                 err = "createBuffers 失败（尝试 " + attempts + "）";
                 free_drv();
@@ -532,6 +571,7 @@ public:
             }
         }
         buffersCreated_ = true;
+        if (cdPcm_ && !cd_buffers_present()) { err = "ASIO 未提供完整的双声道双缓冲"; return false; }
         // 环形缓冲必须装得下至少 4 个驱动周期：高码率下 100 ms 的 ASIO 缓冲可能远大于
         // 旧的固定 65536 帧，否则「回调一次要 262144 字节、环里只有 65536」会永远喂不满。
         ringFrames_ = std::max<size_t>(kRingFrames, (size_t)bufSize_ * 4);
@@ -826,7 +866,8 @@ public:
         attempts.clear();
         for (long v : tries) {
             for (auto& b : bufs_) b.isInput = ASIOFalse;
-            const ASIOError e = asio_guarded_create_buffers(drv_, bufs_.data(), (long)ch_, v, &cb_);
+            auto* callbacks = cdPcm_ ? next_cd_callbacks() : &cb_;
+            const ASIOError e = asio_guarded_create_buffers(drv_, bufs_.data(), (long)ch_, v, callbacks);
             if (!attempts.empty()) attempts += ", ";
             attempts += std::to_string(v) + ":" + std::to_string((long)e);
             if (e == ASE_OK) { bufSize_ = v; return v; }
@@ -835,7 +876,13 @@ public:
     }
     bool start(std::string& err) {
         if (!drv_ || !buffersCreated_) { err = "驱动未打开"; return false; }
-        g_inst = this;
+        if (cdPcm_) {
+            auto& dispatch = cd_dispatch();
+            std::lock_guard lock(dispatch.mutex);
+            if (dispatch.owner && dispatch.owner != this) { err = "ASIO 已有尚未关闭的 CD 会话"; return false; }
+            dispatch.owner = this;
+            cdMayHaveAudio_ = true;
+        } else g_inst = this;
         const ASIOError sr = asio_guarded_start(drv_);
         if (sr != ASE_OK) {
             err = (sr == ASE_NotPresent)
@@ -860,6 +907,54 @@ public:
         dsdMode_ = false;
         if (g_inst == this) g_inst = nullptr;
     }
+    bool stop_cd_pcm(std::string& err) {
+        if (!drv_ || !cdPcm_) return true;
+        {
+            auto& dispatch = cd_dispatch();
+            std::lock_guard lock(dispatch.mutex);
+            if (dispatch.owner == this) dispatch.owner = nullptr;
+        }
+        if (cdMayHaveAudio_) {
+            const auto result = asio_guarded_stop(drv_);
+            if (result != ASE_OK) {
+                err = "ASIO 驱动未确认 CD 音频已停止（stop=" + std::to_string(result) + "）";
+                return false;
+            }
+            cdMayHaveAudio_ = false;
+            started_ = false;
+        }
+        return true;
+    }
+
+    bool reset_cd_pcm(std::string& err) {
+        if (!drv_ || !cdPcm_ || cdMayHaveAudio_) { err = "ASIO CD 音频流必须先停止"; return false; }
+        if (!dispose_cd_buffers(err)) return false;
+        std::string attempts;
+        if (!create_cd_buffers(attempts)) { err = "无法重建 ASIO CD 缓冲（" + attempts + "）"; return false; }
+        buffersCreated_ = true;
+        if (!cd_buffers_present()) { err = "ASIO 未重新提供完整的双声道双缓冲"; return false; }
+        {
+            std::lock_guard lock(mx_);
+            ringFrames_ = std::max<size_t>(kRingFrames, (size_t)bufSize_ * 4);
+            ring_.resize(ringFrames_ * (size_t)ch_);
+            ringR_ = ringW_ = ringCount_ = 0;
+            reset_completion_state();
+        }
+        return true;
+    }
+
+    bool close_cd_pcm(std::string& err) {
+        if (!stop_cd_pcm(err) || !dispose_cd_buffers(err)) return false;
+        free_drv();
+        return true;
+    }
+
+    size_t cd_pending_frames() const {
+        std::lock_guard lock(mx_);
+        return ringCount_ + inFlightUnits_[0] + inFlightUnits_[1];
+    }
+
+    unsigned cd_sample_rate() const { return static_cast<unsigned>(rate_); }
     // 推交错 int32；返回实际接收帧数
     size_t push(const int32_t* pcm, size_t frames, bool final = false) {
         detail::pcm_dump("asio", pcm, frames * (size_t)ch_, srcBits_);   // 取证（默认关闭）
@@ -933,6 +1028,71 @@ private:
         f.formatType = kASIOPCMFormat;
         (void)asio_guarded_future(drv_, kAsioSetIoFormat, &f);
     }
+    // ASIO exposes only function pointers, with no user data. CD uses a
+    // different immutable callback table on every buffer registration, so
+    // a late callback from the previous registration cannot touch new PCM.
+    // Reuse of a slot relies on the driver's successful disposeBuffers.
+    static constexpr size_t cdCallbackSlots = 128;
+    struct CdDispatch {
+        std::mutex mutex;
+        AsioDriver* owner = nullptr;
+        size_t nextSlot = 0;
+    };
+    static CdDispatch& cd_dispatch() {
+        static auto& dispatch = *new CdDispatch;
+        return dispatch;
+    }
+    template<size_t slot>
+    static void cd_buffer_switch(long index, ASIOBool) {
+        auto& dispatch = cd_dispatch();
+        std::lock_guard lock(dispatch.mutex);
+        if (dispatch.owner && dispatch.owner->cdCallbackSlot_ == slot)
+            dispatch.owner->on_buffer(index);
+    }
+    template<size_t slot>
+    static ASIOTime* cd_buffer_switch_time(ASIOTime* time, long index, ASIOBool direct) {
+        cd_buffer_switch<slot>(index, direct);
+        return time;
+    }
+    template<size_t... slots>
+    static auto cd_callback_tables(std::index_sequence<slots...>) {
+        return std::array<ASIOCallbacks, sizeof...(slots)>{{
+            {&cd_buffer_switch<slots>, &s_rate_changed, &s_message, &cd_buffer_switch_time<slots>}...
+        }};
+    }
+    ASIOCallbacks* next_cd_callbacks() {
+        static auto& tables = *new auto(cd_callback_tables(std::make_index_sequence<cdCallbackSlots>{}));
+        auto& dispatch = cd_dispatch();
+        std::lock_guard lock(dispatch.mutex);
+        cdCallbackSlot_ = dispatch.nextSlot++ % cdCallbackSlots;
+        for (auto& buffer : bufs_) buffer.buffers[0] = buffer.buffers[1] = nullptr;
+        return &tables[cdCallbackSlot_];
+    }
+    bool cd_buffers_present() const {
+        return std::all_of(bufs_.begin(), bufs_.end(), [](const auto& info) {
+            return info.buffers[0] && info.buffers[1];
+        });
+    }
+    long create_cd_buffers(std::string& attempts) {
+        const auto period = create_buffers_resilient(bufSize_, attempts);
+        if (period) {
+            for (size_t channel = 0; channel < bufs_.size(); ++channel)
+                for (auto* buffer : bufs_[channel].buffers)
+                    if (buffer) asio_write_silence(buffer, (size_t)period, types_[channel]);
+        }
+        return period;
+    }
+    bool dispose_cd_buffers(std::string& err) {
+        if (!drv_ || !cdPcm_ || !buffersCreated_) return true;
+        const auto result = asio_guarded_dispose(drv_);
+        if (result != ASE_OK) {
+            err = "ASIO 驱动未确认旧 CD 缓冲已释放（disposeBuffers=" + std::to_string(result) + "）";
+            return false;
+        }
+        buffersCreated_ = false;
+        return true;
+    }
+
     static AsioDriver* g_inst;
     static void s_buffer_switch(long idx, ASIOBool direct) { if (g_inst) g_inst->on_buffer(idx); }
     // ! 必须把 params 原样返回：ASIO 2.x 的驱动会把返回值当时间戳继续用，
@@ -1133,6 +1293,8 @@ private:
     std::vector<ASIOSampleType> types_;
     std::vector<std::string> chNames_;
     bool buffersCreated_ = false, started_ = false, outReadySupported_ = false;
+    bool cdPcm_ = false, cdMayHaveAudio_ = false;
+    size_t cdCallbackSlot_ = 0;
 
     mutable std::mutex mx_;
     std::vector<int32_t> ring_;
@@ -1187,6 +1349,7 @@ public:
         drainState_="complete";return true;
     }
     bool failed()const{return fatal_;}
+    bool started()const{return started_;}
     const std::string& last_error()const{return err_;}
     const std::string& drain_state()const{return drainState_;}
     size_t accepted_frames()const{return accepted_;}
