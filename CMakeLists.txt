@@ -45,7 +45,7 @@ if(CMAKE_HOST_WIN32)
     endif()
   endforeach()
 endif()
-project(RLPlayer LANGUAGES CXX)
+project(RLPlayer LANGUAGES C CXX)
 
 # ---------------- 分发兼容性基线（2026-10-21 事故：-march=znver5 在 5900X 上 0xC000001D） ----------------
 # RTA_ARCH 默认 x86-64-v2（2009 年以后的 x86-64 都能跑），绝不把 AVX-512 带进分发版。
@@ -264,9 +264,11 @@ target_link_libraries(aidecode PRIVATE rtadsp)
 
 # ---------------- 网页播放器 ----------------
 # dbghelp:崩溃转储(crash_dump.h,SetUnhandledExceptionFilter + MiniDumpWriteDump)
+add_subdirectory(third_party/flac)
+add_subdirectory(third_party/lame)
 add_executable(rtaweb tools/rtaweb.cpp)
 # iphlpapi: /api/naa/discover 通过 tools/naa_discover.h 枚举本机网卡（自动选网段）
-target_link_libraries(rtaweb PRIVATE rtadsp ws2_32 winmm avrt dbghelp iphlpapi winhttp bcrypt crypt32 windowscodecs ole32 oleaut32 powrprof pdh)
+target_link_libraries(rtaweb PRIVATE rtadsp rl_flac rl_lame ws2_32 winmm avrt dbghelp iphlpapi winhttp bcrypt crypt32 windowscodecs ole32 oleaut32 powrprof pdh)
 
 # ---------------- NAA 端点发现（2026-10-24 用户要求彻底删除）----------------
 # 为什么删：数播的 NAA 只认 HQPlayer 私有握手（服务端先发 16 字节挑战，客户端要用未公开
@@ -1857,3 +1859,12 @@ add_executable(test_render_eof340 tests/test_render_eof340.cpp)
 target_link_libraries(test_render_eof340 PRIVATE rtadsp ole32 uuid advapi32)
 add_test(NAME render_eof340 COMMAND test_render_eof340)
 set_tests_properties(render_eof340 PROPERTIES TIMEOUT 120)
+
+add_executable(test_audio_convert tests/test_audio_convert.cpp)
+target_link_libraries(test_audio_convert PRIVATE rtadsp rl_flac rl_lame ole32 uuid advapi32)
+add_test(NAME audio_convert COMMAND test_audio_convert)
+set_tests_properties(audio_convert PROPERTIES TIMEOUT 120)
+
+add_test(NAME offline_preset_and_convert COMMAND "${Python3_EXECUTABLE}"
+  "${CMAKE_SOURCE_DIR}/tests/test_offline_preset_and_convert.py" "$<TARGET_FILE:rtaweb>")
+set_tests_properties(offline_preset_and_convert PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)

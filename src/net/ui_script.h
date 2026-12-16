@@ -4317,6 +4317,9 @@ function showTrackMenu(x, y, tk) {
   // 2026-10-28：模块总开关关掉 ⟹ 这个入口也不给（否则"模块已关"却还能点开分析，语义不成立）
   if (ANL.master) item('查看分析（动态/音质/无损性）', function () { openHealthModal(tk.path); });
   item('对比版本…', function () { openCompareModal(tk.path); });
+  if (tk && tk.path && !/^(https?:|cda:|@)/i.test(String(tk.path))) {
+    item('格式转换…', function () { openConvertModal(tk); });
+  }
   // #2（2026-10-27 用户 261026-09）：原来的「加入播放列表…」菜单项已随播放列表 UI 一起撤掉
   //（播放队列 / 播放列表重复，只留队列；要留存就用队列页的「保存为歌单」）。
   document.body.appendChild(m);
@@ -12430,6 +12433,317 @@ function openQualityModal(path) {
 }
 
 // ---- 版本对比：多选同目录下的音频文件 → 对比页 ----
+var _cvTimer = 0;
+function cvStopPoll() {
+  if (_cvTimer) { clearInterval(_cvTimer); _cvTimer = 0; }
+}
+function openConvertModal(tk) {
+  if (!tk || !tk.path) { toast('没有可转换的曲目'); return; }
+  cvStopPoll();
+  var srcPath = String(tk.path || '');
+  var cs = Number(tk.cs), ce = Number(tk.ce);
+  var hasCue = Number.isFinite(cs) && cs >= 0;
+  var srcDir = srcPath.replace(/[\\\/][^\\\/]*$/, '');
+  var savedDir = '';
+  try { savedDir = localStorage.getItem('rl_conv_outdir') || ''; } catch (e) {}
+  var initDir = savedDir || srcDir;
+  var stem = String(srcPath.replace(/^.*[\\\/]/, '')).replace(/\.[^.]+$/, '') || 'converted';
+  var filtOpts = '<option value=auto>' + esc(t('自动（推荐滤波）')) + '</option>';
+  if (D('sFilt') && D('sFilt').innerHTML) {
+    Array.prototype.forEach.call(D('sFilt').options || [], function (o) {
+      if (o.value && o.value !== 'auto') filtOpts += '<option value="' + esc(o.value) + '">' + esc(o.textContent) + '</option>';
+    });
+  }
+
+  var html =
+    '<div class=cvSrc id=cvSrcInfo>' + esc(srcPath.replace(/^.*[\\\/]/, '')) +
+      (hasCue ? (' · CUE ' + fmt(cs) + (Number.isFinite(ce) && ce > cs ? ('–' + fmt(ce)) : '')) : '') +
+      ' <span class=hint>(' + esc(t('正在读取音频信息…')) + ')</span></div>' +
+    '<div class=cvGrid>' +
+      '<div class=cvField><label for=cvFmt>' + esc(t('输出格式')) + '</label><select id=cvFmt>' +
+        '<option value=wav>WAV（无损未压缩 PCM）</option>' +
+        '<option value=flac>FLAC（无损压缩 · ≤655.35 kHz）</option>' +
+        '<option value=mp3>MP3（有损便携 · LAME）</option>' +
+        '<option value=dsf>DSF（1-bit DSD · 支持 DSD64–DSD1024）</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvPcmRateBox><label for=cvPcmRate>' + esc(t('目标采样率')) + '</label><select id=cvPcmRate>' +
+        '<option value=0>保持源采样率</option>' +
+        '<option value=44100>44100 Hz (44.1 kHz)</option>' +
+        '<option value=48000>48000 Hz (48 kHz)</option>' +
+        '<option value=88200>88200 Hz</option>' +
+        '<option value=96000>96000 Hz</option>' +
+        '<option value=176400>176400 Hz</option>' +
+        '<option value=192000>192000 Hz</option>' +
+        '<option value=352800>352800 Hz (DXD)</option>' +
+        '<option value=384000>384000 Hz</option>' +
+        '<option value=705600>705600 Hz</option>' +
+        '<option value=768000>768000 Hz</option>' +
+        '<option value=1411200>1411200 Hz (PCM1411)</option>' +
+        '<option value=1536000>1536000 Hz (PCM1536)</option>' +
+        '<option value=1764000>1764000 Hz (PCM1764)</option>' +
+        '<option value=custom>自定义采样率 (Hz)…</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvCustomRateBox style="display:none"><label for=cvCustomRate>' + esc(t('自定义采样率 (Hz)')) + '</label>' +
+        '<input id=cvCustomRate type=number min=8000 max=3072000 step=100 value=1736000 placeholder="8000 ~ 3072000"></div>' +
+      '<div class=cvField id=cvDsdRateBox style="display:none"><label for=cvDsdRate>' + esc(t('DSD 倍率')) + '</label><select id=cvDsdRate>' +
+        '<option value=64>DSD64 (2.8224 MHz)</option>' +
+        '<option value=128>DSD128 (5.6448 MHz)</option>' +
+        '<option value=256 selected>DSD256 (11.2896 MHz)</option>' +
+        '<option value=512>DSD512 (22.5792 MHz)</option>' +
+        '<option value=1024>DSD1024 (45.1584 MHz)</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvBitsBox><label for=cvBits>' + esc(t('输出位深')) + '</label><select id=cvBits>' +
+        '<option value=24 selected>24 bit 整数（推荐）</option>' +
+        '<option value=16>16 bit 整数（CD）</option>' +
+        '<option value=32>32 bit 整数</option>' +
+        '<option value=32f>32 bit IEEE 浮点</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvFlacLvlBox style="display:none"><label for=cvFlacLvl>' + esc(t('FLAC 压缩级别')) + '</label><select id=cvFlacLvl>' +
+        '<option value=5 selected>5 · 标准平衡（默认）</option>' +
+        '<option value=8>8 · 最高压缩率</option>' +
+        '<option value=0>0 · 最快编码</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvMp3QBox style="display:none"><label for=cvMp3Q>' + esc(t('MP3 码率质量')) + '</label><select id=cvMp3Q>' +
+        '<option value=cbr320 selected>320 kbps CBR（最高固定码率）</option>' +
+        '<option value=vbr0>VBR V0（极高动态码率）</option>' +
+        '<option value=cbr256>256 kbps CBR</option>' +
+        '<option value=vbr2>VBR V2（标准高质量）</option>' +
+        '<option value=cbr192>192 kbps CBR</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvDsdBaseBox style="display:none"><label for=cvDsdBase>' + esc(t('DSD 基准采样族')) + '</label><select id=cvDsdBase>' +
+        '<option value=44100 selected>44.1 kHz 族（SACD 标准 · 45.1584M@1024）</option>' +
+        '<option value=48000>48 kHz 族（DSDx48 · 49.152M@1024）</option>' +
+      '</select></div>' +
+      '<div class=cvField id=cvModBox style="display:none"><label for=cvModFam>' + esc(t('SDM 调制器与阶数')) + '</label>' +
+        '<div class=cvRow><select id=cvModFam style="flex:1">' +
+          '<option value=dsd selected>DSD 标准 (Butterworth)</option>' +
+          '<option value=ec>EC 误差反馈扩展消除</option>' +
+          '<option value=chebyshev>Chebyshev</option>' +
+          '<option value=ahm>AHM</option>' +
+        '</select><select id=cvModOrd style="width:82px">' +
+          '<option value=5 selected>5 阶</option><option value=7>7 阶</option>' +
+        '</select></div></div>' +
+      '<div class=cvField><label for=cvFilt>' + esc(t('升频滤波器')) + '</label><select id=cvFilt>' + filtOpts + '</select></div>' +
+      '<div class=cvField id=cvShaperBox><label for=cvShaper>' + esc(t('抖动 / 噪声整形')) + '</label><select id=cvShaper>' +
+        '<option value=auto selected>自动（按目标率与位深推荐）</option>' +
+        '<option value=NS9>NS9</option><option value=LNS15>LNS15</option>' +
+        '<option value=TPDF>TPDF</option><option value=RPDF>RPDF</option>' +
+        '<option value=shaped>Shaped</option><option value=none>无抖动（直接舍入）</option>' +
+      '</select></div>' +
+      '<div class="cvField wide"><label for=cvOutDir>' + esc(t('输出文件夹')) + '</label>' +
+        '<div class=cvRow><input id=cvOutDir type=text style="flex:1" value="' + esc(initDir) + '">' +
+        '<button type=button class=btn id=cvPickDir' + (WV ? '' : ' hidden') + '>' + esc(t('选择文件夹')) + '</button></div></div>' +
+      '<div class="cvField wide"><label for=cvOutName>' + esc(t('输出文件名（重名自动加序号保护，不会覆盖原文件）')) + '</label>' +
+        '<input id=cvOutName type=text value=""></div>' +
+    '</div>' +
+    '<div class=cvChks>' +
+      '<label><input type=checkbox id=cvIsp checked> ' + esc(t('过采样峰值保护 (ISP)')) + '</label>' +
+      '<label><input type=checkbox id=cvTags checked> ' + esc(t('保留元数据与封面')) + '</label>' +
+      '<label><input type=checkbox id=cvWb> ' + esc(t('套用当前调音台 PEQ / 声道增益')) + '</label>' +
+    '</div>' +
+    '<div class=cvBar><div class=cvFill id=cvFill></div></div>' +
+    '<div class=cvStatus id=cvMsg>' + esc(t('就绪：配置参数后点击「开始转换」')) + '</div>' +
+    '<div class=cvFoot>' +
+      '<button type=button class=btn id=cvOpenDir hidden>' + esc(t('打开所在文件夹')) + '</button>' +
+      '<button type=button class=btn id=cvClose>' + esc(t('关闭')) + '</button>' +
+      '<button type=button class="btn pri" id=cvStart>' + esc(t('开始转换')) + '</button>' +
+    '</div>';
+
+  openModal(t('格式转换'), html);
+
+  var nameDirty = false, runningJobId = '', finishedPath = '', probedRate = 0;
+  var fmtEl = D('cvFmt'), pcmRateEl = D('cvPcmRate'), customRateEl = D('cvCustomRate'),
+      dsdRateEl = D('cvDsdRate'), dsdBaseEl = D('cvDsdBase'), bitsEl = D('cvBits'),
+      mp3QEl = D('cvMp3Q'), outDirEl = D('cvOutDir'), outNameEl = D('cvOutName'),
+      startBtn = D('cvStart'), closeBtn = D('cvClose'), openDirBtn = D('cvOpenDir');
+
+  function effPcmRate() {
+    if (pcmRateEl.value === 'custom') return Math.max(8000, Math.min(3072000, Math.round(Number(customRateEl.value) || 0)));
+    return Number(pcmRateEl.value) || 0;
+  }
+  function updateSuggestedName() {
+    if (nameDirty) return;
+    var f = fmtEl.value, badge = '';
+    if (f === 'dsf') badge = 'DSD' + dsdRateEl.value;
+    else if (f === 'mp3') {
+      var qMap = { cbr320: 'MP3 320k', vbr0: 'MP3 V0', cbr256: 'MP3 256k', vbr2: 'MP3 V2', cbr192: 'MP3 192k' };
+      badge = qMap[mp3QEl.value] || 'MP3';
+    } else {
+      var r = effPcmRate() || probedRate;
+      var rTxt = r ? ((r % 1000 === 0) ? (r / 1000 + 'k') : ((r / 1000).toFixed(1) + 'k')) : '源率';
+      var bTxt = bitsEl.value === '32f' ? '32f' : (bitsEl.value + 'bit');
+      badge = f.toUpperCase() + ' ' + rTxt + ' ' + bTxt;
+    }
+    outNameEl.value = stem + ' [' + badge + '].' + f;
+  }
+  function syncVisibility() {
+    var f = fmtEl.value, isDsf = (f === 'dsf'), isMp3 = (f === 'mp3'), isFlac = (f === 'flac'), isWav = (f === 'wav');
+    D('cvPcmRateBox').style.display = isDsf ? 'none' : '';
+    D('cvCustomRateBox').style.display = (!isDsf && pcmRateEl.value === 'custom') ? '' : 'none';
+    D('cvDsdRateBox').style.display = isDsf ? '' : 'none';
+    D('cvDsdBaseBox').style.display = isDsf ? '' : 'none';
+    D('cvModBox').style.display = isDsf ? '' : 'none';
+    D('cvBitsBox').style.display = (isWav || isFlac) ? '' : 'none';
+    D('cvFlacLvlBox').style.display = isFlac ? '' : 'none';
+    D('cvMp3QBox').style.display = isMp3 ? '' : 'none';
+    D('cvShaperBox').style.display = (isWav || isFlac) ? '' : 'none';
+
+    Array.prototype.forEach.call(pcmRateEl.options, function (o) {
+      var rv = Number(o.value);
+      if (isMp3) {
+        o.hidden = (o.value === 'custom') || (rv > 48000);
+        if (o.value === '0') o.textContent = '自动对齐 (44.1 / 48 kHz)';
+      } else {
+        o.hidden = false;
+        o.disabled = isFlac && rv > 655350;
+        if (o.value === '0') o.textContent = '保持源采样率';
+      }
+    });
+    if (isMp3 && (pcmRateEl.value === 'custom' || Number(pcmRateEl.value) > 48000)) pcmRateEl.value = '0';
+    if (isFlac && pcmRateEl.value !== 'custom' && Number(pcmRateEl.value) > 655350) pcmRateEl.value = '0';
+    if (isFlac && (bitsEl.value === '32' || bitsEl.value === '32f')) bitsEl.value = '24';
+    Array.prototype.forEach.call(bitsEl.options, function (o) {
+      o.hidden = isFlac && (o.value === '32' || o.value === '32f');
+    });
+    D('cvCustomRateBox').style.display = (!isDsf && pcmRateEl.value === 'custom') ? '' : 'none';
+    updateSuggestedName();
+  }
+
+  fmtEl.onchange = syncVisibility;
+  pcmRateEl.onchange = syncVisibility;
+  customRateEl.oninput = updateSuggestedName;
+  dsdRateEl.onchange = updateSuggestedName;
+  bitsEl.onchange = updateSuggestedName;
+  mp3QEl.onchange = updateSuggestedName;
+  outNameEl.oninput = function () { nameDirty = true; };
+
+  window.rlReceiveConvertFolder = function (path) {
+    if (outDirEl && outDirEl.isConnected && path) {
+      outDirEl.value = path;
+      try { localStorage.setItem('rl_conv_outdir', path); } catch (e) {}
+    }
+  };
+  if (D('cvPickDir')) D('cvPickDir').onclick = function () { wcmd('pick-convert-folder'); };
+
+  apiRaw('/api/convert/probe?file=' + encodeURIComponent(srcPath) +
+         (hasCue ? ('&cs=' + encodeURIComponent(cs) + '&ce=' + encodeURIComponent(ce)) : '')).then(function (j) {
+    if (!D('cvSrcInfo') || !j) return;
+    if (!j.ok) { D('cvSrcInfo').innerHTML = esc(srcPath) + ' <span style="color:#f87171">(' + esc(j.error || '') + ')</span>'; return; }
+    probedRate = Number(j.sampleRate) || 0;
+    var rateStr = probedRate >= 1000000 ? ((probedRate / 1000000).toFixed(4) + ' MHz') : (probedRate ? (probedRate + ' Hz') : '?');
+    var info = (j.title ? (j.title + (j.artist ? (' - ' + j.artist) : '')) : srcPath.replace(/^.*[\\\/]/, '')) +
+               ' · ' + String(j.codec || '').toUpperCase() + ' · ' + rateStr + ' / ' + (j.bits || '?') + ' bit / ' +
+               (j.channels || 2) + 'ch' + (j.duration ? (' · ' + fmt(j.duration)) : '');
+    D('cvSrcInfo').textContent = info;
+    if (!outDirEl.value && j.outDir) outDirEl.value = j.outDir;
+    updateSuggestedName();
+  }).catch(function () {});
+
+  function setBusy(busy) {
+    startBtn.disabled = busy;
+    [fmtEl, pcmRateEl, customRateEl, dsdRateEl, dsdBaseEl, bitsEl, D('cvFlacLvl'), mp3QEl,
+     D('cvModFam'), D('cvModOrd'), D('cvFilt'), D('cvShaper'), outDirEl, outNameEl].forEach(function (el) {
+      if (el) el.disabled = busy;
+    });
+    if (D('cvPickDir')) D('cvPickDir').disabled = busy;
+    closeBtn.textContent = busy ? t('取消转换') : t('关闭');
+  }
+
+  function pollStatus(id) {
+    cvStopPoll();
+    _cvTimer = setInterval(function () {
+      if (!D('cvMsg')) { cvStopPoll(); return; }
+      apiRaw('/api/convert/status?id=' + encodeURIComponent(id)).then(function (st) {
+        if (!D('cvMsg') || !st || !st.ok) return;
+        var pct = Math.max(0, Math.min(100, Number(st.pct) || 0));
+        if (D('cvFill')) D('cvFill').style.width = pct.toFixed(1) + '%';
+        if (st.status === 'running') {
+          var spd = st.speed > 0 ? (' · ' + st.speed.toFixed(1) + '×') : '';
+          D('cvMsg').textContent = tf('正在转换 ({0}%{1}) · {2}', [pct.toFixed(0), spd, st.stage || '']);
+          return;
+        }
+        cvStopPoll();
+        runningJobId = '';
+        setBusy(false);
+        if (st.status === 'done') {
+          finishedPath = st.outPath || '';
+          var mb = st.outputBytes ? (' (' + (st.outputBytes / (1024 * 1024)).toFixed(2) + ' MB)') : '';
+          D('cvMsg').textContent = tf('转换完成：{0}{1}，耗时 {2}s', [finishedPath, mb, (Number(st.elapsedSec) || 0).toFixed(1)]);
+          if (openDirBtn) openDirBtn.hidden = !finishedPath;
+          toast('格式转换完成');
+        } else {
+          D('cvMsg').textContent = (st.status === 'cancelled' ? t('已取消转换') : tf('转换失败：{0}', [st.error || '未知错误']));
+        }
+      }).catch(function () {});
+    }, 250);
+  }
+
+  closeBtn.onclick = function () {
+    if (runningJobId) {
+      apiAct('/api/convert/cancel', 'id=' + encodeURIComponent(runningJobId)).catch(function () {});
+      D('cvMsg').textContent = t('正在取消…');
+      return;
+    }
+    cvStopPoll();
+    if (D('modal')) D('modal').classList.remove('on');
+  };
+  if (openDirBtn) {
+    openDirBtn.onclick = function () {
+      if (!finishedPath) return;
+      apiAct('/api/convert/openfolder', 'path=' + encodeURIComponent(finishedPath)).catch(function (e) { toast(e.message || '打开失败'); });
+    };
+  }
+  startBtn.onclick = function () {
+    var f = fmtEl.value;
+    var rateVal = f === 'dsf' ? 0 : effPcmRate();
+    if (f !== 'dsf' && pcmRateEl.value === 'custom' && (rateVal < 8000 || rateVal > 3072000)) {
+      D('cvMsg').textContent = t('自定义采样率须在 8000 ~ 3072000 Hz 之间');
+      return;
+    }
+    var outDir = outDirEl.value.trim();
+    if (outDir) { try { localStorage.setItem('rl_conv_outdir', outDir); } catch (e) {} }
+    var bVal = bitsEl.value;
+    var isFl = (f === 'wav' && bVal === '32f');
+    var bitsNum = (bVal === '32f' || bVal === '32') ? 32 : (bVal === '16' ? 16 : 24);
+    var body = new URLSearchParams({
+      file: srcPath,
+      cs: hasCue ? String(cs) : '-1',
+      ce: (hasCue && Number.isFinite(ce)) ? String(ce) : '-1',
+      format: f,
+      rate: String(rateVal),
+      dsd: dsdRateEl.value,
+      dsdbase: dsdBaseEl.value,
+      bits: String(bitsNum),
+      float: isFl ? '1' : '0',
+      flaclevel: D('cvFlacLvl').value,
+      mp3quality: mp3QEl.value,
+      filter: D('cvFilt').value,
+      shaper: D('cvShaper').value,
+      modfamily: D('cvModFam').value,
+      modorder: D('cvModOrd').value,
+      isp: D('cvIsp').checked ? '1' : '0',
+      tags: D('cvTags').checked ? '1' : '0',
+      applywb: D('cvWb').checked ? '1' : '0',
+      outdir: outDir,
+      outname: outNameEl.value.trim()
+    });
+    finishedPath = '';
+    if (openDirBtn) openDirBtn.hidden = true;
+    if (D('cvFill')) D('cvFill').style.width = '2%';
+    D('cvMsg').textContent = t('正在启动转换任务…');
+    setBusy(true);
+    apiAct('/api/convert/start', body.toString()).then(function (j) {
+      if (!j || !j.ok || !j.id) throw Error((j && j.error) || t('启动转换失败'));
+      runningJobId = j.id;
+      pollStatus(j.id);
+    }).catch(function (e) {
+      runningJobId = '';
+      setBusy(false);
+      D('cvMsg').textContent = e.message || t('启动转换失败');
+    });
+  };
+  syncVisibility();
+}
 function openCompareModal(path) {
   var dir = String(path || '').replace(/[\\\/][^\\\/]*$/, '');
   if (!dir) { toast('没有可对比的曲目'); return; }
@@ -14236,6 +14550,9 @@ function showQueueRowMenu(x, y, i) {
   }
   var f = (S.q && S.q.items) ? S.q.items[i] : '';
   item('\u25b6 立即播放', function () { var c = (S.q.cues || [])[i] || [-1, -1]; playPath(f, c[0], c[1], i); });
+  if (f && !/^(https?:|cda:|@)/i.test(String(f))) {
+    item('格式转换…', function () { var c = (S.q.cues || [])[i] || [-1, -1]; openConvertModal({ path: f, cs: c[0], ce: c[1] }); });
+  }
   item('\u00d7 从队列移除', function () { removeQueueItem(i); }, 'danger');
   document.body.appendChild(m);
   _activeCtxMenu = m;

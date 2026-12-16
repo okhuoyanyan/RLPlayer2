@@ -791,6 +791,21 @@ h += ".ctxitem.has-sub.open .ctxsub,.ctxitem.has-sub:hover .ctxsub{display:block
 h += ".ctxitem.has-sub.flip .ctxsub{left:auto;right:100%}";
 h += ".ctxsub .ctxitem{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
 h += ".ctxsub .ctxmuted{color:var(--mut2);cursor:default;font-size:11.5px}";
+h += ".cvSrc{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--field);font-size:12px;color:var(--txt);margin-bottom:10px;line-height:1.5}";
+h += ".cvGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}";
+h += ".cvField{display:flex;flex-direction:column;gap:4px;min-width:0}";
+h += ".cvField.wide{grid-column:1 / -1}";
+h += ".cvField label{font-size:11.5px;color:var(--mut)}";
+h += ".cvField select,.cvField input[type=text],.cvField input[type=number]{height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--txt);font-size:12.5px;outline:none;width:100%;box-sizing:border-box}";
+h += ".cvField select:focus,.cvField input:focus{border-color:var(--acc)}";
+h += ".cvRow{display:flex;gap:8px;align-items:center}";
+h += ".cvChks{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;font-size:12px;color:var(--txt)}";
+h += ".cvChks label{display:flex;align-items:center;gap:6px;cursor:pointer}";
+h += ".cvBar{height:6px;border-radius:99px;background:var(--field);border:1px solid var(--line);overflow:hidden;margin-top:10px}";
+h += ".cvFill{height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .16s linear}";
+h += ".cvStatus{font-size:12px;color:var(--mut);margin-top:6px;min-height:18px;word-break:break-all}";
+h += ".cvFoot{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:12px}";
+h += "@media (max-width:540px){.cvGrid{grid-template-columns:1fr}}";
     h += "#bpBadge.bp-direct{display:inline-flex;color:var(--bp-direct);border-color:currentColor;background:var(--hov)}";
     // 2026-10-30：第四态「链路逐位·源有损」。用中性的青蓝，不用黄色 —— 黄色是"出问题了"，
     // 而这一态恰恰说明链路没问题、只是源本身有损（mp3/aac）。染成警告色会继续误导用户。

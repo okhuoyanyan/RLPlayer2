@@ -178,9 +178,11 @@ inline std::string loop_request(const std::string& body) {
     if(current.position<s.start||current.position>=s.end)g_ps.seekReq.store(s.start/current.duration);
     return "{\"ok\":true,\"loop\":"+loop_json_locked()+'}';
 }
-inline std::string profiles_json_locked() {
+inline std::string profiles_json_locked(const std::string& warning = "") {
     if(!ensure_profiles_locked())return error(500,g_profiles.loadError);
-    return "{\"ok\":true,\"active\":\""+std::string(1,char('A'+g_profiles.active))+"\",\"slots\":"+profile_slots_json()+",\"loop\":"+loop_json_locked()+'}';
+    std::string out="{\"ok\":true,\"active\":\""+std::string(1,char('A'+g_profiles.active))+"\",\"slots\":"+profile_slots_json()+",\"loop\":"+loop_json_locked();
+    if(!warning.empty())out+=",\"warning\":\""+jesc(warning)+"\"";
+    return out+'}';
 }
 inline std::string eqpresets_json_locked() {
     if(!ensure_profiles_locked())return error(500,g_profiles.loadError);
@@ -210,6 +212,7 @@ inline std::string profile_request(const std::string& body, bool mobile_save = f
         f.erase("ifPeq");
     }
     for(const auto& [k,v]:f)if(!profile_key(k)&&k!="action"&&k!="id"&&k!="name"&&k!="peq"&&k!="eqId"&&k!="profile"&&k!="style"&&k!="position")return error(400,"配置组不接受此字段："+k);
+    std::string endpointWarning;
     const auto previous=g_profiles;const auto beforeAudio=snapshot_locked();const auto beforePeq=g_peq->settings();bool applied=false;
     if(action=="rename"){
         if(!valid_name(f["name"]))return error(400,"配置组名称不能为空或超过140字节");
@@ -259,7 +262,8 @@ inline std::string profile_request(const std::string& body, bool mobile_save = f
             target.eqId=eq.id;target.eqName=eq.name;
         }
         const auto snap=snapshot_locked();patch["expected_file"]=snap.file;patch["expected_revision"]=snap.revision;
-        const auto result=apply(form(patch),true,false);
+        const bool allowOffline=(action=="select")||(!beforeAudio.playing&&!f.count("backend")&&!f.count("device")&&!f.count("upnpdev"));
+        const auto result=apply(form(patch),true,false,allowOffline,&endpointWarning);
         if(!result_ok(result)){g_profiles=previous;return result;}
         applied=true;
         g_profiles.pendingSaved=false;
@@ -268,7 +272,7 @@ inline std::string profile_request(const std::string& body, bool mobile_save = f
         if(mobile_apply&&f.count("name"))target.name=f["name"];
     }
     if(!persist_profiles_locked()){g_profiles=previous;const bool restored=!applied||restore_audio_locked(beforeAudio,beforePeq);return error(500,restored?"配置组保存失败，已保留切换前配置":"配置组保存失败，播放配置回滚也失败，请停止后重新选择");}
-    return profiles_json_locked();
+    return profiles_json_locked(endpointWarning);
 }
 
 inline std::string eqpresets_request(const std::string& body) {

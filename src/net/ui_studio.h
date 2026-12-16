@@ -199,6 +199,7 @@ function rlStudioSelect(id){
  rlStudioSay(tf('已切换到 {0} 组',[id]));
  RL_STUDIO.instantSelect=true;
  return rlCompare.load(id,true).then(function(result){
+  if(result&&result.warning)rlStudioSay(tf('已切换到 {0} 组：{1}',[id,result.warning]),true);
   // 后台用服务端状态校准一次，不阻塞点击；失败时回滚到切换前的快照。
   setTimeout(function(){if(typeof rlConsole!=='undefined')rlConsole.refresh(true).then(function(st){
    if(st&&st.settings&&st.settings.volume!==undefined&&typeof S!=='undefined'&&!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked())){
@@ -261,7 +262,7 @@ function rlStudioPaintRouteDevice(sel,list,selected,backend){
   sel.innerHTML=h;
   var want=selected||'';
   if(want&&!Array.from(sel.options).some(function(o){return o.value===want;})){
-    sel.add(new Option(want,want));
+    sel.add(new Option(want+' '+t('（已断开或未就绪）'),want));
   }
   sel.value=want;
 }
@@ -519,10 +520,10 @@ function rlStudioPaintCompare(force){
   var nm=host.querySelector('[data-slot-name="'+id+'"]'),sm=host.querySelector('[data-slot-summary="'+id+'"]'),st=host.querySelector('[data-slot-state="'+id+'"]');
   if(nm)nm.textContent=rlStudioSlotName(slot,id);
   if(sm)sm.textContent=rlStudioSlotSummary(slot);
-  if(st)st.textContent=active?t(RL_STUDIO.pending||rlCompare.saving?'应用中…':rlCompare.error?'应用失败，保留当前组':'当前组 · 自动保存'):t('独立配置');
+  if(st)st.textContent=active?t(RL_STUDIO.pending||rlCompare.saving?'应用中…':rlCompare.error?'应用失败，保留当前组':rlCompare.warning?'已切换 · 设备未就绪':'当前组 · 自动保存'):t('独立配置');
   rlStudioPaintSlotKnob(id,rlStudioSlotVolume(slot,id),active&&rawLocked);
  });
- var text=rlCompare.activeId?tf('当前组 {0}',[rlCompare.activeId]):t('正在读取当前组…');if(rlCompare.error)text+=' · '+rlCompare.error;rlSetText('rlStudioCompareState',text);RL_STUDIO.selected=rlCompare.activeId||'A';
+ var text=rlCompare.activeId?tf('当前组 {0}',[rlCompare.activeId]):t('正在读取当前组…');if(rlCompare.error)text+=' · '+rlCompare.error;else if(rlCompare.warning)text+=' · '+rlCompare.warning;rlSetText('rlStudioCompareState',text);RL_STUDIO.selected=rlCompare.activeId||'A';
 }
 function rlStudioQuickEq(){
  var sel=D('rlStudioQuickEq');if(!sel)return;

@@ -101,7 +101,7 @@ var rlWorkbenchQueue={tail:Promise.resolve(),pending:0,active:null,run:function(
   return next.finally(function(){self.pending--;if(self.active===token)self.active=null;});
 }};
 var rlCompare = {
-  slots:[],activeId:'',loop:{enabled:false,start:0,end:0,file:''},saving:false,parameterSaving:false,error:'',listeners:[],read:null,generation:0,migrationRead:null,
+  slots:[],activeId:'',loop:{enabled:false,start:0,end:0,file:''},saving:false,parameterSaving:false,error:'',warning:'',listeners:[],read:null,generation:0,migrationRead:null,
   storageKey:'rlplayer-comparison-v1',legacy:null,migrationAttempted:false,
   keys:['filter','filterNx','rate','rateFamilyPolicy','dsd','dsdnative','directsdm','shaper','dacbits','crossfeed','crossfeed_freq','crossfeed_level','twostage',
     'taps','atten','transition','phase','modorder','modfamily','modcut','moddith','oobgain','ahmbits',
@@ -154,11 +154,14 @@ var rlCompare = {
     var self=this;
     if(!ensurePlaybackSettings())return Promise.reject(Error(t('正在读取播放设置，请稍候')));
     if(self.saving||self.migrationRead||rlConsole.busy)return Promise.reject(Error(t('正在切换，请稍候')));
-    var lease=patch.action==='rename'?null:rlSettingsFence.begin(patch);self.parameterSaving=!!lease;self.saving=true;self.error='';self.notify();
+    var lease=patch.action==='rename'?null:rlSettingsFence.begin(patch);self.parameterSaving=!!lease;self.saving=true;self.error='';self.warning='';self.notify();
+    var warning='';
     return (lease?lease.ready:Promise.resolve()).then(function(){return apiAct('/api/workbench/profile',self.form(patch).toString(),lease);}).then(function(j){
-      if(!j||!j.ok)throw Error(j&&j.error||t('切换失败'));return self.readServer();
-    }).then(function(){if(synchronize!==false)return rlConsole.refresh(true).then(function(s){return loadSettings().then(function(){_capsCache=null;return s;});});return self.slots;})
-      .catch(function(e){self.error=e.message||t('切换失败');return self.readServer().catch(function(){}).then(function(){return rlConsole.refresh(true).catch(function(){});}).then(function(){self.error=e.message||t('切换失败');throw e;});})
+      if(!j||!j.ok)throw Error(j&&j.error||t('切换失败'));
+      warning=String(j.warning||'');
+      return self.readServer();
+    }).then(function(){self.warning=warning;self.notify();if(synchronize!==false)return rlConsole.refresh(true).then(function(s){return loadSettings().then(function(){_capsCache=null;return s;});});return {slots:self.slots,warning:warning};})
+      .catch(function(e){self.error=e.message||t('切换失败');self.warning='';return self.readServer().catch(function(){}).then(function(){return rlConsole.refresh(true).catch(function(){});}).then(function(){self.error=e.message||t('切换失败');throw e;});})
       .finally(function(){rlSettingsFence.end(lease);self.parameterSaving=false;self.saving=false;self.notify();});
   },
   load:function(id,fast){if(!['A','B','C','D'].includes(id))return Promise.reject(Error(t('未知的对比配置')));return this.mutate({action:'select',id:id},fast===true?false:undefined);},
@@ -209,11 +212,19 @@ function rlOpenInlineLibrary() {
   D('rlLibraryPath').focus();
 }
 if(window.chrome&&window.chrome.webview)window.chrome.webview.addEventListener('message',function(e){
+  if(typeof e.data!=='string')return;
   var prefix='music-folder:';
-  if(typeof e.data!=='string'||e.data.indexOf(prefix)!==0)return;
-  var field=D('rlLibraryPath'),path=e.data.slice(prefix.length);
-  if(field&&field.isConnected&&path){field.value=path;field.focus();}
-  else if(typeof rlReceiveMusicFolder==='function')rlReceiveMusicFolder(path);
+  if(e.data.indexOf(prefix)===0){
+    var field=D('rlLibraryPath'),path=e.data.slice(prefix.length);
+    if(field&&field.isConnected&&path){field.value=path;field.focus();}
+    else if(typeof rlReceiveMusicFolder==='function')rlReceiveMusicFolder(path);
+    return;
+  }
+  var cvPrefix='convert-folder:';
+  if(e.data.indexOf(cvPrefix)===0){
+    var cpath=e.data.slice(cvPrefix.length);
+    if(typeof window.rlReceiveConvertFolder==='function')window.rlReceiveConvertFolder(cpath);
+  }
 });
 
 )WORKBENCH";

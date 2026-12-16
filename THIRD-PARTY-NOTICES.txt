@@ -99,6 +99,15 @@ https://github.com/FFmpeg/FFmpeg
 Preserved upstream notices, originals and adapted headers are provided in
 third-party/audio-images/. The combined player is GPL-3.0-or-later.
 
+8. libFLAC & LAME (libmp3lame) (RLPlayer 3.6.18)
+--------------------------------------------------------------------------------
+  * libFLAC 1.5.0: Copyright (c) Xiph.Org Foundation and contributors,
+    BSD-3-Clause license (see third_party/flac/COPYING.Xiph).
+    https://xiph.org/flac/
+  * LAME (libmp3lame): LGPL-2.0-or-later (see third_party/lame/COPYING and
+    third_party/lame/LICENSE). https://lame.sourceforge.io/
+    Used statically for in-process FLAC and MP3 audio file conversion.
+
 8. macOS capability-planning contribution
 UPnP upsampling decisions and workstation interaction draw on RLPlayer-Mac
 v1.1.4.1, August Hu and contributors, GPL-3.0-or-later. Attribution in the

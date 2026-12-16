@@ -52,6 +52,7 @@ extern "C" __declspec(dllimport) unsigned int __stdcall timeEndPeriod(unsigned i
 #include "audio/audio_loader.h"
 #include "audio/rt_tune.h"
 #include "audio/media_info.h"
+#include "audio/converter.h"
 #include "audio/wasapi_out.h"
 #include "audio/wasapi_shared.h"   // WASAPI 共享后端(VM/独占不可用兜底,2026-10-22 事故热修)
 #include "audio/cda_mci.h"
@@ -539,6 +540,7 @@ static void dlog(const std::string& s) {
     if (g_log.size() > 400) g_log.pop_front();
     g_log.push_back(s);
 }
+static rta::convert::ConvertManager g_convert;
 static PlayParams  g_params;      // 最近一次播放参数，跳曲时沿用
 static bool g_paramsInitialized = false; // Protected by g_ps.sessionMx, like g_params.
 static uint64_t g_workbenchSerial = 1; // Protected by sessionMx.
@@ -13796,6 +13798,7 @@ static bool is_side_effect_path(const std::string& p) {
         "/api/feedback",
         // 只读端点是 /api/update/check、/api/update/progress、/api/update/state、/api/feedback/status。
         "/api/update/download", "/api/update/apply", "/api/update/skip", "/api/update/manual",
+        "/api/convert/start", "/api/convert/cancel", "/api/convert/openfolder",
         // 多语言覆盖率采集（2026-11-01，仅 RLPLAYER_I18N_DEBUG=1 时生效）：POST 一条待译清单，
         // 后端只写日志。放在这里是为了让「GET 不该有副作用」的门禁保持完整（不走 GET 绕过）。
         "/api/i18n/miss",
@@ -20592,6 +20595,194 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
           << "\"note\":\"程序即将退出；重新打开 RLPlayer 即完成更新\"}";
         return o.str();
     }
+    if (rq.path.rfind("/api/convert/probe", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        std::string file;
+        double cs = -1.0, ce = -1.0;
+        const size_t q = rq.path.find('?');
+        if (q != std::string::npos) {
+            std::istringstream is(rq.path.substr(q + 1));
+            std::string tok;
+            while (std::getline(is, tok, '&')) {
+                const size_t eq = tok.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string k = urlDecode(tok.substr(0, eq));
+                const std::string v = urlDecode(tok.substr(eq + 1));
+                if (k == "file") file = v;
+                else if (k == "cs") cs = std::strtod(v.c_str(), nullptr);
+                else if (k == "ce") ce = std::strtod(v.c_str(), nullptr);
+            }
+        }
+        if (file.empty()) return "{\"ok\":false,\"error\":\"缺少文件路径\"}";
+        const std::string low = rta::convert::lower_ascii(file);
+        const bool isRemote = low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0 ||
+                              low.rfind("cda://", 0) == 0 || low.rfind("@", 0) == 0;
+        if (isRemote) return "{\"ok\":false,\"error\":\"暂不支持直接转换流媒体、网盘或 CD 音轨\"}";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(std::filesystem::u8path(file), ec)) {
+            return "{\"ok\":false,\"error\":\"找不到源文件\"}";
+        }
+        const MediaInfo mi = probe_media(file);
+        const std::string outDir = rta::convert::wide_to_utf8(std::filesystem::u8path(file).parent_path().wstring());
+        const double dur = (cs >= 0.0 && ce > cs) ? (ce - cs) : mi.duration;
+        std::ostringstream o;
+        o << "{\"ok\":true,\"title\":\"" << jesc(mi.title) << "\""
+          << ",\"artist\":\"" << jesc(mi.artist) << "\""
+          << ",\"album\":\"" << jesc(mi.album) << "\""
+          << ",\"codec\":\"" << jesc(mi.codec) << "\""
+          << ",\"sampleRate\":" << mi.sampleRate
+          << ",\"channels\":" << mi.channels
+          << ",\"bits\":" << mi.bits
+          << ",\"duration\":" << dur
+          << ",\"outDir\":\"" << jesc(outDir) << "\"}";
+        return o.str();
+    }
+    if (rq.path.rfind("/api/convert/start", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        rta::convert::ConvertRequest req;
+        auto applyKV = [&](const std::string& k, const std::string& v) {
+            if (k == "file") req.srcFile = v;
+            else if (k == "cs") req.cueStart = std::strtod(v.c_str(), nullptr);
+            else if (k == "ce") req.cueEnd = std::strtod(v.c_str(), nullptr);
+            else if (k == "format") req.format = rta::convert::lower_ascii(v);
+            else if (k == "rate") req.sampleRate = (uint32_t)std::strtoul(v.c_str(), nullptr, 10);
+            else if (k == "dsd") req.dsdFactor = std::atoi(v.c_str());
+            else if (k == "dsdbase") req.dsdBaseRate = (uint32_t)std::strtoul(v.c_str(), nullptr, 10);
+            else if (k == "bits") req.bits = std::atoi(v.c_str());
+            else if (k == "float") req.isFloat = (v == "1" || v == "true");
+            else if (k == "flaclevel") req.flacLevel = std::atoi(v.c_str());
+            else if (k == "mp3quality") req.mp3Quality = v;
+            else if (k == "filter") req.filter = v;
+            else if (k == "filterNx") req.filterNx = v;
+            else if (k == "shaper") req.shaper = v;
+            else if (k == "modfamily") req.modFamily = v;
+            else if (k == "modorder") req.modOrder = std::atoi(v.c_str());
+            else if (k == "modcut") req.modCutoffKHz = std::strtod(v.c_str(), nullptr);
+            else if (k == "moddith") req.modDither = std::strtod(v.c_str(), nullptr);
+            else if (k == "isp") req.isp = (v != "0" && v != "false");
+            else if (k == "tags") req.copyTags = (v != "0" && v != "false");
+            else if (k == "applywb") req.applyWorkbench = (v == "1" || v == "true");
+            else if (k == "outdir") req.outDir = v;
+            else if (k == "outname") req.outName = v;
+        };
+        if (!rq.body.empty() && rq.body.front() == '{') {
+            const auto j = rta::net::json_parse(rq.body);
+            for (const auto& kv : j.obj) {
+                if (kv.second.type == rta::net::Json::Str) applyKV(kv.first, kv.second.s());
+                else if (kv.second.type == rta::net::Json::Num) {
+                    char nb[64];
+                    if (kv.second.num == std::floor(kv.second.num)) std::snprintf(nb, sizeof(nb), "%.0f", kv.second.num);
+                    else std::snprintf(nb, sizeof(nb), "%g", kv.second.num);
+                    applyKV(kv.first, nb);
+                } else if (kv.second.type == rta::net::Json::Bool) {
+                    applyKV(kv.first, kv.second.b ? "1" : "0");
+                }
+            }
+        } else {
+            std::istringstream is(rq.body);
+            std::string tok;
+            while (std::getline(is, tok, '&')) {
+                const size_t eq = tok.find('=');
+                if (eq == std::string::npos) continue;
+                applyKV(urlDecode(tok.substr(0, eq)), urlDecode(tok.substr(eq + 1)));
+            }
+        }
+        rta::convert::ConvertWorkbenchSnapshot wb;
+        if (req.applyWorkbench) {
+            std::lock_guard<std::mutex> session(ps.sessionMx);
+            const PlayParams wp = parseForm(workbench::form(workbench::saved_values()));
+            wb.enabled = true;
+            if (g_peq) wb.peq = g_peq->settings();
+            wb.crossfeed = wp.crossfeed;
+            wb.crossfeedFreq = wp.crossfeedFreq;
+            wb.crossfeedLevel = wp.crossfeedLevelDb;
+            wb.cleanup = wp.cleanup;
+            wb.cleanupAuto = wp.cleanupAuto;
+            wb.cleanupStrength = wp.cleanupStrength;
+            wb.cleanupNoiseDb = wp.cleanupNoiseDb;
+            for (int c = 0; c < 8; ++c) wb.trim[c] = wp.trim[c];
+        }
+        try {
+            const std::string id = g_convert.start(req, wb);
+            return "{\"ok\":true,\"id\":\"" + jesc(id) + "\"}";
+        } catch (const std::invalid_argument& e) {
+            rta::net::webui_set_status(400);
+            return "{\"ok\":false,\"error\":\"" + jesc(e.what()) + "\"}";
+        } catch (const std::exception& e) {
+            rta::net::webui_set_status(409);
+            return "{\"ok\":false,\"error\":\"" + jesc(e.what()) + "\"}";
+        }
+    }
+    if (rq.path.rfind("/api/convert/status", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        std::string id;
+        const size_t q = rq.path.find('?');
+        if (q != std::string::npos) {
+            std::istringstream is(rq.path.substr(q + 1));
+            std::string tok;
+            while (std::getline(is, tok, '&')) {
+                const size_t eq = tok.find('=');
+                if (eq != std::string::npos && urlDecode(tok.substr(0, eq)) == "id") {
+                    id = urlDecode(tok.substr(eq + 1));
+                }
+            }
+        }
+        return g_convert.statusJson(id);
+    }
+    if (rq.path.rfind("/api/convert/cancel", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        std::string id;
+        if (!rq.body.empty() && rq.body.front() == '{') {
+            id = rta::net::json_parse(rq.body)["id"].s();
+        } else {
+            std::istringstream is(rq.body);
+            std::string tok;
+            while (std::getline(is, tok, '&')) {
+                const size_t eq = tok.find('=');
+                if (eq != std::string::npos && urlDecode(tok.substr(0, eq)) == "id") {
+                    id = urlDecode(tok.substr(eq + 1));
+                }
+            }
+        }
+        if (g_convert.cancel(id)) return "{\"ok\":true}";
+        rta::net::webui_set_status(404);
+        return "{\"ok\":false,\"error\":\"未找到转换任务\"}";
+    }
+    if (rq.path.rfind("/api/convert/openfolder", 0) == 0) {
+        ct = "application/json; charset=utf-8";
+        std::string target;
+        if (!rq.body.empty() && rq.body.front() == '{') {
+            target = rta::net::json_parse(rq.body)["path"].s();
+        } else {
+            std::istringstream is(rq.body);
+            std::string tok;
+            while (std::getline(is, tok, '&')) {
+                const size_t eq = tok.find('=');
+                if (eq != std::string::npos && urlDecode(tok.substr(0, eq)) == "path") {
+                    target = urlDecode(tok.substr(eq + 1));
+                }
+            }
+        }
+        std::error_code ec;
+        const auto p = std::filesystem::u8path(target);
+        if (target.empty() || !std::filesystem::exists(p, ec)) {
+            rta::net::webui_set_status(404);
+            return "{\"ok\":false,\"error\":\"文件或目录不存在\"}";
+        }
+        const std::wstring wp = p.wstring();
+        std::wstring cmd = std::filesystem::is_regular_file(p, ec)
+            ? (L"explorer.exe /select,\"" + wp + L"\"")
+            : (L"explorer.exe \"" + wp + L"\"");
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return "{\"ok\":true}";
+        }
+        return "{\"ok\":false,\"error\":\"无法打开资源管理器\"}";
+    }
     if (rq.path.rfind("/api/quit", 0) == 0 || rq.path.rfind("/api/shutdown", 0) == 0) {
         g_exitReq.store(true);
         return "{\"ok\":true}";
@@ -21685,6 +21876,7 @@ int main(int argc, char** argv) {
     printf("  （只监听本机；播放会以独占模式接管音频设备）\n");
     printf("  按 Ctrl+C 退出\n");
     while (!g_exitReq.load()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    g_convert.shutdown();
     cd_queue_transition::shutdown();
     { std::lock_guard<std::mutex> session(g_ps.sessionMx); close_cd_locked("quit"); }
     g_ps.stop.store(true);

@@ -313,7 +313,9 @@ inline bool plan_profile(const Values& patch, PlayParams& candidate, rta::dsp::P
     return true;
 }
 
-inline std::string apply(const std::string& body, bool sessionAlreadyLocked = false, bool syncProfile = true) {
+inline std::string apply(const std::string& body, bool sessionAlreadyLocked = false, bool syncProfile = true,
+                          bool allowUnavailableEndpoint = false, std::string* endpointWarning = nullptr) {
+    if(endpointWarning) endpointWarning->clear();
     Values patch;std::string why;
     if(!parse_body(body,patch,why)||!validate_fields(patch,why))return error(400,why);
     std::unique_lock<std::mutex> session(g_ps.sessionMx,std::defer_lock);
@@ -345,14 +347,21 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
     }
     double position=before.position;
     if(patch.count("position")&&(!parse_num_strict(patch.at("position"),position)||!rta::audio::audio_finite(position)||position<0||!before.playing||before.duration<=0||position>=before.duration))return error(400,"对比起点必须在当前曲目区间内");
-    if(candidate.backend=="upnp" && before.playing)return error(409,"网络输出请停止播放后选择，无法保证同位置切换");
-    if(candidate.dsd>0 && candidate.backend=="wasapi-shared")return error(400,"DSD输出需要独占或设备直连");
-    if(candidate.dsdNative && !candidate.file.empty() && !native_dsd_precheck(candidate,why,&peq))return error(400,why);
+    std::string endpointIssue;
+    int endpointHttp=400;
+    if(candidate.backend=="upnp" && before.playing){
+        endpointIssue="网络输出请停止播放后选择，无法保证同位置切换";
+        endpointHttp=409;
+    }else if(candidate.dsd>0 && candidate.backend=="wasapi-shared"){
+        return error(400,"DSD输出需要独占或设备直连");
+    }else if(candidate.dsdNative && !candidate.file.empty() && !native_dsd_precheck(candidate,why,&peq)){
+        endpointIssue=why;
+    }
     if(!candidate.eqFile.empty()&&!fs::is_regular_file(fs::u8path(candidate.eqFile)))return error(400,"EQ文件不存在");
     if(!candidate.convIr.empty()&&!fs::is_regular_file(fs::u8path(candidate.convIr)))return error(400,"卷积文件不存在");
     // Query the selected endpoint before stopping its old session. Null is a
     // software-only capability model and never touches a default audio device.
-    if(candidate.backend!="null"&&candidate.backend!="upnp"){
+    if(endpointIssue.empty()&&candidate.backend!="null"&&candidate.backend!="upnp"){
         const auto caps=preset_probe_caps(&candidate);
         if(candidate.backend!="wasapi-shared"&&caps.rates.empty()){
             if(candidate.backend=="wasapi"&&!candidate.device.empty()){
@@ -360,21 +369,20 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
                 for(const auto& d:WasapiOutput::enumerate()){
                     if(d.id==candidate.device){active=(d.state==DEVICE_STATE_ACTIVE);break;}
                 }
-                if(!active)return error(400,"所选输出设备已断开或未就绪，请刷新设备列表后重选");
-                if(candidate.outChannels!=0&&candidate.outChannels!=2){
+                if(!active)endpointIssue="所选输出设备已断开或未就绪，请刷新设备列表后重选";
+                else if(candidate.outChannels!=0&&candidate.outChannels!=2){
                     PlayParams chProbe=candidate;chProbe.outChannels=0;
                     if(!preset_probe_caps(&chProbe).rates.empty())
-                        return error(400,"所选设备不支持当前声道数设置（"+std::to_string(candidate.outChannels)+" 声道），请在专业模式调整");
+                        endpointIssue="所选设备不支持当前声道数设置（"+std::to_string(candidate.outChannels)+" 声道），请在专业模式调整";
                 }
-                if(candidate.bits==16){
+                if(endpointIssue.empty()&&candidate.bits==16){
                     PlayParams bitProbe=candidate;bitProbe.bits=0;
                     if(!preset_probe_caps(&bitProbe).rates.empty())
-                        return error(400,"所选设备不支持当前 16 bit 独占格式，请在专业模式将 PCM 输出位深设为自动或 24 bit");
+                        endpointIssue="所选设备不支持当前 16 bit 独占格式，请在专业模式将 PCM 输出位深设为自动或 24 bit";
                 }
             }
-            return error(400,"无法确认所选设备可用，原会话继续播放");
-        }
-        if(candidate.dsd>0&&!candidate.dsdNative){
+            if(endpointIssue.empty())endpointIssue="无法确认所选设备可用，原会话继续播放";
+        }else if(candidate.dsd>0&&!candidate.dsdNative){
             const auto ext=rta::audio::lowerExt(candidate.file);
             const bool dsdSource=ext==".dsf"||ext==".dff";
             const auto pcmInfo=dsdSource?rta::audio::MediaInfo{}:rta::audio::probe_media(candidate.file);
@@ -382,11 +390,15 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
                 pcmInfo.sampleRate>0?(uint32_t)pcmInfo.sampleRate:44100u;
             const auto base=sourceRate%48000u==0?48000u:44100u;
             const uint32_t carrier=base*(uint32_t)candidate.dsd/16u;
-            if(std::find(caps.rates.begin(),caps.rates.end(),carrier)==caps.rates.end())return error(400,"所选设备不支持此DSD倍率的DoP载波");
+            if(std::find(caps.rates.begin(),caps.rates.end(),carrier)==caps.rates.end())endpointIssue="所选设备不支持此DSD倍率的DoP载波";
         }else if(candidate.rate!="src"&&candidate.rate!="follow"&&candidate.rate!="max"&&!candidate.rate.empty()){
             const auto rate=(uint32_t)std::strtoul(candidate.rate.c_str(),nullptr,10);
-            if(std::find(caps.rates.begin(),caps.rates.end(),rate)==caps.rates.end())return error(400,"所选设备不支持此采样率");
+            if(std::find(caps.rates.begin(),caps.rates.end(),rate)==caps.rates.end())endpointIssue="所选设备不支持此采样率";
         }
+    }
+    if(!endpointIssue.empty()&&!allowUnavailableEndpoint)return error(endpointHttp,endpointIssue);
+    if(!endpointIssue.empty()&&endpointWarning){
+        *endpointWarning=before.playing?(endpointIssue+"（已切换预设并停止播放）"):endpointIssue;
     }
     // A track may naturally finish while capability queries run.
     const auto checked=snapshot_locked();
@@ -442,15 +454,18 @@ inline std::string apply(const std::string& body, bool sessionAlreadyLocked = fa
         return error(500,restored?"EQ保存失败，原配置已恢复":"EQ保存失败，设置文件回滚也失败，请检查目录权限");
     }
     refresh_gpu_preference();
+    const bool keepStopped=!endpointIssue.empty();
     if(before.playing)g_ps.session_stop_join_locked();
     g_peq->set_settings(peq);
     establish_session_params_locked(candidate);
-    g_ps.seekReq.store(-1.0);g_ps.pauseReq.store(before.playing&&before.paused);g_ps.paused.store(false);
+    g_ps.seekReq.store(-1.0);g_ps.pauseReq.store(before.playing&&!keepStopped&&before.paused);g_ps.paused.store(false);
     {
         std::lock_guard<std::mutex> lock(g_ps.mtx);
-        g_ps.error.clear();g_ps.signal.clear();
+        if(keepStopped&&before.playing)g_ps.error=endpointWarning?*endpointWarning:endpointIssue;
+        else g_ps.error.clear();
+        g_ps.signal.clear();
     }
-    if(before.playing){
+    if(before.playing&&!keepStopped){
         size_t index=before.index;
         {std::lock_guard<std::mutex> lock(g_q.mtx);
             g_q.index=index;

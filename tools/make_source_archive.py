@@ -23,7 +23,7 @@ import tempfile
 import zipfile
 
 ROOTS = ('src', 'tests', 'tools', 'res', 'data', 'cloudcore', 'third_party/webview2',
-         'third_party/sacd-reference')
+         'third_party/sacd-reference', 'third_party/flac', 'third_party/lame')
 ROOT_FILES = ('CMakeLists.txt', 'LICENSE', 'README.md', 'README.txt',
               'THIRD-PARTY-NOTICES.txt', 'OPRA-NOTICE.txt', 'verify.ps1',
               'verify-stream.ps1', '.gitattributes', '.gitignore',
@@ -135,6 +135,10 @@ def excluded_reason(rel: str) -> str | None:
         return None if rel in WEBVIEW_FILES else 'unreviewed-vendor-resource'
     if rel.startswith('third_party/sacd-reference/'):
         return None if rel in SACD_FILES else 'unreviewed-vendor-resource'
+    if rel.startswith(('third_party/flac/', 'third_party/lame/')):
+        if name in {'copying', 'copying.xiph', 'license', 'cmakelists.txt'}:
+            return None
+        return None if p.suffix.lower() in {'.c', '.h'} else 'unreviewed-vendor-resource'
     if rel in ROOT_FILES or rel in TEST_FIXTURE_FILES:
         return None
     return None if p.suffix.lower() in CODE_EXTENSIONS else 'non-source/media/binary-file'

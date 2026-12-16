@@ -723,18 +723,18 @@ static HWND g_mainWnd = nullptr;
 static ::ICoreWebView2Controller* g_wvCtl = nullptr;
 static ::ICoreWebView2* g_wv = nullptr;
 
-static void choose_music_folder(HWND owner) {
+static void choose_folder(HWND owner, const wchar_t* title, const wchar_t* prefix) {
     static bool dialogOpen = false;
     if (dialogOpen || !g_wv) return;
     dialogOpen = true;
-    std::wstring result = L"music-folder:";
+    std::wstring result = prefix;
     IFileOpenDialog* dialog = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_PPV_ARGS(&dialog)))) {
         FILEOPENDIALOGOPTIONS options{};
         if (SUCCEEDED(dialog->GetOptions(&options)) &&
             SUCCEEDED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT))) {
-            dialog->SetTitle(L"选择音乐文件夹");
+            dialog->SetTitle(title);
             if (SUCCEEDED(dialog->Show(owner))) {
                 IShellItem* folder = nullptr;
                 if (SUCCEEDED(dialog->GetResult(&folder))) {
@@ -1165,7 +1165,10 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         case WM_APP + 3:
-            choose_music_folder(hwnd);
+            choose_folder(hwnd, L"选择音乐文件夹", L"music-folder:");
+            return 0;
+        case WM_APP + 4:
+            choose_folder(hwnd, L"选择转换输出文件夹", L"convert-folder:");
             return 0;
         case WM_APP + 2:   // 261024-04 #1：页面发起窗口边缘拉伸（见 begin_window_resize）
             // 261024-05 #1：隐藏到托盘时不允许进入模态拖拽循环（窗口不可见，SetCapture 也没意义）
@@ -1324,6 +1327,7 @@ static bool open_webview_window(int port) {
         case rta::platform::HostAction::Maximize: ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
         case rta::platform::HostAction::Close: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
         case rta::platform::HostAction::PickMusicFolder: PostMessageW(hwnd, WM_APP + 3, 0, 0); break;
+        case rta::platform::HostAction::PickConvertFolder: PostMessageW(hwnd, WM_APP + 4, 0, 0); break;
         case rta::platform::HostAction::Drag:
             ReleaseCapture();
             SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);

@@ -1,118 +1,196 @@
-# RLPlayer 3.6.17
+# RLPlayer 3.3.17
 
-**免费、开源的 Windows 本地高保真音乐播放器。**
+> **免费、开源（GPL-3.0）、面向 Windows 的本地高保真播放器。**
+> 新界面「数字音乐台」把 PCM 滤波、DSD 调制、输出规格、EQ、房间校正和同曲片段对比放进同一页；
+> 每一个滤波器都能看到全频带证书，每一次输出都能追溯到实际参数。
 
-聆听模式把复杂设置收起来，让你专心选音乐；专业模式把输出、升频、滤波、DSD、均衡与实际信号路径放进数字音乐台。支持本地无损/DSD、OpenList 网盘直连、CD、局域网/手机协同与便携投放接收。
+![平台](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
+![协议](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
+![版本](https://img.shields.io/badge/version-3.3.17-green)
 
-[获取 Windows 3.6.17 完整包](https://github.com/okhuoyanyan/RLPlayer2/releases/tag/v3.6.17) · [官方网站](https://rlplayer.rainlain.com/) · [使用说明](https://rlplayer.rainlain.com/manual.html) · [技术细节](https://rlplayer.rainlain.com/features.html) · [实测数据](https://rlplayer.rainlain.com/measurements.html)
+---
 
-![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6) ![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue) ![Version 3.6.17](https://img.shields.io/badge/version-3.6.17-green)
+## 3.3.17 更新重点
 
-## 先听音乐，也能掌控每一环
+- **全新数字音乐台**：A–D 四组独立调音，组内保存歌曲、位置、滤波、DSD、EQ、音量与输出设备；切组即切整套声音。
+- **滤波器详情全频带证书**：65,536 点 FFT（32,769 个频点）直接计算阻带/通带，不再只给 512 点插值曲线；面板显示「全频带证书」。
+- **PCM → 原生 DSD**：PCM 源经 SDM 调制后剥掉 DoP 标记，按 ASIO 2.3 原生 1-bit 直送 DAC；xDuoo USB Audio Device 上 DSD64–DSD1024 实机通过。
+- **1.536 MHz PCM**：ZiSan UAC2 / xDuoo 等高码率设备实测 12 档 PCM；1.536M 用 pcm_dump 取证，送给 ASIO 驱动的 2 秒 24-bit 样本与源 WAV 逐字节相同。
+- **CD 音轨**：.cda 拖入、播放、暂停/继续、本地文件与 CD 来回切换已修；MCI 直通不经过 DSP（音量/EQ/升频对 CD 无效）。
+- **播放台 EQ 收口**：原来的「耳机 EQ / 自定义 EQ」两栏合并为一个「加载 EQ」，列出 16 个已保存槽位；选「不载入（关闭均衡）」会真正关闭并清空当前组关联，频段值保留。
+- **设置-输出移除「切到 bit-perfect 直通」按钮**：A–D 的后端/滤波/EQ/音量已全部由数字音乐台统一管理，第二套入口会改坏当前组。
+- **稳定性**：DSD64 原生直通全曲 383.99 秒 ur=0；10 个 6:24 曲目连续 1 小时 ur=0；0 dBFS 4:22 长曲 DSD512/DSD1024 全曲通过。
 
-### 聆听模式
+---
 
-以专辑、文件夹、歌单、艺术家、流媒体与网盘浏览收藏。封面、歌词与音乐资料可异步补全；温和、均衡、锐利三种听音风格，让首次使用无需逐项理解参数。每次打开「输出」卡片都会强制重新枚举本机音频设备，实时识别热插拔的 USB DAC。
+## 这是什么
 
-![聆听模式的专辑音乐库](docs/images/homepage/listening-albums.webp)
+一个装在 Windows 上的本地音乐播放器。它不联网听歌，也不做社交，只做一件事：
 
-*图片复用官网现有素材，展示聆听模式的音乐库与界面风格。*
+**把你已经收藏在硬盘里的音乐，用尽可能高的保真度放出来，并把「为什么这样放」摊开给你看。**
 
-![墨绿色聆听室](docs/images/homepage/listening-room.webp)
+适合：有大量 FLAC / DSD / APE，在意升频算法、抖动整形、房间驻波、耳机频响的人。
+不适合：只用手机听流媒体、只想要一个「能响」的播放器的人。
 
-### 专业模式（数字音乐台）
+---
 
-**A—D 四组完全独立调音**：每组各自记忆参数、输出后端、输出设备、已保存均衡以及 **独立音量**；组卡片内置简化圆形音量旋钮与中心数字直输，可直接在卡片上预调非当前组音量而不打断正在播放的声音。
+## 新界面：数字音乐台
 
-![数字音乐台与四组独立配置](docs/images/homepage/pro-console.webp)
+专业模式下的主工作区。四个配置组 **A–D** 各自保存一整套声音：
 
-| 能力 | 具体内容 |
+| 模块 | 内容 |
 |---|---|
-| PCM 滤波 | 79 个命名预设，1x / Nx 独立选择；详情弹窗集成全频带 FFT 证书（32,769 频点）、频响/群延迟/冲激图与实时抖动建议 |
-| DSD 路径 | DoP 与 ASIO 原生 1-bit、PCM 转 DSD，最高 DSD1024；DirectSDM 同速率尝试直通 |
-| 数字音乐台 | A—D 独立配置组（含各自音量、输出后端与设备）、实际信号路径、同曲片段对比；三组高级参数按逻辑分节排版 |
-| 均衡与校准 | 20 段参数 EQ、16 套保存槽位、OPRA 耳机 EQ（6,230 款预设）、声道微调与房间 IR 卷积 |
-| 网盘与云曲库 | 内置 OpenList 4.2.10 云存储内核（`rlcloud.dll`），支持网盘挂载、OAuth 授权、异步封面回填、限速缓冲与断点重试连续播放 |
-| 网络投放与接收 | UPnP / DLNA 投放（含本地 DSF 兼容供源）、移动端配对控制/无线传输，以及随包便携投放接收器 `CastReceiver` |
-| GPU 与性能 | AMD HIP（25 架构）与 NVIDIA CUDA 12.x（19 架构）按需探测不卡启动；CPU 支持 50/80/100% 基频锁定与 Boost 档位 |
-| 多语言 | 中文、英文、日文、法文、俄文、西班牙文、阿拉伯文 |
+| **PCM 滤波** | 1x / Nx 独立选择；79 个命名预设；相位、抽头、阻带衰减、过渡带可高级覆盖 |
+| **SDM / DSD** | DSD64–DSD1024；EC / DSD / AHM 调制族；DoP 或 ASIO 原生 1-bit；1x/Nx 滤波 |
+| **输出规格** | PCM 位深、采样率族、DSD 倍率、输出声道；每组可独立指定后端与设备 |
+| **EQ 调音台** | 20 段参数 EQ；16 个保存槽位；OPRA 耳机校准库 6,230 款；保存后才能被播放台加载 |
+| **同曲片段** | 波形拖选、整段平移、循环；播放中拖动跟手试听 |
+| **实际信号路径** | 源 → 处理 → 设备逐节点显示；bit-perfect 结论按本次真实参数给出 |
 
-官网展示图片保留既有素材，来源与 SHA256 见 [图片来源清单](docs/images/homepage/provenance.json)。
+### 滤波器详情
 
-## 自 3.4.0 以来上线的主要新功能（3.5.x → 3.6.17）
+点击滤波器下拉，右侧浮出与列表同高的详情：
 
-- **OpenList 网盘与云曲库（`rlcloud.dll`）**：内置原版 OpenList 4.2.10 与多网盘驱动接入，支持账号/授权管理、云目录分页浏览、可见专辑封面与艺术家图片异步回填，以及弱网/限速场景下大码率 DSD（如 DSD128）的先缓存/重试续播与正常直链无缝播放。
-- **移动端协同与便携接收器 `CastReceiver`**：包内随附独立便携接收器 `CastReceiver\RLPlayerCastReceiver.exe`，支持局域网移动端配对重连、电脑曲库音频播放与无线投放格式校验。
-- **GPU 按需探测与 CPU 算力控制**：GPU 后端改为按需探测，启动与状态查询直接读取缓存不再阻塞页面；支持基于 CPU 拓扑的逻辑核亲和与 50% / 80% / 100% 基频锁定及 Boost 档位。
-- **UPnP / 播放控制与浏览体验（3.6.15–3.6.16）**：修复本地 DSF 的 UPnP 供源与常见解码器（如 Meitner MA3）的规格兼容；支持**暂停状态直接拖动进度条**，恢复播放时从新位置起播；保留文件夹、专辑与曲目页的浏览滚动位置。
-- **3.6.17 界面重构与问题修复**：
-  - **聆听室热插拔设备刷新**：每次打开「输出」卡均强制刷新 `/api/devices`（含并发请求代数保护），解决 USB DAC（如 CX31993）重枚举后切设备报「无法确认所选设备可用」；后端区分设备断开、声道/位深不兼容与空率表报错。
-  - **输出规格与三级高级参数整理**：在专业模式「输出规格」直接暴露输出后端与输出设备，将 `采样率族策略` 与输出缓冲整理进结构化分节的 `高级` 对话框（PCM 覆盖/峰值保护/交叉馈送/降噪；SDM 直通/调制调参/DSD 抽取；格式与采样率/响度归一/声道房间校正）。
-  - **PCM 滤波主卡精简**：移除主卡外层长篇说明与按钮，将格式抖动建议与「抖动说明」统一收进 `滤波器详情` 弹窗。
-  - **A–D 四组独立音量**：每组独立记忆与保存音量，卡片新增去刻度简化圆形旋钮（保留中心数字输入）。
-  - **播放队列拖拽与文件名清理**：修复外部文件拖入队列行时事件被拦截导致卡在「松开，加入播放队列」遮罩的问题，并剥离上传文件用于防重名的十六进制哈希前缀。
+- 通带边缘、阻带起点、过渡带宽、设计衰减、实测阻带、通带最大偏差；
+- 原型抽头、群延迟、峰前/峰后振铃；
+- 幅频（含镜像）、通带放大、群延迟、冲激四张图；
+- **全频带证书**：65,536 点 FFT / 32,769 个频点。
 
-### 验证概况与适用范围
+这仍然是「该 FIR 的 DTFT 在 32,769 个频点上的精确采样」，不是数学连续统；但 65,536 点 FFT 远大于最大 16,380 抽头，阻带里不可能夹着比 bin 间隔更窄的尖峰而漏测。
 
-- 3.6.17 整合验证通过全部 14 项 UI / 工作台 / 预设 CTest 套件、11 项更新协议与签名 CTest 套件（含 23 项 CNG RSA-PSS 3072-bit 签名校验），以及真实 `rtaweb.exe` + Headless Edge CDP 端到端 18 项界面与交互检查（零 JS 异常，零可听测试音频输出）。
-- **版本适用说明**：3.6.17 基于经过审计的 3.5.10 独立运行时基线打包（继承经过校验的 GPU 核、FFmpeg 精简版、Pinned WebView2 Runtime 与 `CastReceiver`，替换当前编译的 `RLPlayer.exe`、`rtaweb.exe`、`rlcloud.dll` 与完整源码快照）；硬件实听、NVIDIA 实卡与特定老旧驱动差异仍受既知边界约束。
+---
 
-## 下载与升级
+## 格式与输出
 
-系统：**Windows 10 / Windows 11，x64**。GPU 为可选加速；显卡和音频设备仍需各自的厂商驱动。解压后的程序与内置运行时约 1.4 GB，缓存和音乐文件另计。
+- **PCM**：WAV / FLAC / ALAC / APE / WV / MP3 / AAC / OGG / OPUS / WMA / AIFF / CAF / MKA
+- **DSD**：DSF / DFF；DSD64–DSD1024
+- **CD**：.cda 音轨（MCI 直通；见下方限制）
+- **镜像**：SACD ISO / DVD-Audio ISO 内部导航；DST 压缩不支持
+- **ASIO 原生 DSD**：ASIOSTDSDInt8MSB1 / LSB1，类型 33；xDuoo 实机 DSD64–1024 全部通过
+- **PCM 高码率**：44.1k–1.536M；DSD512 DoP 载波 1.4112M
+- **GPU**：AMD HIP（25 架构 fat binary，内置运行时）+ NVIDIA CUDA 12.9（19 架构）；无匹配显卡自动回退 CPU
 
-1. 从 [3.6.17 发布页](https://github.com/okhuoyanyan/RLPlayer2/releases/tag/v3.6.17) 下载 `RLPlayer-3.6.17-win64.zip`。
-2. 解压到普通、可写目录，例如 `D:\RLPlayer`。
-3. 双击 `RLPlayer.exe`，选择音乐文件夹、网盘来源与输出设备。
-4. 在聆听模式选择听音风格，或进入专业模式使用数字音乐台。
+---
 
-> **重要升级提示（更新签名密钥轮换）**：自 **3.6.17** 起，Windows 签名更新密钥轮换为 `rlplayer-win-e0262fa08ad9e8be`。**3.6.16 及更早版本无法直接通过应用内自动更新验证新清单**，请从本页或官网手动下载 `RLPlayer-3.6.17-win64.zip` 解压覆盖一次（可预先备份个人 `.conf`/`.txt`/`.json` 配置）；**自 3.6.17 起后续版本可正常使用自有服务器签名增量自动更新**。
+## 下载与安装
 
-| 文件 | 字节数 | SHA256 |
-|---|---:|---|
-| `RLPlayer-3.6.17-win64.zip` | 527,760,798 | `c2860d0722af03b5364fc9034c3bf12eb33cfc7ee0d625ae985d7c845fdb0452` |
-| `RLPlayer-3.6.17-source.zip` | 29,051,017 | `903a91b2e0205d88ec5a70a3b549f63533d0190e2bb116bcd90513cd91a62eed` |
+### 系统要求
 
-发布页同步提供 `SHA256SUMS.txt`；`RLPlayer-3.6.17-source.zip` 包含 1,885 项源码与清单条目（对应源码快照记录见 [docs/release-3.6.17-source.json](docs/release-3.6.17-source.json)）。
+| 项 | 要求 |
+|---|---|
+| 系统 | Windows 10 1809 (x64) 或更新 / Windows 11 |
+| 内存 | 4 GB（大 DSD 库建议 8 GB+） |
+| 硬盘 | 约 400 MB（含内置运行时） |
+| 显卡 | 集显即可；有 AMD/NVIDIA 独显可开启 GPU 加速 |
 
-国内访问 GitHub 较慢时，可从 [官网下载页](https://rlplayer.rainlain.com/download.html) 获取下载入口。
+### 安装
 
-## 已知边界
+**解压即用，不需要安装任何运行库。**
 
-- **旧版自动更新提示**：由于历史签名私钥未保留，3.6.16 及更早版本内嵌旧公钥，需要手动更新到 3.6.17 后方可接入新密钥自动增量更新链路。
-- **硬件与长时验证范围**：部分硬件边界（NVIDIA 实卡真机验证、特定 DAC 驱动缓冲对齐、模拟回录与主观听感）与此前说明一致；DSD 纯域异速率转换、实时多电平 AHM 与 D3D12/oneAPI 后端尚未实现。
-- **CD 使用 Windows MCI 直通**：不经过播放器 DSP、软件音量或 EQ；没有读出 CD-Text 时显示 `Track NN`。
-- **测量解释边界**：滤波器频响图与 FFT 证书取决于实际输入/输出采样率与抽头预算，不构成对 DAC 内部硬件模拟输出的等效证明。
+1. 下载 RLPlayer-3.3.17-win64.zip
+2. 解压到任意目录（**不要放进 Program Files**，那里写入需要管理员权限）
+3. 双击 RLPlayer.exe
+4. 首次启动选择音乐文件夹，等扫描完成
 
-## 联网与反馈
+包内已内置：FFmpeg、AMD HIP 运行时、NVIDIA CUDA 运行时、WebView2 固定版、全部命令行工具。
+**不需要另外装 .NET、VC++ 运行库或 WebView2。**
 
-本地播放与本地扫描无需账号。封面、歌词、音乐资料、网盘（OpenList）、AI、自动更新与主动诊断反馈涉及外部服务，可在设置中按需开启或管理。
+### 卸载
 
-遇到问题，优先使用程序里的 **意见反馈**：提交前可预览脱敏诊断信息，不上传音乐文件，工单直接送达自有服务后台。
+直接删掉整个目录。设置、曲库索引、封面缓存、房间校正集都在程序目录内，不写注册表、不往 AppData 塞东西。
 
-- 官网：[rlplayer.rainlain.com](https://rlplayer.rainlain.com/)
-- 粉丝和反馈 Q 群：**895816505**
-- macOS 独立项目：[BH2VOQ/RLPlayer-Mac](https://github.com/BH2VOQ/RLPlayer-Mac)
+---
+
+## 下载渠道
+
+| 渠道 | 地址 |
+|---|---|
+| GitHub Releases（国外/手动全量） | https://github.com/okhuoyanyan/RLPlayer2/releases |
+| 官方更新服务器（增量） | https://rlplayer.rainlain.com |
+| 百度网盘（国内手动） | 由管理员在发布页更新（提取码见更新清单） |
+
+程序内「设置 → 关于与更新」会走 rlplayer.rainlain.com 的签名增量清单；服务器只提供增量对象，不代理完整包。
+国内网络打不开 GitHub 时，用百度网盘完整包；更新清单里的 cn_url 由管理员维护。
+
+---
+
+## 关于数据与隐私
+
+**RLPlayer 不收集任何遥测。**
+
+- 曲库扫描、播放、分析全部在本地完成；
+- 联网只发生在你主动触发的场景：补全标签/封面/歌词、AI 整理资料、检查更新、提交反馈；
+- 所有联网请求都可以在设置里逐个关掉；
+- 提交反馈时诊断包先脱敏（token / 密码 / 路径中的用户名 → ***），不会上传音乐文件；
+- 没有账号系统，不需要注册。
+
+---
+
+## 已知限制（3.3.17）
+
+我们把这些写在最显眼的地方，而不是藏进 FAQ：
+
+1. **CD 音轨通过 Windows MCI 播放，不经过 RLPlayer 的 DSP**：音量/EQ/升频/房间校正对 CD 全部无效；这是为了避免 SPTI 抓轨导致 USB 光驱掉线。
+2. **CD 歌曲名**：本机 TEAC 光驱 + 测试碟没有 CD-Text（IOCTL_CDROM_READ_TOC_EX 返回 ERROR_NOT_SUPPORTED），当前回退为 Track 01；带 CD-Text 的碟/光驱还需要接 CDTEXT pack 解析，当前没有真实样本，不能声称已支持真实歌名。
+3. **DSD→DSD 纯 DSD 域异速率转换尚未实现**：DSD64→DSD128 仍解成 PCM 再调制。
+4. **SACD DST 压缩不支持**：只识别并提示转 DSF/DFF，没有 DST 算术解码器。
+5. **D3D12 / oneAPI 通用 GPU 后端尚未实现**：Intel Arc / 核显仍只能 CPU；AMD 走 HIP，NVIDIA 走 CUDA。
+6. **实时多电平 AHM 未开放**：实时 DSD 仍强制 1-bit；多电平只在离线工具格式里。
+7. **0 dB 满幅长曲**：4:22 的 DSD512/DSD1024 全曲已通过；0 dB 连续 1 小时未测。
+8. **1.536M 逐位证明的边界**：已证明「送给 ASIO 驱动的字节与源 WAV 相同」；DAC 内部处理没有数字回环，无法从应用侧观测。
+9. **NVIDIA 实卡**：本机无 NVIDIA 显卡，CUDA 只做 19 架构离线制品校验；运行时行为需有 N 卡的用户复现。
+10. **版本对比对音乐素材上的少量谐波失真不敏感**：合成测试信号正常，音乐素材有盲区，已立项修复。
+
+---
+
+## 反馈
+
+| 渠道 | 地址 |
+|---|---|
+| 粉丝和反馈 Q 群 | **895816505** |
+| 问题跟踪 | https://github.com/okhuoyanyan/RLPlayer-feedback/issues |
+| 官方主页 | https://rlplayer.rainlain.com |
+
+程序内也有一键反馈：**设置 → 关于与更新 → 意见反馈**，会自动附带脱敏后的诊断信息。
+
+---
 
 ## 开发与构建
 
-这是 Windows 主线；macOS 项目独立维护。构建需要 Windows SDK、MSVC 工具链环境、Clang C++23、CMake、Ninja、Python 3.13，以及构建 `rlcloud.dll` 所需的 Go 与 x64 MinGW C 工具链。
+源码：https://github.com/okhuoyanyan/RLPlayer2
 
-```powershell
-python -m pip install --target .source-audit-deps -r tools/requirements-audit.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-$auditDeps = (Resolve-Path -LiteralPath '.source-audit-deps').Path
-python tools/configure_windows.py -B build-source -D CMAKE_BUILD_TYPE=Release -D CMAKE_CXX_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe" -D CMAKE_C_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/clang.exe" -D CMAKE_RC_COMPILER="C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe" -D "RTA_CERTIFICATE_PYTHON_PATH=$auditDeps"
-cmake --build build-source --parallel 4
-```
+    python tools/configure_windows.py -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --parallel
+    ctest --test-dir build --output-on-failure
 
-测试与打包请使用项目内安全入口（避免写入系统根临时目录并遵守无可听音频保护）：[安全门禁脚本](tools/run_safe_ctest.ps1)、[打包脚本](tools/make_dist.ps1)（支持 `-DevelopmentCandidate` 基于已审计基线增量重装）。
+- C++20 / CMake / Ninja；Windows 10/11 x64。
+- 离线门禁：tools/run_safe_ctest.ps1；需要完整 FFmpeg 与 Git OpenSSL。
+- 发行包：tools/make_dist.ps1；GPU 制品用 tools/build_gpu.ps1（HIP）与 tools/build_gpu_cuda.ps1（CUDA）重建。
+- 测试与证据：docs/、tests/；每个版本的门禁数字与残余项都写在交付摘要里。
+
+---
 
 ## 开发与致谢
 
-项目开发：**RainLain、猫与小行星**。协助开发：聆听风暴。媒体与美术：Gosed。测试鸣谢：Miyu、正在下载99%，以及提交反馈和帮助验证的朋友。
+| 角色 | 成员 |
+|---|---|
+| 项目开发者 | **RainLain**、**猫与小行星** |
+| 协助开发者 | 聆听风暴 |
+| 媒体与美术 | Gosed |
+| 测试鸣谢 | Miyu、正在下载99% |
 
-## 许可
+以及所有提交过 issue、帮忙试听、报告过问题的朋友。
 
-[GPL-3.0-or-later](LICENSE)。第三方组件各自遵循原许可，见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)、[OPRA-NOTICE.txt](OPRA-NOTICE.txt) 与随包 `third-party/` 目录（含 OpenList AGPL v3 与 OpenList-Frontend MIT 说明）。AMD、NVIDIA、Microsoft 等厂商组件不因随包分发而改用本项目许可。
+---
 
-RLPlayer 为独立开源项目，与商业播放器厂商无隶属关系。
+## 协议
+
+**GNU General Public License v3.0 or later**（GPL-3.0-or-later），见 [LICENSE](LICENSE)。
+
+随包分发的第三方组件（FFmpeg / AMD HIP / NVIDIA CUDA / WebView2 / OPRA）各自遵循其原始许可，见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
+
+AMD HIP 与 NVIDIA CUDA 为厂商专有二进制，按「可分离第三方组件」处理，不在本项目的 GPL 授权范围内。
+
+---
+
+*RLPlayer 是一个独立的开源项目，与任何商业播放器厂商无关。*

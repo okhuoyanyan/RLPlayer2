@@ -7,7 +7,9 @@
     "data",
     "cloudcore",
     "third_party/webview2",
-    "third_party/sacd-reference"
+    "third_party/sacd-reference",
+    "third_party/flac",
+    "third_party/lame"
   ],
   "credential_guard": "API/GitHub/cloud key patterns rejected; only exact reviewed mock test tokens exempt",
   "external_dependency_source_not_claimed": [
@@ -17,9 +19,9 @@
   ],
   "files": [
     {
-      "bytes": 118060,
+      "bytes": 118673,
       "path": "CMakeLists.txt",
-      "sha256": "5aff48b63ee85d4aafd197006d65905580fc5c72303e76cfb057c7b489392392"
+      "sha256": "0d6c5908b6c09f97dc8657c94271fe18d11df605d938630c433b4cae5184e300"
     },
     {
       "bytes": 35191,
@@ -44,12 +46,12 @@
     {
       "bytes": 2370,
       "path": "SOURCE_ARCHIVE_README.txt",
-      "sha256": "d359323776ffc8c4cd01462c4fff71ba15e713bf376fc112b9f71d77f51c40bc"
+      "sha256": "650a0c7fb68fa390618d70fcd80d108a8d25ce2f73e2dcfb13c08b91b6c6be8d"
     },
     {
-      "bytes": 7602,
+      "bytes": 8108,
       "path": "THIRD-PARTY-NOTICES.txt",
-      "sha256": "84e39081365b97db0b457cf4912716ecf28a8aa79f1edfe1d062b1f71f9295fd"
+      "sha256": "333525b0efa569e7f716ca103f15b03761f3b7b2fb6ad137977b42457338edde"
     },
     {
       "bytes": 34523,
@@ -5307,6 +5309,11 @@
       "sha256": "12255941a3cfe1fa86be89a27b840525c77cbfd6b1423202586901b14a6d754c"
     },
     {
+      "bytes": 60116,
+      "path": "src/audio/converter.h",
+      "sha256": "4827a9702b20383531b9e8c798be7fbac19b5a85f175c782c9343ab1d5f17891"
+    },
+    {
       "bytes": 6489,
       "path": "src/audio/dsd_dst_reader.h",
       "sha256": "5269a15e450c17a51eba31c795b66b3b0fd171b9e4e725948a1dd9ee6db3f253"
@@ -5987,9 +5994,9 @@
       "sha256": "c604b809b26dd7c47543e72ffd968a34f7552bfa4f63f567ba965991b12e8e41"
     },
     {
-      "bytes": 189212,
+      "bytes": 190716,
       "path": "src/net/ui_page.h",
-      "sha256": "a14c6d97b0d9c3fe26e0d726b9b0b587d3740a9139ae2c73a8f62640eef2b91b"
+      "sha256": "963043b2120a0a00a2e3bd41f088164f5d2200c07e307f02c6b8ff5582bcf8f3"
     },
     {
       "bytes": 8556,
@@ -5997,14 +6004,14 @@
       "sha256": "8be2e83d8b55c2de021600c3af15b13c8e50e2293b6b25b7b46f0d6dc409a772"
     },
     {
-      "bytes": 946022,
+      "bytes": 963190,
       "path": "src/net/ui_script.h",
-      "sha256": "529692d673dfd321a0573fe4ed04f597162d5899ee94c234a72be1b809249bf2"
+      "sha256": "b42f60f433678748f08fcc05afe12702561c68e9f300ed7272ec427fcfa9c3df"
     },
     {
-      "bytes": 85168,
+      "bytes": 85411,
       "path": "src/net/ui_studio.h",
-      "sha256": "fd249495bb134dd5f42b0d811d1b1416371dffaefa223d996c4a4ddbc378f706"
+      "sha256": "8e9db9d314c2415bfedadb657b629bb661e700493229137a28e92cd859e611c7"
     },
     {
       "bytes": 18822,
@@ -6012,9 +6019,9 @@
       "sha256": "7afc99e403a895078538358704eef582e39b59752247b8c01ecb5d15a2b4cbce"
     },
     {
-      "bytes": 18608,
+      "bytes": 19016,
       "path": "src/net/ui_workbench_state.h",
-      "sha256": "8c78613048ef5f685530ba23d31045634a3a5fc2277704906f07d81a50d5aa96"
+      "sha256": "d89d2605d2b358d77d206287182dad90d57f3c10930dd3ab75a1c13a7b2550fb"
     },
     {
       "bytes": 46252,
@@ -6062,14 +6069,14 @@
       "sha256": "f3f11a4e83f3867c9f84676c13beeb70e9456c9c5f8a540a65fc30550f08f75f"
     },
     {
-      "bytes": 30419,
+      "bytes": 31215,
       "path": "src/net/workbench_config.h",
-      "sha256": "ea4423ce43dab1e7d472cdee5f877fc9704ccc762e2ff1482ae23e7a1b80a518"
+      "sha256": "c1926db3bee637d2baa5862b0fa823fdbdad87c81d7829d608cdbbf93a7f9a32"
     },
     {
-      "bytes": 22624,
+      "bytes": 22967,
       "path": "src/net/workbench_profiles.h",
-      "sha256": "c1264cae78ce799661d0fadc6d27ae8f88fba73b3ce2ef51398d5ced3e8502c4"
+      "sha256": "918a6ffc6554efe1768600237bfc361f17251a9f6737dc6f33e39fde0f407f10"
     },
     {
       "bytes": 9648,
@@ -6187,9 +6194,9 @@
       "sha256": "fb620642d0b9794d8d043318d6a6a99f0b3c5e14a13a1b8f13479af168b85646"
     },
     {
-      "bytes": 3907,
+      "bytes": 4022,
       "path": "src/platform/host_msg.h",
-      "sha256": "27a6733106104b3d61bec5d1cf0c334ee40460a48cae4b4e5e10eb508ee4be45"
+      "sha256": "709ad5b7ed97e7a64f7f611514b8d2966cf1db943d430b3fdff20b80f920e66b"
     },
     {
       "bytes": 6584,
@@ -6307,9 +6314,9 @@
       "sha256": "37d4571887d8b4d6658c396a5788b54e6d5d5ac16b3f2d7f1493c1437be0eb02"
     },
     {
-      "bytes": 46637,
+      "bytes": 46877,
       "path": "src/version.h",
-      "sha256": "840e912203057b36c0695814944a0eb63af362987f768c8ffbf3fabaaa7cd1b1"
+      "sha256": "14cd6c24d3295e39daf3d893ba72baffe06be20d43b87b674aa44e57bfda0545"
     },
     {
       "bytes": 2132,
@@ -6640,6 +6647,11 @@
       "bytes": 3467,
       "path": "tests/test_audio_clock_units.py",
       "sha256": "34af7ee380d75dc923be836e71aa628cffca1d9b9b6fc2088687119af2c58372"
+    },
+    {
+      "bytes": 10277,
+      "path": "tests/test_audio_convert.cpp",
+      "sha256": "b6e165fed006f5bb02888760c9f95f894e178197d36dd2f533c359a80c12b1fd"
     },
     {
       "bytes": 10363,
@@ -7382,6 +7394,11 @@
       "sha256": "31a5ea27ca4e04608e79c29e9c80c3e4005ced1de964689326521a9723395f3c"
     },
     {
+      "bytes": 7523,
+      "path": "tests/test_offline_preset_and_convert.py",
+      "sha256": "623ac26968bdd3f76e2d196f6fa4a26b162e69186ba03266765e83090afefd58"
+    },
+    {
       "bytes": 18191,
       "path": "tests/test_opra_eq.cpp",
       "sha256": "0e2412dc82c5d2d97270ec5f1c00b5fbf6a09b601ca4595cf0f6db357ba7a4c6"
@@ -8057,6 +8074,636 @@
       "sha256": "03d3b37a7e656a92b588ae56c2a60f701525489bcb7f2d6d91c9357d11a21da0"
     },
     {
+      "bytes": 1587,
+      "path": "third_party/flac/CMakeLists.txt",
+      "sha256": "cc92aad5134fc33385dccd01e08d79c46a62a853e5309fa800f04d08d97543f7"
+    },
+    {
+      "bytes": 1538,
+      "path": "third_party/flac/COPYING.Xiph",
+      "sha256": "9c595efca136ebdaf4130124ce79aaeb64483e1db4d39287110165bcedc26216"
+    },
+    {
+      "bytes": 878,
+      "path": "third_party/flac/config.h",
+      "sha256": "33fb13f760e0cc99194b5fb3847e485aa7a7126972fcbd0a1530d49d683c16af"
+    },
+    {
+      "bytes": 22574,
+      "path": "third_party/flac/include/FLAC/all.h",
+      "sha256": "37adfe3095b93feede9b862f9b96db9c29c6ce60566ebb65b1cf1a3dbe449c72"
+    },
+    {
+      "bytes": 2204,
+      "path": "third_party/flac/include/FLAC/assert.h",
+      "sha256": "2c5f7238d3494615dcd4388ee74db82e9def7ce4a7c09a58865e8865f391d67b"
+    },
+    {
+      "bytes": 7839,
+      "path": "third_party/flac/include/FLAC/callback.h",
+      "sha256": "9c73c90d7c55fe0a23bb8e7590590cd00beb072dd4dce636cc3c15ed49d02b96"
+    },
+    {
+      "bytes": 4217,
+      "path": "third_party/flac/include/FLAC/export.h",
+      "sha256": "1a2a8530fc3daa8f6edc142331c6a321228db1618f9ca35ee85f8addde06a163"
+    },
+    {
+      "bytes": 42399,
+      "path": "third_party/flac/include/FLAC/format.h",
+      "sha256": "9a87fbfb8cb8a1402bdd3c572f514baf9e9804d89a21aa2b80b9fdd8b823f225"
+    },
+    {
+      "bytes": 105162,
+      "path": "third_party/flac/include/FLAC/metadata.h",
+      "sha256": "604af968a5fbc2079fa496583a8bd3f281773c4cd762d6ee0fcbc2470a098fb2"
+    },
+    {
+      "bytes": 2136,
+      "path": "third_party/flac/include/FLAC/ordinals.h",
+      "sha256": "60eb4f5a88b3e594d35edd59840678bdb0b44ccad9914ba4fdbff2e41fec3441"
+    },
+    {
+      "bytes": 82325,
+      "path": "third_party/flac/include/FLAC/stream_decoder.h",
+      "sha256": "bce7f11390f16ff93492e37f9dbd20250055193ccaea8d4bbe1c9228cfa8a3ee"
+    },
+    {
+      "bytes": 89802,
+      "path": "third_party/flac/include/FLAC/stream_encoder.h",
+      "sha256": "04b53062583aed681b4964d1dc6d62f600ff5079fa1da40314fc9659ed6100a1"
+    },
+    {
+      "bytes": 8723,
+      "path": "third_party/flac/include/share/alloc.h",
+      "sha256": "bb75bc9b1e466d3d2ce98dda4532f38e91b3a091ba5d7c2b9ff6e464179db6ed"
+    },
+    {
+      "bytes": 8180,
+      "path": "third_party/flac/include/share/compat.h",
+      "sha256": "a7f16bc9b7d9eae266c207dbbaafdb8bad7ae630e4efa699f81a88e699f2415a"
+    },
+    {
+      "bytes": 3026,
+      "path": "third_party/flac/include/share/endswap.h",
+      "sha256": "6172328e3d3bebdb6e1020abafa7cbaa1417cf1fd23e231dc5b4eab9cab9ee1e"
+    },
+    {
+      "bytes": 7218,
+      "path": "third_party/flac/include/share/getopt.h",
+      "sha256": "a5cec8b2d386e532fbdde6ddf4299096f2ecd7b1c55a4dd7029e8b9311afdd80"
+    },
+    {
+      "bytes": 1221,
+      "path": "third_party/flac/include/share/grabbag.h",
+      "sha256": "ff97336fae098825d1cf7e2e3e3f2d6921c82859c51bb8f1a713f3ea6ca1643d"
+    },
+    {
+      "bytes": 2100,
+      "path": "third_party/flac/include/share/macros.h",
+      "sha256": "351e21885f3b61d7735d6d4331c3377b99abc39598cd32501c8b49f096876407"
+    },
+    {
+      "bytes": 2950,
+      "path": "third_party/flac/include/share/private.h",
+      "sha256": "dc05bb759d4e0e223d18d3219aad6c2bdf3cd616c69bf422194113b5a387e546"
+    },
+    {
+      "bytes": 2271,
+      "path": "third_party/flac/include/share/replaygain_analysis.h",
+      "sha256": "a03d11159a7cde1aafe15969834c5804e847831f1cfa2b4404020162fe16f751"
+    },
+    {
+      "bytes": 2290,
+      "path": "third_party/flac/include/share/replaygain_synthesis.h",
+      "sha256": "10f3373f66558103a2186fb5167c6e42f4f18c51761fe6cbbeffda63fb02e7d3"
+    },
+    {
+      "bytes": 2557,
+      "path": "third_party/flac/include/share/safe_str.h",
+      "sha256": "b65e7b6b0661a9eea572eee14b9e2bd8798412d24e8a97795b0a1771fafbcb3d"
+    },
+    {
+      "bytes": 841,
+      "path": "third_party/flac/include/share/utf8.h",
+      "sha256": "d7034ecf25f8b43e1eb246ed6f955716ec01bb82d60cf1fbe4a701eb99aec31b"
+    },
+    {
+      "bytes": 2811,
+      "path": "third_party/flac/include/share/win_utf8_io.h",
+      "sha256": "b346955aee914b9d1a2a5f2aeef7ae935a25809b9c4575f3da9cd0e21a35c8f6"
+    },
+    {
+      "bytes": 3812,
+      "path": "third_party/flac/src/libFLAC/bitmath.c",
+      "sha256": "4da14fd551ed403928be4e0d834eeb411f8655bf69c4ddbee0bdf7c1a1635cad"
+    },
+    {
+      "bytes": 33134,
+      "path": "third_party/flac/src/libFLAC/bitreader.c",
+      "sha256": "f93cd74eb7dc3147565684b25a140578d9bd17a575ddaa0fc0ad3ece6577f2f4"
+    },
+    {
+      "bytes": 32036,
+      "path": "third_party/flac/src/libFLAC/bitwriter.c",
+      "sha256": "9621d153569a3f86e09d7c2e0b9cf778ccdaab2f37bdd2c1dc269426264e4ad5"
+    },
+    {
+      "bytes": 7674,
+      "path": "third_party/flac/src/libFLAC/cpu.c",
+      "sha256": "4ef4a4626deeb3c78ca9b1dfaf950b64810508575e942a668f47b768f25f933d"
+    },
+    {
+      "bytes": 25042,
+      "path": "third_party/flac/src/libFLAC/crc.c",
+      "sha256": "7f6b8380c876bbef21f07ad6edd306bafdfa660fc942379d840e062aa72323f7"
+    },
+    {
+      "bytes": 4010,
+      "path": "third_party/flac/src/libFLAC/deduplication/bitreader_read_rice_signed_block.c",
+      "sha256": "77fb483173c97bb4da526eeb78ce3acd18a904b63192fb86c3ab98c47ee0a049"
+    },
+    {
+      "bytes": 437,
+      "path": "third_party/flac/src/libFLAC/deduplication/lpc_compute_autocorrelation_intrin.c",
+      "sha256": "68cda07ba2b576f426134968fc41f43874882591f52b74d96337d945d3121801"
+    },
+    {
+      "bytes": 2000,
+      "path": "third_party/flac/src/libFLAC/deduplication/lpc_compute_autocorrelation_intrin_neon.c",
+      "sha256": "0871a7aa31c2962d0554581db3f0d698fa13357dd5b9f1aa9f2c3e8717a60ae2"
+    },
+    {
+      "bytes": 2245,
+      "path": "third_party/flac/src/libFLAC/deduplication/lpc_compute_autocorrelation_intrin_sse2.c",
+      "sha256": "948db3f2069b360176d868f8485ebafdb397e22325975ea41cbe41041eebe3be"
+    },
+    {
+      "bytes": 25446,
+      "path": "third_party/flac/src/libFLAC/fixed.c",
+      "sha256": "d37b20832fe5c6d21e39fc10f85eccff0b06ebd1bea2ae1032f9067c61d0bffb"
+    },
+    {
+      "bytes": 16326,
+      "path": "third_party/flac/src/libFLAC/fixed_intrin_avx2.c",
+      "sha256": "ff6d9226594aa7f5fdce2e22b07f5fa43d397c270024ce4aa0c377381686f7a4"
+    },
+    {
+      "bytes": 8967,
+      "path": "third_party/flac/src/libFLAC/fixed_intrin_sse2.c",
+      "sha256": "a7ae722de453507b5e7c1077e4b7cf98f82a097400d694468970696e139818e9"
+    },
+    {
+      "bytes": 9671,
+      "path": "third_party/flac/src/libFLAC/fixed_intrin_sse42.c",
+      "sha256": "79444b4f48845d2bc195d22a8ef2107272f9c357a2e4329d1d7662d6edba5b38"
+    },
+    {
+      "bytes": 8165,
+      "path": "third_party/flac/src/libFLAC/fixed_intrin_ssse3.c",
+      "sha256": "934c0fa31ea3a6edb049151ce5bd5586fe48320ef45172bee1f483e3eb1d0580"
+    },
+    {
+      "bytes": 9470,
+      "path": "third_party/flac/src/libFLAC/float.c",
+      "sha256": "3a86158859e15c719bbef7d7bc591eb705e7ac5fc10789f506c932baedfa6f3c"
+    },
+    {
+      "bytes": 22723,
+      "path": "third_party/flac/src/libFLAC/format.c",
+      "sha256": "3bc2f6a910d3a86ced2ac46c09518f2c2c29f25862006b7bc3fd7d296b47df40"
+    },
+    {
+      "bytes": 2031,
+      "path": "third_party/flac/src/libFLAC/include/private/all.h",
+      "sha256": "286b61272250fd6f3d1f1ff63f4df47fd6abfda39299dd6725a2fe36cf56febb"
+    },
+    {
+      "bytes": 6773,
+      "path": "third_party/flac/src/libFLAC/include/private/bitmath.h",
+      "sha256": "af7dd4750c1837eb0163f0bb6040e6816aa8b4a9e9be7d02fb7a7f03def84ee0"
+    },
+    {
+      "bytes": 5256,
+      "path": "third_party/flac/src/libFLAC/include/private/bitreader.h",
+      "sha256": "af6b25c7fae616bc66a340bd094851efe58c7746e230b424a7f2c83248d0db1c"
+    },
+    {
+      "bytes": 5023,
+      "path": "third_party/flac/src/libFLAC/include/private/bitwriter.h",
+      "sha256": "215111571f449bc2452711388dd03c6f3f1e9e744abe88ed05699eb8f863c29b"
+    },
+    {
+      "bytes": 6108,
+      "path": "third_party/flac/src/libFLAC/include/private/cpu.h",
+      "sha256": "4d63d2ea26f8ee309f9a7dc9a05865b34dbbbd0a6db0f2653d25fb72eb1e51a8"
+    },
+    {
+      "bytes": 2659,
+      "path": "third_party/flac/src/libFLAC/include/private/crc.h",
+      "sha256": "e5747aac5d46c0a1260172ee890f4700a19ea61b5ed2f1da8d2704d5d0b67ef0"
+    },
+    {
+      "bytes": 6666,
+      "path": "third_party/flac/src/libFLAC/include/private/fixed.h",
+      "sha256": "b337f86a7fdbe7abd484069c470af8948c685fc08dbd1118f6d8dd929dad8890"
+    },
+    {
+      "bytes": 3727,
+      "path": "third_party/flac/src/libFLAC/include/private/float.h",
+      "sha256": "ef29046d08c515a0695a6277544415fcded1d07a188e922ccfc4e2c7f9ce2a75"
+    },
+    {
+      "bytes": 2598,
+      "path": "third_party/flac/src/libFLAC/include/private/format.h",
+      "sha256": "fac006176dc60fed3a4a7303b739dd7d4e5d78d0ff69872549245608d6cc7a92"
+    },
+    {
+      "bytes": 13963,
+      "path": "third_party/flac/src/libFLAC/include/private/lpc.h",
+      "sha256": "460f167d013752291d804fee523601dbc54eece88a7b5158c762259459c4ddd8"
+    },
+    {
+      "bytes": 2730,
+      "path": "third_party/flac/src/libFLAC/include/private/macros.h",
+      "sha256": "98bad57485a84d02daa746da1eeea29bb6a2d269feb1ccd351bf6ccc00ed2d58"
+    },
+    {
+      "bytes": 1692,
+      "path": "third_party/flac/src/libFLAC/include/private/md5.h",
+      "sha256": "451a711e90a651a1ac959ab49e5ebbd74528e036c921cbba2600e1075b4810e2"
+    },
+    {
+      "bytes": 2873,
+      "path": "third_party/flac/src/libFLAC/include/private/memory.h",
+      "sha256": "87176c89f312d1e07792b6aee68c01d42b7617fb04ff185a0542c5a87970d0c6"
+    },
+    {
+      "bytes": 2153,
+      "path": "third_party/flac/src/libFLAC/include/private/metadata.h",
+      "sha256": "67db3863056c09d6c7c315d08bcffddadc630879e63100f4d5e3ad145b12ad3c"
+    },
+    {
+      "bytes": 3334,
+      "path": "third_party/flac/src/libFLAC/include/private/stream_encoder.h",
+      "sha256": "d17cdcb68dedd10566c21904138318fe15aa3cc3f83763e8615754dff49786cb"
+    },
+    {
+      "bytes": 2705,
+      "path": "third_party/flac/src/libFLAC/include/private/stream_encoder_framing.h",
+      "sha256": "456f8621e9ebe357cef5855a989f1f0b72c54daa3ee252a81d1f18a7a5f60c67"
+    },
+    {
+      "bytes": 3628,
+      "path": "third_party/flac/src/libFLAC/include/private/window.h",
+      "sha256": "8287dd217ff119bff144b8b7b65b29713472ed8d07defe9a2f26989b81e819af"
+    },
+    {
+      "bytes": 1809,
+      "path": "third_party/flac/src/libFLAC/include/protected/all.h",
+      "sha256": "3ae8a545a5d1844dadc6fbd53bb388f024c2330632d33b78c86c0b9bb64d2e8e"
+    },
+    {
+      "bytes": 2586,
+      "path": "third_party/flac/src/libFLAC/include/protected/stream_decoder.h",
+      "sha256": "66c3cd8cb3a34776f7b68456532d52598879550bdfb3cc11ec4f7d3154636221"
+    },
+    {
+      "bytes": 4131,
+      "path": "third_party/flac/src/libFLAC/include/protected/stream_encoder.h",
+      "sha256": "9d381db261b6a12f82dd9206e509500435116adce70c35a8d43e3e63676c34eb"
+    },
+    {
+      "bytes": 63387,
+      "path": "third_party/flac/src/libFLAC/lpc.c",
+      "sha256": "68cee58e3d223a202512896773ee4a8979aa428447f8b581a32ff9f6bf130848"
+    },
+    {
+      "bytes": 72390,
+      "path": "third_party/flac/src/libFLAC/lpc_intrin_avx2.c",
+      "sha256": "f1c37011da8b471b8c604f0879614e2b799df7125048806ac2688fb9baf0da66"
+    },
+    {
+      "bytes": 2857,
+      "path": "third_party/flac/src/libFLAC/lpc_intrin_fma.c",
+      "sha256": "730d09a9b17a6c04a193b2d66caa4dc00abcb7fb3fcdf2fb8243f42739af832e"
+    },
+    {
+      "bytes": 69195,
+      "path": "third_party/flac/src/libFLAC/lpc_intrin_neon.c",
+      "sha256": "85b661abf13a11bd2545b71c0cabf0dcc8b440c8cacd93aa9a3c796d294e536f"
+    },
+    {
+      "bytes": 50882,
+      "path": "third_party/flac/src/libFLAC/lpc_intrin_sse2.c",
+      "sha256": "8cd6322d87b11dfc35be5b9a9ebd0283ece4a578864fceee4f56f408eaafd3e4"
+    },
+    {
+      "bytes": 51163,
+      "path": "third_party/flac/src/libFLAC/lpc_intrin_sse41.c",
+      "sha256": "b1440c3cdea6fe19b38ff5eb7176f48dca7ee6f2122ae7f940808f384f0d32fc"
+    },
+    {
+      "bytes": 17723,
+      "path": "third_party/flac/src/libFLAC/md5.c",
+      "sha256": "f28eca8761137e601f557bae55220a61f52ffffcd62443c3ce9de1a46519b345"
+    },
+    {
+      "bytes": 6822,
+      "path": "third_party/flac/src/libFLAC/memory.c",
+      "sha256": "683678028aacdc1885ff2798c6846daa6026b963f2705d483fc26f4ffc7b09ae"
+    },
+    {
+      "bytes": 132054,
+      "path": "third_party/flac/src/libFLAC/metadata_iterators.c",
+      "sha256": "ffbe5e36027c43db1c30c68ade919a47a6718618422e71457eecccb434d71799"
+    },
+    {
+      "bytes": 70495,
+      "path": "third_party/flac/src/libFLAC/metadata_object.c",
+      "sha256": "712c40e7054ca203b508d8a20370738a777885db30fb7aa0693036cca6341a0b"
+    },
+    {
+      "bytes": 171014,
+      "path": "third_party/flac/src/libFLAC/stream_decoder.c",
+      "sha256": "931ee9e0ee96dd975e2df7efacf98e87b11ba38c3aeaa62eb0d95be2977e091e"
+    },
+    {
+      "bytes": 230711,
+      "path": "third_party/flac/src/libFLAC/stream_encoder.c",
+      "sha256": "46ee6495d51b8bcc6207d9c259b8bd6b4d99525f9cb71209023840e1374a9bf7"
+    },
+    {
+      "bytes": 25957,
+      "path": "third_party/flac/src/libFLAC/stream_encoder_framing.c",
+      "sha256": "0575c459e9cc2641a3ab9b0ffd8eeaa792e2871aef2a5ec90e3374a2388c0198"
+    },
+    {
+      "bytes": 6265,
+      "path": "third_party/flac/src/libFLAC/stream_encoder_intrin_avx2.c",
+      "sha256": "5516b75feead30e354c18ef90db74f00f06092d805790a58ef37ad0e2b8eae5f"
+    },
+    {
+      "bytes": 6590,
+      "path": "third_party/flac/src/libFLAC/stream_encoder_intrin_sse2.c",
+      "sha256": "37345559232ab55d96bab56c8aa76ad85837eebed2c20c284f600de1e3374247"
+    },
+    {
+      "bytes": 6344,
+      "path": "third_party/flac/src/libFLAC/stream_encoder_intrin_ssse3.c",
+      "sha256": "2e437a28abb732f9e14e39ec42128ca1bbf5cebcf4048b87bc6ed40a6bdd0295"
+    },
+    {
+      "bytes": 9780,
+      "path": "third_party/flac/src/libFLAC/window.c",
+      "sha256": "33d7e2a779b863fe94451136b81f7c8332fbc86054f3163127f4608437b2fbf6"
+    },
+    {
+      "bytes": 10295,
+      "path": "third_party/flac/src/share/win_utf8_io/win_utf8_io.c",
+      "sha256": "680e7e9978f9edcb204c9aac7a521a9aebe4758b3fcfb80481e49d62bc486784"
+    },
+    {
+      "bytes": 915,
+      "path": "third_party/lame/CMakeLists.txt",
+      "sha256": "633b90714aaeec6eafffcaff1d14ed233d0ecdfc802d6fc2a24d3290bcb9107a"
+    },
+    {
+      "bytes": 25765,
+      "path": "third_party/lame/COPYING",
+      "sha256": "782a593869b3589bf63103745e10526b239fc5214fe444cfaf86dfd9bd805277"
+    },
+    {
+      "bytes": 516,
+      "path": "third_party/lame/LICENSE",
+      "sha256": "d70c03212d820da860e3f962e04f82fb08e1b49cc55941bd95803483fb376a63"
+    },
+    {
+      "bytes": 803,
+      "path": "third_party/lame/config.h",
+      "sha256": "aab0da63e07e3e9a07b8504d0a0633a35b173336a5344097afc7f39c4bcf7d9b"
+    },
+    {
+      "bytes": 51532,
+      "path": "third_party/lame/include/lame.h",
+      "sha256": "1c7f039f0cbae16168b59d401c2c370e9fbd079353ee4aaae1889c0ee874557d"
+    },
+    {
+      "bytes": 30699,
+      "path": "third_party/lame/libmp3lame/VbrTag.c",
+      "sha256": "9355b1ebc280d890f8b0ed22540a8b7f820527ecda1a11890bd77146e1680aaa"
+    },
+    {
+      "bytes": 3008,
+      "path": "third_party/lame/libmp3lame/VbrTag.h",
+      "sha256": "79408121f07e9e615f1787fc811fff701434a0f7ac8a299e6f7b68d57bae7a03"
+    },
+    {
+      "bytes": 19517,
+      "path": "third_party/lame/libmp3lame/VbrTagCrc.h",
+      "sha256": "b3901979cf2f4a9ab816937b2eb694adbd8a319a235aafc2f4f32540eb874c8f"
+    },
+    {
+      "bytes": 37170,
+      "path": "third_party/lame/libmp3lame/bitstream.c",
+      "sha256": "7729a5f7bd26a64663018c41602d120fd24d7f12b16944b85d1a55415be32859"
+    },
+    {
+      "bytes": 1603,
+      "path": "third_party/lame/libmp3lame/bitstream.h",
+      "sha256": "8bbbd865de57ef9f3262aca2610d492143c1cc703708cea7735bb3a65657cedb"
+    },
+    {
+      "bytes": 19062,
+      "path": "third_party/lame/libmp3lame/encoder.c",
+      "sha256": "4abec14e52c859f97d501e70206f86867c6993f698f8ff2b602064a4baa9a893"
+    },
+    {
+      "bytes": 4252,
+      "path": "third_party/lame/libmp3lame/encoder.h",
+      "sha256": "568fe18644ad516002d5f26dfc9e6ea44e71e4028fbaf983af463419490c6d5b"
+    },
+    {
+      "bytes": 10234,
+      "path": "third_party/lame/libmp3lame/fft.c",
+      "sha256": "6d088d98607056b77f2dd37f43e234ecffb64b830f1ab03cf47cb3379b543a79"
+    },
+    {
+      "bytes": 1262,
+      "path": "third_party/lame/libmp3lame/fft.h",
+      "sha256": "f0b8ba0493edcca3c515c500624c2d11293f2a24022edaadc28a21c1e6eb1593"
+    },
+    {
+      "bytes": 20758,
+      "path": "third_party/lame/libmp3lame/gain_analysis.c",
+      "sha256": "4f58f6275e02e101a594bd7c2e419a6e9c74833a0d84610e74ef6ce9c77ccdc9"
+    },
+    {
+      "bytes": 4311,
+      "path": "third_party/lame/libmp3lame/gain_analysis.h",
+      "sha256": "d8cbddfb157c2bdc4972f1ce938ed270dafeb7948f0f332a5f654897ac4181d7"
+    },
+    {
+      "bytes": 55663,
+      "path": "third_party/lame/libmp3lame/id3tag.c",
+      "sha256": "6e4af7580a1178b52bba7e23ba42d947a31a50160f9075137e5d21c825ef3958"
+    },
+    {
+      "bytes": 1868,
+      "path": "third_party/lame/libmp3lame/id3tag.h",
+      "sha256": "e920373c04f518d1ef09e466337efee911e164f31300722bdafa01ad24dc1a0f"
+    },
+    {
+      "bytes": 2509,
+      "path": "third_party/lame/libmp3lame/l3side.h",
+      "sha256": "3690dec19d04c6257b72cc1b82c47aa8f516b71526a34ced76fffc66408e9b84"
+    },
+    {
+      "bytes": 3173,
+      "path": "third_party/lame/libmp3lame/lame-analysis.h",
+      "sha256": "d165ac37df83b3f2b5e19ad765a0d38297147e27bd5adb793cb34aaaacfae2bb"
+    },
+    {
+      "bytes": 87974,
+      "path": "third_party/lame/libmp3lame/lame.c",
+      "sha256": "005cc9d1b67907c7dac75b29d62c4e9038446c32a1d6e11ebbfdf8453c4b791f"
+    },
+    {
+      "bytes": 8349,
+      "path": "third_party/lame/libmp3lame/lame_global_flags.h",
+      "sha256": "eeaffa3040bbb7585baa4946a741cdf43de835460d695cc0c933b45c04a9aa74"
+    },
+    {
+      "bytes": 663,
+      "path": "third_party/lame/libmp3lame/lameerror.h",
+      "sha256": "18bb10cc9954aa21b8e463068a0c2696400f61d0814cc6d985326c26c289f36b"
+    },
+    {
+      "bytes": 4709,
+      "path": "third_party/lame/libmp3lame/machine.h",
+      "sha256": "e0cb35d0cfe95a891d84a7aeefc7ce5d38d3c565ace215f957ba0a2c4ab433ad"
+    },
+    {
+      "bytes": 38113,
+      "path": "third_party/lame/libmp3lame/newmdct.c",
+      "sha256": "8bee1e7716ee6e48ae46e0bcc8826337ca7c4bd38ac417b705ce19e79a297ea3"
+    },
+    {
+      "bytes": 1020,
+      "path": "third_party/lame/libmp3lame/newmdct.h",
+      "sha256": "84abe1827cba1b87f2e54d81abb1083282e84ea024bfa8dd7f800de540846c74"
+    },
+    {
+      "bytes": 15996,
+      "path": "third_party/lame/libmp3lame/presets.c",
+      "sha256": "c61f1b34d57f1bdbcf55ff302676c4718ecdf21668d9007fde9a89d9f9f4dd50"
+    },
+    {
+      "bytes": 73088,
+      "path": "third_party/lame/libmp3lame/psymodel.c",
+      "sha256": "6940ac558cc093328866ddfd704c598dce73253ed07c3a65bec2ea0baf5352af"
+    },
+    {
+      "bytes": 2088,
+      "path": "third_party/lame/libmp3lame/psymodel.h",
+      "sha256": "c4bc501b33d27e0bded540a511200ef72dc67aa8f6aff04a6e67347c52454e42"
+    },
+    {
+      "bytes": 68632,
+      "path": "third_party/lame/libmp3lame/quantize.c",
+      "sha256": "26885aa305e6ab0d4e86a9668339b43c81533bf2507d0bf3c4d0b930e58cd153"
+    },
+    {
+      "bytes": 1594,
+      "path": "third_party/lame/libmp3lame/quantize.h",
+      "sha256": "edf1d6ca01e5921c44546942b94337c3108dad086437a86bb94dc39e8471f32c"
+    },
+    {
+      "bytes": 35125,
+      "path": "third_party/lame/libmp3lame/quantize_pvt.c",
+      "sha256": "4cc6107b5c05de4f3854a08364cef19604a9e4d3840911aa36b888d952f2cdc7"
+    },
+    {
+      "bytes": 4391,
+      "path": "third_party/lame/libmp3lame/quantize_pvt.h",
+      "sha256": "5c2fb6f4bacd9922f28334a6fde18edf992447b1a17d111a91afd615df1c82a7"
+    },
+    {
+      "bytes": 10504,
+      "path": "third_party/lame/libmp3lame/reservoir.c",
+      "sha256": "777ad1922b5eaa5933a9b8a353601e4fa4b016af90aa360fa57c094559e1382e"
+    },
+    {
+      "bytes": 1254,
+      "path": "third_party/lame/libmp3lame/reservoir.h",
+      "sha256": "ed8aaeb8098d8511feef27d3fa60b7204a81ccf47a1507da0b17065b76c4759c"
+    },
+    {
+      "bytes": 56492,
+      "path": "third_party/lame/libmp3lame/set_get.c",
+      "sha256": "c7b3c293ea4e8f6c28eac797f4148b848e112e7918b9b78f8a9de280088acafe"
+    },
+    {
+      "bytes": 2663,
+      "path": "third_party/lame/libmp3lame/set_get.h",
+      "sha256": "2c5a24bb14e070ff39eff0c83966ffe928c79d28347ef308260322e26d7ef194"
+    },
+    {
+      "bytes": 21879,
+      "path": "third_party/lame/libmp3lame/tables.c",
+      "sha256": "115af8a4c2a8a508f85ce00a71fd517634d82d822632836f4f94b3392c27bc82"
+    },
+    {
+      "bytes": 2568,
+      "path": "third_party/lame/libmp3lame/tables.h",
+      "sha256": "5cbdfcdff364e9d47ebcbb7f79bb9ed72014fdbefeb01cdc6805a4d390d84545"
+    },
+    {
+      "bytes": 39516,
+      "path": "third_party/lame/libmp3lame/takehiro.c",
+      "sha256": "b8af0a7c3f23f35322c9baf2680b6c4a2a9132c3c448a23d7fa61a70804b9144"
+    },
+    {
+      "bytes": 26845,
+      "path": "third_party/lame/libmp3lame/util.c",
+      "sha256": "047ae5f2cb62d2b1db9500ef9a7cf7ffbe855ed67b19dec6ea5a39dcf776f3dd"
+    },
+    {
+      "bytes": 22592,
+      "path": "third_party/lame/libmp3lame/util.h",
+      "sha256": "4b98e204db5f79b3557c943fa61d34b15fda0dd7d705de2bfbb8ae6dfa04a3ee"
+    },
+    {
+      "bytes": 48249,
+      "path": "third_party/lame/libmp3lame/vbrquantize.c",
+      "sha256": "2d6046109d8222df9df249394128d765e5b099bf163f6e9e8c21f8386279e1cc"
+    },
+    {
+      "bytes": 1100,
+      "path": "third_party/lame/libmp3lame/vbrquantize.h",
+      "sha256": "2afaa938232a7738f2c8de45a6ba65b95d594a7fa095b84132dc6edcc9add575"
+    },
+    {
+      "bytes": 1046,
+      "path": "third_party/lame/libmp3lame/vector/lame_intrin.h",
+      "sha256": "ea30a71c7f77307abd7cee19840dd297dd90c2fae943b0b2077717497d0cfe4b"
+    },
+    {
+      "bytes": 8747,
+      "path": "third_party/lame/libmp3lame/vector/xmm_quantize_sub.c",
+      "sha256": "da783e365d942e8d04419842e664acd3b17966e50d51877ee7878e735c4ba4da"
+    },
+    {
+      "bytes": 7086,
+      "path": "third_party/lame/libmp3lame/version.c",
+      "sha256": "ffb6cdbed35ba4df6a9f88fa9aeb03cde226b9f0ca5732eb2e59b8742f33e0ee"
+    },
+    {
+      "bytes": 2383,
+      "path": "third_party/lame/libmp3lame/version.h",
+      "sha256": "571967b0d53c571710ac354e96520a2ccb5a90cbe08c041355c033677b3b1756"
+    },
+    {
       "bytes": 26526,
       "path": "third_party/sacd-reference/COPYING.LGPLv2.1",
       "sha256": "b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe"
@@ -8577,9 +9224,9 @@
       "sha256": "e2a4fc2075675ab8cedbfa8de49d6cfda5888ad3ed780a9759874cb1fbdc0b2e"
     },
     {
-      "bytes": 105992,
+      "bytes": 106280,
       "path": "tools/launcher.cpp",
-      "sha256": "33dba1bfe6f8b9e3cc813bc2a808f58029fe903b57588ac74f77c1b4c7fda832"
+      "sha256": "dd2da3237717c5f7987c89bdaede5eff550720258f24884be7c75e1b58ca3b11"
     },
     {
       "bytes": 2880,
@@ -8622,9 +9269,9 @@
       "sha256": "dd3daef665360455938bbd2aacf5327628234ba5e4b51c5630f5a0dc6a6e6964"
     },
     {
-      "bytes": 20603,
+      "bytes": 20905,
       "path": "tools/make_source_archive.py",
-      "sha256": "e3f8034186010b199280b435ae012bf852eaf4f27315a382d4117b4fbaaaa477"
+      "sha256": "0fc92ccfbc2332915651902cc910884b90b8836da5e830fd872d5c5f539d8bd6"
     },
     {
       "bytes": 396,
@@ -9112,9 +9759,9 @@
       "sha256": "2a3cf7a24fa6937a51ec54e8df9dc7700b0a73572a8e4ab0b82c67482e5bf7b2"
     },
     {
-      "bytes": 1237731,
+      "bytes": 1247295,
       "path": "tools/rtaweb.cpp",
-      "sha256": "64d9fad6a2d92e5caa0a80a63c38d32398732b3600da63bd55bce316a27832b6"
+      "sha256": "082eb21bbe2569813262ec1afa8771a238a7891d0dd2bb43ccbb36c42ed5704d"
     },
     {
       "bytes": 11291,
@@ -9433,7 +10080,7 @@
     }
   ],
   "format": "rlplayer-source-v1",
-  "payload_file_count": 1883,
+  "payload_file_count": 2012,
   "private_key_guard": "Actual PEM private-key blocks reject the archive; quoted detection patterns are legal",
   "reviewed_mock_credentials": [
     {
@@ -9445,7 +10092,7 @@
       "sha256": "f2ede4328a46bf52821f7ad503462c19948d320fbdd287bb1ae7a4eb03a92c5a"
     }
   ],
-  "source_bytes": 28195792,
-  "source_file_count": 1882,
-  "version": "3.6.17"
+  "source_bytes": 30899460,
+  "source_file_count": 2011,
+  "version": "3.6.18"
 }
