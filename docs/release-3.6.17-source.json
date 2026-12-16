@@ -1,0 +1,38 @@
+{
+  "version": "3.6.17",
+  "sourceCommit": "86d062210ba9d463a61449c87080f7f0b32c8665",
+  "frozenSourceFiles": 1883,
+  "archiveEntries": 1885,
+  "sourceArchive": {
+    "bytes": 29051017,
+    "sha256": "903a91b2e0205d88ec5a70a3b549f63533d0190e2bb116bcd90513cd91a62eed",
+    "file": "RLPlayer-3.6.17-source.zip"
+  },
+  "acceptedPackage": {
+    "bytes": 527760798,
+    "sha256": "c2860d0722af03b5364fc9034c3bf12eb33cfc7ee0d625ae985d7c845fdb0452",
+    "file": "RLPlayer-3.6.17-win64.zip"
+  },
+  "updateSigningKey": {
+    "kid": "rlplayer-win-e0262fa08ad9e8be",
+    "algorithm": "PS256",
+    "rsaBits": 3072,
+    "rotatedFrom": "rlplayer-win-2b840e20e945a5ce"
+  },
+  "sourcePolicy": "The source snapshot commit reproduces all 1,885 accepted source ZIP entries byte for byte. This documentation commit updates README.md and adds docs/release-3.6.17-source.json while preserving existing homepage images.",
+  "readmeOverride": {
+    "path": "README.md",
+    "frozenSHA256": "fcae4f868a7846da6748c28dec7a1d6f1f2084f63b1b78189571fe14dfe5765a",
+    "publishedSHA256": "b4e7fbcc6f3c65eb067b9e3ee04933b7648e966c190139290a8e8ce20c0fee5f"
+  },
+  "addedDocumentation": [
+    "docs/release-3.6.17-source.json",
+    "docs/release-3.4.0-source.json",
+    "docs/images/homepage/provenance.json",
+    "docs/images/homepage/listening-albums.webp",
+    "docs/images/homepage/listening-room.webp",
+    "docs/images/homepage/pro-console.webp"
+  ],
+  "homepage": "https://rlplayer.rainlain.com/",
+  "sourceArchiveSHA256": "903a91b2e0205d88ec5a70a3b549f63533d0190e2bb116bcd90513cd91a62eed"
+}
