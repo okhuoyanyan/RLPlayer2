@@ -196,6 +196,13 @@ int main() {
             "\"max_tokens\":64,\"temperature\":1.00}";
         ck(body3 == expect3, "\\r 与控制字符 \\u00xx 转义 + temperature 两位小数", body3);
 
+        // 默认关闭思考模式（thinking.type="disabled"）
+        const std::string dsBody =
+            llm_build_chat_body("deepseek-flash", {{"user", "ping"}}, 64, 0.2f, false);
+        ck(dsBody.find("\"thinking\":{\"type\":\"disabled\"}") != std::string::npos &&
+           dsBody.find("reasoning_effort") == std::string::npos,
+           "deepseek-flash 默认关闭思考模式 (thinking.type=disabled)", dsBody);
+
         // 转义输出必须是合法 JSON 且能无损还原（escape↔parse 互逆）
         const std::string weird = "引号\"反斜杠\\换行\n制表\t" "\x01" "控制字";
         const rta::net::Json j = rta::net::json_parse("{\"v\":\"" + llm_esc(weird) + "\"}");

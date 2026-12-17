@@ -53,11 +53,14 @@
 #include "net/http_client.h"
 #include "net/json.h"
 #include "meta/match.h"          // Candidate 的唯一定义(评分与 provider 共用,2026-10-21 统一)
+#include "meta/parse.h"          // parse_track_metadata / parse_strip_artist_note
 #include "meta/year.h"           // E-14：年份清洗统一由此头提供
 #include "version.h"
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -106,6 +109,7 @@ struct ProviderQuery {
     std::string album;
     std::string circle;
     std::string dirName;    // 父目录名（如「专辑名 @ 社团」）
+    std::vector<std::string> altQueries; // 补充查询变体（简繁转换 / 去版本词等）
 };
 
 // ---------------------------------------------------------------------------
@@ -294,6 +298,16 @@ inline rta::net::HttpResponse pv_http_get_retry503(const std::string& url,
     return resp;
 }
 
+inline std::string pv_cover_host_url(const std::string& url) {
+    const char* value = std::getenv("RLPLAYER_COVER_HOST");
+    if (!value || !*value) return url;
+    std::string host = value;
+    while (!host.empty() && host.back() == '/') host.pop_back();
+    const size_t scheme = url.find("://");
+    const size_t path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
+    return host + (path == std::string::npos ? std::string() : url.substr(path));
+}
+
 // ---------------------------------------------------------------------------
 // QQ 搜索
 // ---------------------------------------------------------------------------
@@ -344,18 +358,100 @@ inline std::vector<Candidate> parse_qq_search(const std::string& text, std::stri
     return out;
 }
 
+inline std::vector<Candidate> parse_qq_smartbox_songs(const std::string& text) {
+    std::vector<Candidate> out;
+    const rta::net::Json j = rta::net::json_parse(text);
+    if (j.type != rta::net::Json::Obj) return out;
+    const rta::net::Json& list = j["data"]["song"]["itemlist"];
+    if (list.type != rta::net::Json::Arr) return out;
+    for (size_t i = 0; i < list.size() && out.size() < 8; ++i) {
+        const rta::net::Json& c = list.at(i);
+        Candidate d;
+        d.source = "qq";
+        d.title = c["name"].s();
+        d.artist = c["singer"].s();
+        d.songId = c["mid"].s();
+        if (!d.title.empty() && !d.songId.empty()) out.push_back(std::move(d));
+    }
+    return out;
+}
+
+// 批查 QQ 单曲详情补全 album.mid / coverUrl / durationMs（smartbox 回退条目没有专辑与时长字段）。
+inline void pv_hydrate_qq_songs(std::vector<Candidate>& out) {
+    if (out.empty() || rta::net::http_budget_expired()) return;
+    std::string mids;
+    for (const Candidate& c : out) {
+        if (c.songId.empty()) continue;
+        if (!c.coverUrl.empty() && c.durationMs > 0) continue;
+        if (!mids.empty()) mids += ",";
+        mids += c.songId;
+    }
+    if (mids.empty()) return;
+    const std::string url = pv_cover_host_url("https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg") +
+        "?songmid=" + percent_enc_utf8(mids) + "&tpl=yqq_song_detail&format=json";
+    const rta::net::HttpResponse dr = rta::net::http_get(
+        url, { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" }, 4000);
+    if (dr.status < 200 || dr.status >= 300) return;
+    const rta::net::Json dj = rta::net::json_parse(std::string(dr.body.begin(), dr.body.end()));
+    const rta::net::Json& data = dj["data"];
+    if (data.type != rta::net::Json::Arr) return;
+    for (size_t i = 0; i < data.size(); ++i) {
+        const rta::net::Json& s = data.at(i);
+        const std::string mid = s["mid"].s();
+        if (mid.empty()) continue;
+        const std::string t = !s["title"].s().empty() ? s["title"].s() : s["name"].s();
+        const std::string ar = pv_join_names(s["singer"]);
+        const std::string al = s["album"]["name"].s();
+        const std::string alMid = s["album"]["mid"].s();
+        const double interval = s["interval"].n();
+        const int durMs = interval > 0.0 ? (int)(interval * 1000.0) : 0;
+        const std::string yr = pv_year4(!s["time_public"].s().empty() ? s["time_public"].s() : s["album"]["time_public"].s());
+        for (Candidate& c : out) {
+            if (c.songId != mid) continue;
+            if (!t.empty()) c.title = t;
+            if (!ar.empty()) c.artist = ar;
+            if (c.album.empty() && !al.empty()) c.album = al;
+            if (c.albumId.empty() && !alMid.empty()) c.albumId = alMid;
+            if (c.coverUrl.empty() && !alMid.empty())
+                c.coverUrl = "https://y.gtimg.cn/music/photo_new/T002R800x800M000" + alMid + ".jpg";
+            if (c.durationMs <= 0 && durMs > 0) c.durationMs = durMs;
+            if (c.year.empty() && !yr.empty()) c.year = yr;
+        }
+    }
+}
+
 // POST https://u.y.qq.com/cgi-bin/musicu.fcg(头 Referer: https://y.qq.com/;body 已是 JSON,
-// 中文原样 UTF-8,与探活一致)。err 为空 = 成功。
+// 中文原样 UTF-8,与探活一致)。主查询空或被拒时回落 smartbox_new.fcg 并批量补全专辑与时长。err 为空 = 成功。
 inline std::vector<Candidate> search_qq(const std::string& query, std::string& err) {
     err.clear();
+    std::vector<Candidate> out;
     const rta::net::HttpResponse resp = rta::net::http_post(
-        "https://u.y.qq.com/cgi-bin/musicu.fcg", qq_build_search_body(query),
+        pv_cover_host_url("https://u.y.qq.com/cgi-bin/musicu.fcg"), qq_build_search_body(query),
         { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" },
         "application/json", 15000);
-    if (resp.status == 0) { err = "qq search: 网络请求失败: " + resp.error; return {}; }
-    if (resp.status < 200 || resp.status >= 300) { err = "qq search: HTTP " + std::to_string(resp.status); return {}; }
-    const std::string text(resp.body.begin(), resp.body.end());
-    return parse_qq_search(text, err);
+    if (resp.status == 0) {
+        err = "qq search: 网络请求失败: " + resp.error;
+    } else if (resp.status < 200 || resp.status >= 300) {
+        err = "qq search: HTTP " + std::to_string(resp.status);
+    } else {
+        const std::string text(resp.body.begin(), resp.body.end());
+        out = parse_qq_search(text, err);
+    }
+    if (out.empty() && !rta::net::http_budget_expired()) {
+        const std::string sbUrl = pv_cover_host_url("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg") +
+            "?is_xml=0&format=json&key=" + percent_enc_utf8(query);
+        const rta::net::HttpResponse sb = rta::net::http_get(
+            sbUrl, { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" }, 4000);
+        if (sb.status >= 200 && sb.status < 300) {
+            auto sbOut = parse_qq_smartbox_songs(std::string(sb.body.begin(), sb.body.end()));
+            if (!sbOut.empty()) {
+                pv_hydrate_qq_songs(sbOut);
+                out = std::move(sbOut);
+                err.clear();
+            }
+        }
+    }
+    return out;
 }
 
 inline std::string pv_upgrade_qq_pic(std::string url, const char* targetSize = "R500x500") {
@@ -439,15 +535,6 @@ inline std::vector<Candidate> parse_qq_fallback_albums(const std::string& text, 
 // ---------------------------------------------------------------------------
 // 网易云搜索
 // ---------------------------------------------------------------------------
-inline std::string pv_cover_host_url(const std::string& url) {
-    const char* value = std::getenv("RLPLAYER_COVER_HOST");
-    if (!value || !*value) return url;
-    std::string host = value;
-    while (!host.empty() && host.back() == '/') host.pop_back();
-    const size_t scheme = url.find("://");
-    const size_t path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
-    return host + (path == std::string::npos ? std::string() : url.substr(path));
-}
 
 // 表单体(UTF-8 百分号编码自己做;body 不经 http_client 的 path 编码,无双重编码问题)。
 inline std::string netease_build_search_body(const std::string& query) {
@@ -481,6 +568,62 @@ inline std::vector<Candidate> parse_netease_search(const std::string& text, std:
     return out;
 }
 
+// 网易 /api/search/get 现常把 album.picUrl 留空；按 songId 批量请求 /api/song/detail/?ids=[...]
+// 在一次往返内补齐 album.picUrl / albumId / duration / year（失败静默保底，不丢既有候选）。
+inline void pv_hydrate_netease_covers(std::vector<Candidate>& out) {
+    if (out.empty() || rta::net::http_budget_expired()) return;
+    std::vector<std::string> ids;
+    for (const Candidate& c : out) {
+        if (!c.coverUrl.empty() || c.songId.empty()) continue;
+        if (c.songId.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (std::find(ids.begin(), ids.end(), c.songId) == ids.end()) ids.push_back(c.songId);
+    }
+    if (ids.empty()) return;
+    std::string idList = "[";
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i) idList += ",";
+        idList += ids[i];
+    }
+    idList += "]";
+    const std::string url = pv_cover_host_url("https://music.163.com/api/song/detail/") +
+                            "?ids=" + percent_enc_utf8(idList);
+    const rta::net::HttpResponse dr = rta::net::http_get(
+        url, { "User-Agent: Mozilla/5.0", "Referer: https://music.163.com/" }, 4000);
+    if (dr.status < 200 || dr.status >= 300) return;
+    const rta::net::Json dj = rta::net::json_parse(std::string(dr.body.begin(), dr.body.end()));
+    const rta::net::Json& songs = dj["songs"];
+    if (songs.type != rta::net::Json::Arr) return;
+    for (size_t i = 0; i < songs.size(); ++i) {
+        const rta::net::Json& s = songs.at(i);
+        const std::string sid = s["id"].s();
+        if (sid.empty()) continue;
+        std::string pic = s["album"]["picUrl"].s();
+        if (pic.rfind("http://", 0) == 0 && pic.find(".music.126.net/") != std::string::npos) {
+            pic = "https://" + pic.substr(7);
+        }
+        const std::string albId = s["album"]["id"].s();
+        const int dur = (int)s["duration"].n();
+        const long long pubMs = (long long)s["album"]["publishTime"].n();
+        for (Candidate& c : out) {
+            if (c.songId != sid) continue;
+            if (c.coverUrl.empty() && !pic.empty()) c.coverUrl = pic;
+            if (c.albumId.empty() && !albId.empty()) c.albumId = albId;
+            if (c.durationMs <= 0 && dur > 0) c.durationMs = dur;
+            if (c.year.empty() && pubMs > 0) {
+                const std::time_t tt = (std::time_t)(pubMs / 1000LL);
+                std::tm tm{};
+#ifdef _WIN32
+                gmtime_s(&tm, &tt);
+#else
+                gmtime_r(&tt, &tm);
+#endif
+                if (tm.tm_year + 1900 >= 1900 && tm.tm_year + 1900 <= 2100)
+                    c.year = std::to_string(tm.tm_year + 1900);
+            }
+        }
+    }
+}
+
 // POST https://music.163.com/api/search/get,UA "Mozilla/5.0"(接口要求),
 // Content-Type application/x-www-form-urlencoded。err 为空 = 成功。
 inline std::vector<Candidate> search_netease(const std::string& query, std::string& err) {
@@ -492,7 +635,9 @@ inline std::vector<Candidate> search_netease(const std::string& query, std::stri
     if (resp.status == 0) { err = "netease search: 网络请求失败: " + resp.error; return {}; }
     if (resp.status < 200 || resp.status >= 300) { err = "netease search: HTTP " + std::to_string(resp.status); return {}; }
     const std::string text(resp.body.begin(), resp.body.end());
-    return parse_netease_search(text, err);
+    std::vector<Candidate> out = parse_netease_search(text, err);
+    if (err.empty() && !out.empty()) pv_hydrate_netease_covers(out);
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -536,15 +681,33 @@ inline std::vector<Candidate> parse_itunes_search(const std::string& text, std::
     return out;
 }
 
-// GET https://itunes.apple.com/search?...&country=TW&limit=8。err 为空 = 成功。
-// (WinHTTP 默认 UA 即 "RLPlayer/1.0",如实;iTunes 接口不要求特定 UA。)
+inline bool pv_has_kana(const std::string& s) {
+    for (size_t i = 0; i + 2 < s.size(); ++i) {
+        const unsigned char b0 = (unsigned char)s[i], b1 = (unsigned char)s[i + 1];
+        if (b0 == 0xE3 && (b1 >= 0x81 && b1 <= 0x83)) return true;
+    }
+    return false;
+}
+
+// GET https://itunes.apple.com/search?...&country=TW&limit=8。日文含假名且 TW 无合适命中时补查 JP 店。
 inline std::vector<Candidate> search_itunes(const std::string& query, std::string& err) {
     err.clear();
     const rta::net::HttpResponse resp = rta::net::http_get(itunes_build_search_url(query), {}, 15000);
     if (resp.status == 0) { err = "itunes search: 网络请求失败: " + resp.error; return {}; }
     if (resp.status < 200 || resp.status >= 300) { err = "itunes search: HTTP " + std::to_string(resp.status); return {}; }
     const std::string text(resp.body.begin(), resp.body.end());
-    return parse_itunes_search(text, err);
+    std::vector<Candidate> out = parse_itunes_search(text, err);
+    if (err.empty() && out.empty() && pv_has_kana(query) && !rta::net::http_budget_expired()) {
+        const std::string jpUrl = "https://itunes.apple.com/search?term=" + percent_enc_utf8(query) +
+            "&media=music&entity=song&country=JP&limit=8";
+        const rta::net::HttpResponse rjp = rta::net::http_get(jpUrl, {}, 5000);
+        if (rjp.status >= 200 && rjp.status < 300) {
+            std::string jpErr;
+            auto jpOut = parse_itunes_search(std::string(rjp.body.begin(), rjp.body.end()), jpErr);
+            if (jpErr.empty() && !jpOut.empty()) out = std::move(jpOut);
+        }
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1408,14 +1571,164 @@ inline std::string netease_build_lyric_url(long long songId) {
 }
 
 // QQ 歌词信封。✅ 已验证(2026-10-21 晚,probe_qq_lyric.js):param {"songMID":<歌曲级 mid>}
-// 匿名返回完整 base64 LRC。早期探活 data.lyric 为空是因为喂了 file.media_mid(另一个 ID),
-// 与 param 形状无关;调用方必须传歌曲级 mid(parse_qq_search 的 songId 已修正)。
-inline std::string qq_build_lyric_body(const std::string& songMid) {
+// 2026-12-16 实测增补:withTrans=true 时附带 "trans":1,"roma":1,"crypt":0，QQ 才会回传中文翻译 data.trans
+// （不传 trans=1 时部分歌曲 data.trans 返回空串；默认 false 保持旧纯函数构造签名兼容）。
+inline std::string qq_build_lyric_body(const std::string& songMid, bool withTrans = false) {
     std::ostringstream o;
     o << "{\"req_1\":{\"method\":\"GetPlayLyricInfo\","
          "\"module\":\"music.musichallSong.PlayLyricInfo\","
-         "\"param\":{\"songMID\":\"" << pv_jesc(songMid) << "\"}}}";
+         "\"param\":{\"songMID\":\"" << pv_jesc(songMid) << "\"";
+    if (withTrans) o << ",\"trans\":1,\"roma\":1,\"crypt\":0";
+    o << "}}}";
     return o.str();
+}
+
+// 解析单行 LRC 时间标签（[mm:ss] / [mm:ss.x] / [mm:ss.xx] / [mm:ss.xxx] / [mm:ss:xx]）与正文并合并译文。
+namespace pv_lyric_detail {
+struct TimedRow {
+    double t = 0.0;
+    std::string stamp;
+    std::string text;
+    bool used = false;
+};
+
+inline std::string pl_trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return s.substr(a, b - a);
+}
+
+inline bool pl_is_trans_filler(const std::string& s) {
+    if (s.empty() || s == "//") return true;
+    if (s.find("文曲大模型") != std::string::npos || s.find("以下歌词翻译由") != std::string::npos) return true;
+    return false;
+}
+
+inline bool pl_is_credit_line(const std::string& s) {
+    const size_t c1 = s.find(':'), c2 = s.find("\xef\xbc\x9a");
+    const size_t pos = std::min(c1, c2);
+    if (pos == std::string::npos || pos > 24) return false;
+    std::string k = pl_trim(s.substr(0, pos));
+    for (char& ch : k) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+    return k == "作词" || k == "作曲" || k == "词曲" || k == "词" || k == "曲" ||
+           k == "编曲" || k == "製作" || k == "制作" || k == "制作人" ||
+           k == "演唱" || k == "歌手" || k == "混音" || k == "录音" ||
+           k == "lyricist" || k == "composer" || k == "arranger" || k == "artist";
+}
+
+inline void pl_parse_rows(const std::string& raw,
+                          std::vector<std::string>* headers,
+                          std::vector<TimedRow>& timed) {
+    std::istringstream iss(raw);
+    std::string line;
+    double offsetSec = 0.0;
+    std::vector<std::string> bodyLines;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("\xef\xbb\xbf", 0) == 0) line.erase(0, 3);
+        bodyLines.push_back(line);
+        const std::string tr = pl_trim(line);
+        if (tr.size() > 9 && (tr.rfind("[offset:", 0) == 0 || tr.rfind("[OFFSET:", 0) == 0)) {
+            const size_t cl = tr.find(']', 8);
+            if (cl != std::string::npos) offsetSec = std::atof(tr.substr(8, cl - 8).c_str()) / 1000.0;
+        }
+    }
+    for (const std::string& row : bodyLines) {
+        std::vector<std::pair<double, std::string>> stamps;
+        size_t p = 0;
+        while (p < row.size() && row[p] == '[') {
+            const size_t close = row.find(']', p + 1);
+            if (close == std::string::npos) break;
+            const std::string tag = row.substr(p + 1, close - p - 1);
+            const size_t colon = tag.find(':');
+            if (colon == std::string::npos) break;
+            const std::string mmS = tag.substr(0, colon);
+            if (mmS.empty() || mmS.find_first_not_of("0123456789") != std::string::npos) break;
+            const std::string rest = tag.substr(colon + 1);
+            size_t dot = rest.find('.');
+            if (dot == std::string::npos) dot = rest.find(':');
+            const std::string ssS = (dot == std::string::npos) ? rest : rest.substr(0, dot);
+            const std::string msS = (dot == std::string::npos) ? std::string() : rest.substr(dot + 1);
+            if (ssS.empty() || ssS.find_first_not_of("0123456789") != std::string::npos) break;
+            if (!msS.empty() && msS.find_first_not_of("0123456789") != std::string::npos) break;
+            const int mm = std::atoi(mmS.c_str());
+            const int ss = std::atoi(ssS.c_str());
+            int ms = 0;
+            if (msS.size() == 1) ms = std::atoi(msS.c_str()) * 100;
+            else if (msS.size() == 2) ms = std::atoi(msS.c_str()) * 10;
+            else if (msS.size() >= 3) ms = std::atoi(msS.substr(0, 3).c_str());
+            const double tSec = std::max(0.0, mm * 60.0 + ss + ms / 1000.0 - offsetSec);
+            stamps.push_back({ tSec, row.substr(p, close - p + 1) });
+            p = close + 1;
+        }
+        if (stamps.empty()) {
+            const std::string tr = pl_trim(row);
+            if (headers && !tr.empty() && tr.front() == '[' &&
+                tr.rfind("[kana:", 0) != 0 && tr.rfind("[offset:", 0) != 0 && tr.rfind("[OFFSET:", 0) != 0) {
+                headers->push_back(tr);
+            }
+            continue;
+        }
+        const std::string txt = pl_trim(row.substr(p));
+        if (txt.empty()) continue;
+        for (const auto& st : stamps) {
+            TimedRow r; r.t = st.first; r.stamp = st.second; r.text = txt;
+            timed.push_back(std::move(r));
+        }
+    }
+    std::stable_sort(timed.begin(), timed.end(), [](const TimedRow& a, const TimedRow& b) {
+        return a.t < b.t;
+    });
+}
+} // namespace pv_lyric_detail
+
+// 将带时间轴的外文歌词与中文译文（如网易 tlyric / QQ data.trans）按时间对齐合并为标准双语 LRC
+// （同一时间轴紧跟译文行：[mm:ss.xx]原文\n[mm:ss.xx]译文），保持原文本身无改动且可由 parseLrc 直接拆出。
+inline std::string pv_merge_lrc_translation(const std::string& lrc, const std::string& translation) {
+    if (lrc.empty() || translation.empty()) return lrc;
+    std::vector<std::string> headers;
+    std::vector<pv_lyric_detail::TimedRow> orig, trans;
+    pv_lyric_detail::pl_parse_rows(lrc, &headers, orig);
+    pv_lyric_detail::pl_parse_rows(translation, nullptr, trans);
+    if (orig.empty() || trans.empty()) return lrc;
+
+    bool anyTrans = false;
+    for (const auto& tr : trans) {
+        if (!pv_lyric_detail::pl_is_trans_filler(tr.text)) { anyTrans = true; break; }
+    }
+    if (!anyTrans) return lrc;
+
+    std::ostringstream out;
+    bool first = true;
+    auto emitLine = [&](const std::string& s) {
+        if (!first) out << '\n';
+        first = false;
+        out << s;
+    };
+    for (const std::string& h : headers) emitLine(h);
+    for (size_t i = 0; i < orig.size(); ++i) {
+        const auto& o = orig[i];
+        emitLine(o.stamp + o.text);
+        if (pv_lyric_detail::pl_is_credit_line(o.text)) continue;
+        // 若原 LRC 本身已存在同一时间戳的下一行，不再重复追加
+        if (i + 1 < orig.size() && std::fabs(orig[i + 1].t - o.t) < 0.02) continue;
+        size_t bestIdx = (size_t)-1;
+        double bestDiff = 0.45;
+        for (size_t j = 0; j < trans.size(); ++j) {
+            if (trans[j].used || pv_lyric_detail::pl_is_trans_filler(trans[j].text)) continue;
+            const double d = std::fabs(trans[j].t - o.t);
+            if (d <= bestDiff) { bestDiff = d; bestIdx = j; }
+            else if (trans[j].t > o.t + bestDiff) break;
+        }
+        if (bestIdx != (size_t)-1) {
+            trans[bestIdx].used = true;
+            if (trans[bestIdx].text != o.text && !pv_lyric_detail::pl_is_credit_line(trans[bestIdx].text)) {
+                emitLine(o.stamp + trans[bestIdx].text);
+            }
+        }
+    }
+    return out.str();
 }
 
 // ---------------------------------------------------------------------------
@@ -1554,7 +1867,7 @@ inline LyricResult lyric_netease(long long songId) {
 // 标注的根因,已于本日修正并把标注升级为已验证事实 —— 铁律 4 留痕)。
 inline LyricResult lyric_qq(const std::string& songMid) {
     const rta::net::HttpResponse resp = rta::net::http_post(
-        "https://u.y.qq.com/cgi-bin/musicu.fcg", qq_build_lyric_body(songMid),
+        pv_cover_host_url("https://u.y.qq.com/cgi-bin/musicu.fcg"), qq_build_lyric_body(songMid, true),
         { "Referer: https://y.qq.com/", "User-Agent: Mozilla/5.0" },
         "application/json", 15000);
     if (resp.status == 0) {
@@ -1588,29 +1901,44 @@ inline std::string pv_lyric_song_id(const std::vector<Candidate>& cands, const c
     return "";
 }
 
-// QQ 歌词入口:从 cands 找歌曲级 mid → lyric_qq。找不到句柄 = 本源静默不参与
-// (ok=false、err 空 —— 上层与 P1 相同地落到「各源无词/未启用」,不算错误)。
+inline bool pv_lyric_is_placeholder(const std::string& lrc);
+
+// QQ 歌词入口:从 cands 按顺序最多试 3 个歌曲级 mid → lyric_qq。跳过空/占位词结果，找不到句柄 = 不参与。
 inline LyricResult lyric_qq_entry(const LyricRequest& rq, std::string& err) {
     err.clear();
     LyricResult r; r.source = "qq";
-    const std::string mid = pv_lyric_song_id(rq.cands, "qq");
-    if (mid.empty()) return r;                       // 候选里没有 qq 句柄:不参与
-    r = lyric_qq(mid);                               // songMid = 歌曲级 mid(任务 A)
-    err = r.err;
+    int tried = 0;
+    for (const Candidate& c : rq.cands) {
+        if (c.source != "qq" || c.songId.empty()) continue;
+        if (++tried > 3) break;
+        LyricResult cur = lyric_qq(c.songId);
+        if (!cur.err.empty()) err = cur.err;
+        if (!cur.lrc.empty() && !pv_lyric_is_placeholder(cur.lrc)) return cur;
+    }
+    if (tried == 0) err.clear();
     return r;
 }
 
-// 网易歌词入口:从 cands 找数字 id → lyric_netease。句柄缺失/非法(id<=0)不参与,
-// 与 P1 的 sid/strtoll 门完全一致。
+// 网易歌词入口:从 cands 按顺序最多试 3 个数字 id → lyric_netease。跳过空/占位词结果，优先带译文候选。
 inline LyricResult lyric_netease_entry(const LyricRequest& rq, std::string& err) {
     err.clear();
     LyricResult r; r.source = "netease";
-    const std::string sid = pv_lyric_song_id(rq.cands, "netease");
-    if (sid.empty()) return r;
-    const long long id = std::strtoll(sid.c_str(), nullptr, 10);
-    if (id <= 0) return r;
-    r = lyric_netease(id);
-    err = r.err;
+    LyricResult firstHit;
+    int tried = 0;
+    for (const Candidate& c : rq.cands) {
+        if (c.source != "netease" || c.songId.empty()) continue;
+        const long long id = std::strtoll(c.songId.c_str(), nullptr, 10);
+        if (id <= 0) continue;
+        if (++tried > 3) break;
+        LyricResult cur = lyric_netease(id);
+        if (!cur.err.empty()) err = cur.err;
+        if (!cur.lrc.empty() && !pv_lyric_is_placeholder(cur.lrc)) {
+            if (!cur.translation.empty()) return cur;
+            if (!firstHit.ok) firstHit = std::move(cur);
+        }
+    }
+    if (firstHit.ok) return firstHit;
+    if (tried == 0) err.clear();
     return r;
 }
 
@@ -1742,9 +2070,10 @@ struct LyricSrcStat {
 
 struct LyricChainOpts {
     std::vector<std::string> order;                      // 空 = 默认 {netease, qq, lrclib}(用户钦定)
+    std::vector<std::string> altQueries;                 // 回退查询词变体（简繁转换 / 去版本 / feat 组合）
     const std::map<std::string, bool>* srcOn = nullptr;  // 设置页逐源开关(缺省 true)
     int    maxCandPerSource = 2;                         // 每源最多试几个候选(第一个词为空时继续)
-    double minTitleScore    = 0.85;                      // 标题匹配门槛(match.h titleScore)
+    double minTitleScore    = 0.80;                      // 标题匹配门槛(match.h titleScore)
     // 带时间轴但只有 1-3 行的,通常是「此歌曲为没有填词的纯音乐,请您欣赏」这类占位词
     // (实测 QQ 对器乐曲就返回这一行)。这种命中不短路整链 —— 记下来当兜底,继续问后面的源,
     // 免得「前一个源给了占位词、后面源有真歌词」时永远拿占位词。
@@ -1787,15 +2116,32 @@ inline LyricChainResult lyric_chain(const std::string& title, const std::string&
     std::vector<std::string> order = opts.order;
     if (order.empty()) order = { "netease", "qq", "lrclib" };
 
-    const std::string query = artist.empty() ? title : (artist + " " + title);
+    const ParsedName pn = parse_track_metadata(artist, title);
+    const std::string cleanArtist = parse_strip_artist_note(pn.artist);
+    const std::string cleanTitle = pn.title.empty() ? title : pn.title;
+    std::vector<std::string> queryVariants;
+    auto pushQuery = [&](const std::string& qv) {
+        if (!qv.empty() && std::find(queryVariants.begin(), queryVariants.end(), qv) == queryVariants.end())
+            queryVariants.push_back(qv);
+    };
+    pushQuery(artist.empty() ? title : (artist + " " + title));
+    pushQuery(cleanArtist.empty() ? cleanTitle : (cleanArtist + " " + cleanTitle));
+    for (const std::string& aq : opts.altQueries) pushQuery(aq);
+    if (!pn.feat.empty()) pushQuery(cleanTitle + " " + pn.feat);
+    pushQuery(cleanTitle);
+
     LyricResult firstUntimed;                  // 兜底:有词但无时间轴
     bool haveUntimed = false;
     std::string firstUntimedSrc;
     LyricResult thinTimed;                     // 兜底:带时间轴但行数过少(占位词)
     int thinTimedLines = 0;
     std::string thinTimedSrc;
+    LyricResult timedNoTrans;                  // 备选:带时间轴但无翻译，继续看后续源是否有双语译文
+    bool haveTimedNoTrans = false;
+    int timedNoTransLines = 0;
 
     for (const std::string& id : order) {
+        if (rta::net::http_budget_expired()) break;
         const ProviderDesc* pd = findDesc(id);
         if (!pd || !pd->lyric) {
             if (!out.trace.empty()) out.trace += " ";
@@ -1818,21 +2164,37 @@ inline LyricChainResult lyric_chain(const std::string& title, const std::string&
         if (needHandle) {
             for (const Candidate& c : candsIn)
                 if (c.source == id && !c.songId.empty()) pool.push_back(c);
-            if (pool.empty() && pd->search) {
-                std::string serr;
-                st.searched = 1;
-                pool = pd->search(query, serr);
-                if (!serr.empty()) st.err = serr;
-            }
-            if (!pool.empty()) {
+            auto filterUsable = [&](const std::vector<Candidate>& cpool) {
+                std::vector<Candidate> normalized = cpool;
+                for (Candidate& nc : normalized) {
+                    std::string ncCore, ncFeat, ncVer;
+                    parse_split_title_parts(nc.title, ncCore, ncFeat, ncVer);
+                    if (!ncCore.empty()) {
+                        nc.title = ncVer.empty() ? ncCore : (ncCore + " (" + ncVer + ")");
+                    }
+                }
                 const std::vector<Scored> scored =
-                    match_score_all(pool, title, artist, std::string(), durationSec);
+                    match_score_all(normalized, cleanTitle, cleanArtist, pn.feat, durationSec, pn.version);
                 const int cap = opts.maxCandPerSource < 1 ? 1 : opts.maxCandPerSource;
                 for (const Scored& s : scored) {
                     if ((int)usable.size() >= cap) break;
-                    // scored 已按分降序:第一个不达门槛,后面的只会更差
                     if (s.titleScore < opts.minTitleScore) break;
-                    usable.push_back(pool[s.idx]);
+                    usable.push_back(cpool[s.idx]);
+                }
+            };
+            if (!pool.empty()) filterUsable(pool);
+            if (usable.empty() && pd->search) {
+                for (const std::string& qTry : queryVariants) {
+                    if (rta::net::http_budget_expired()) break;
+                    std::string serr;
+                    st.searched = 1;
+                    std::vector<Candidate> gotPool = pd->search(qTry, serr);
+                    if (!serr.empty()) st.err = serr;
+                    if (!gotPool.empty()) {
+                        for (auto& gc : gotPool) pool.push_back(gc);
+                        filterUsable(gotPool);
+                        if (!usable.empty()) break;
+                    }
                 }
             }
             if (usable.empty()) {
@@ -1848,7 +2210,7 @@ inline LyricChainResult lyric_chain(const std::string& title, const std::string&
             }
         }
 
-        // 逐候选取词:第一个非空即用;无时间轴则记下来继续(后面的源可能给带时间轴的)
+        // 逐候选取词:优先带翻译的带轴歌词，无翻译的带轴歌词保留备选并继续问后面源。
         LyricResult got;
         const int tries = needHandle ? (int)usable.size() : 1;
         for (int i = 0; i < tries; ++i) {
@@ -1858,9 +2220,19 @@ inline LyricChainResult lyric_chain(const std::string& title, const std::string&
             std::string cerr;
             ++st.calls;
             const LyricResult r = pv_chain_call(*pd, rq, cerr);
-            if (!r.lrc.empty()) { got = r; break; }
-            if (!r.err.empty()) { st.err = r.err; ++st.fail; }
-            else ++st.miss;
+            if (!r.lrc.empty()) {
+                if (pv_lyric_is_placeholder(r.lrc)) {
+                    ++st.miss;
+                    continue;
+                }
+                if (got.lrc.empty() || (got.translation.empty() && !r.translation.empty())) {
+                    got = r;
+                }
+                if (!got.translation.empty()) break;
+            } else {
+                if (!r.err.empty()) { st.err = r.err; ++st.fail; }
+                else ++st.miss;
+            }
         }
         st.ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t0).count();
@@ -1882,13 +2254,22 @@ inline LyricChainResult lyric_chain(const std::string& title, const std::string&
             if (timed) st.hitTimed = 1;
             if (!out.trace.empty()) out.trace += " ";
             out.trace += id + (timed ? (":timed" + std::to_string(gotLines)) : std::string(":untimed"));
+            if (!got.translation.empty()) out.trace += "+tr";
             out.stats.push_back(st);
             const int need = opts.minGoodLines < 1 ? 1 : opts.minGoodLines;
-            if (timed && gotLines >= need) {   // 带时间轴且够长 = 最优,立刻采纳
-                out.ok = true; out.timed = true;
-                out.timedLines = gotLines;
-                out.best = got;
-                return out;
+            if (timed && gotLines >= need) {
+                if (!got.translation.empty()) {
+                    out.ok = true; out.timed = true;
+                    out.timedLines = gotLines;
+                    out.best = got;
+                    return out;
+                }
+                if (!haveTimedNoTrans) {
+                    haveTimedNoTrans = true;
+                    timedNoTrans = got;
+                    timedNoTransLines = gotLines;
+                }
+                continue;
             }
             if (timed) {                       // 占位词:记下来,继续问后面的源
                 if (gotLines > thinTimedLines) {
@@ -1911,7 +2292,12 @@ inline LyricChainResult lyric_chain(const std::string& title, const std::string&
         out.trace += id + (st.fail > 0 ? ":fail" : ":miss");
     }
 
-    if (thinTimedLines > 0) {                  // 只有占位词:用行数最多的那份兜底
+    if (haveTimedNoTrans) {
+        out.ok = true;
+        out.timed = true;
+        out.best = timedNoTrans;
+        out.timedLines = timedNoTransLines;
+    } else if (thinTimedLines > 0) {                  // 只有占位词:用行数最多的那份兜底
         out.ok = true;
         out.timed = true;
         out.best = thinTimed;

@@ -77,8 +77,7 @@ async function main(){
   await check('PCM format hides DSD bitrate controls in the actual layout',"D('rlStudioDsdRate').getBoundingClientRect().width===0&&D('rlStudioPcmRate').getBoundingClientRect().width>0");
   await check('two-stage zero is retained exactly',"D('rlStudioTwoStage').value==='0'");
   await check('opening performs no mutation or playback',"actions.length===0&&plays.length===0");
-  await evaluate("D('rlStudioQueue').querySelector('[data-index=\"2\"]').click()");
-  await check('same-file queue rows retain exact CUE and queue identity',"plays[0].file==='Q:/image.wav'&&plays[0].cs===165&&plays[0].ce===285&&plays[0].index===2");
+  await check('duplicate studio queue list and redundant footnotes are removed',"!D('rlStudioQueue')&&!D('rlStudioAll')&&!D('rlStudioQuickEqState')&&!D('rlStudioReading_output')&&!document.querySelector('#rlStudioPanel_ab .digitalFootnote:not(#rlStudioRawVolumeNotice)')");
   await check('redundant play button is gone; bottom transport owns playback',"!D('rlStudioPlay')&&!document.querySelector('.digitalCurrent button')");
   for(const [id,filter] of [['A','gauss-hires-lp'],['B','poly-sinc-long-lp'],['C','poly-sinc-short-lp'],['D','gauss-hires-lp']]){
    await evaluate('rlStudioSelect('+JSON.stringify(id)+')');
@@ -128,6 +127,12 @@ async function main(){
   await check('set end and readout retain fractional time',"Number(rlCompare.loop.end)===31.25&&D('rlStudioRangeReadout').textContent.includes('0:31.25')");
   await evaluate("D('rlStudioLoop').checked=true;D('rlStudioLoop').dispatchEvent(new Event('change',{bubbles:true}))");
   await check('loop choice is enforced by backend segment contract',"rlCompare.loop.repeat==='1'&&rlCompare.loop.enabled==='1'");
+  await evaluate("D('rlStudioSegSave').click()");
+  await check('saving an AB segment creates a clickable bookmark chip',"document.querySelectorAll('#rlStudioSegList .rlSegChip').length===1");
+  await evaluate("rlStudioRangeChange(40,48,true,true);D('rlStudioSegSave').click()");
+  await check('multiple saved segments accumulate for quick comparison',"document.querySelectorAll('#rlStudioSegList .rlSegChip').length===2");
+  await evaluate("document.querySelector('#rlStudioSegList .rlSegChipLoad').click()");
+  await check('clicking first segment bookmark restores its boundaries',"Math.abs(RL_STUDIO.range.start-24.5)<0.05&&Math.abs(RL_STUDIO.range.end-31.25)<0.05");
   await evaluate("window.beforeInvalid=actions.length;rlStudioRangeChange(50,40,true)");await check('invalid boundaries never submit a segment mutation',"actions.length===beforeInvalid&&D('rlStudioRangeState').dataset.error==='true'");
   await check('shared waveform draws true supplied bins and two boundary handles',"D('rlStudioWaveform').dataset.state==='ready'&&D('rlStudioWaveform').querySelector('.rlWaveBase').getAttribute('d').includes('V')&&D('rlStudioWaveform').querySelectorAll('.rlWaveHandle').length===2");
   await evaluate("D('rlStudioTab_eq').click()");
@@ -159,7 +164,7 @@ async function main(){
   await check('rename field opens for the selected saved EQ',"!!document.querySelector('.rlEqRenameInput')");
   await evaluate("var i=document.querySelector('.rlEqRenameInput');i.value='Renamed 1';i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
   await check('renaming a saved EQ persists the new title',"RL_EQ.bank[0].name==='Renamed 1'");
-  await check('playback quick EQ lists all saved entries and an off entry',"D('rlStudioQuickEq').options.length===11&&D('rlStudioQuickEq').options[0].value===''");
+  await check('playback quick EQ lives inside output module and lists all 16 candidates with empty slots disabled', "D('rlStudioQuickEq') && !!D('rlStudioQuickEq').closest('[data-studio-group=\"output\"]') && D('rlStudioQuickEq').options.length===17 && D('rlStudioQuickEq').options[0].value==='' && D('rlStudioQuickEq').options[16].disabled===true");
   await evaluate("var s=D('rlStudioQuickEq');s.value='';s.dispatchEvent(new Event('change',{bubbles:true}))");
   await check('quick EQ empty value clears the active group link instead of keeping it',"!RL_STUDIO.pending&&rlCompare.slots[1].eqId===''&&D('rlStudioQuickEq').value===''");
   await evaluate("rlEqBankSelect('3',true)");await check('clicking a saved EQ loads it and updates enable curve and table',"!RL_STUDIO.pending&&rlCompare.slots[1].eqId==='3'&&D('rlEqEnabled').checked&&D('rlEqRows').querySelectorAll('.rlEqr').length===20");

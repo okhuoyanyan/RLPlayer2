@@ -656,32 +656,48 @@ inline std::vector<std::string> art_cover_urls_by_score(const std::vector<Scored
     return urls;
 }
 
-// 逐曲图片比普通字段采纳更严格：不能让高分第一名给错曲回退候选背书。
-// 标题核心/艺人/尾部版本必须一致；已知时长差 >3秒也拒绝。无艺人没有
-// 足够的录音身份，宁可留空。专辑和目录分组名不用于歌曲身份。
+inline bool art_version_divergent(const std::string& ver) {
+    const std::string v = match_norm(ver);
+    if (v.empty()) return false;
+    static const char* const kDivergent[] = {
+        "live", "remix", "mix", "acoustic", "inst", "instrumental",
+        "offvocal", "karaoke", "arrange", "tvsize", "short", "piano",
+        "orchestra", "demo", "dj", "ver"
+    };
+    if (v == "singleversion" || v == "singlever" || v == "albumversion" || v == "fullversion") return false;
+    for (const char* kw : kDivergent) {
+        if (v.find(kw) != std::string::npos) return true;
+    }
+    return true;
+}
+
+// 逐曲图片比对：标题核心/艺人/不冲突的版本必须一致；已知时长差 >3秒也拒绝。
 inline std::vector<std::string> art_recording_cover_urls(
         const std::vector<Scored>& ranked, const std::vector<Candidate>& cands,
         const std::string& title, const std::string& artist, const std::string& feat,
         int fileSec, const std::string& version = {}) {
     std::vector<std::string> urls;
     std::set<std::string> seen;
-    if (match_norm(artist).empty()) return urls;
-    std::string core = title;
-    std::vector<std::string> groups;
-    match_detail::mf_strip_trailing_groups(core, &groups);
-    std::string ver = version;
-    if (ver.empty()) for (const auto& g : groups) { if (!ver.empty()) ver += " / "; ver += g; }
+    const std::string cleanArtist = parse_strip_artist_note(artist);
+    if (match_norm(cleanArtist).empty()) return urls;
+    std::string core, parsedFeat, parsedVer;
+    parse_split_title_parts(title, core, parsedFeat, parsedVer);
+    std::string ver = version.empty() ? parsedVer : version;
+    const std::string qFeatEff = feat.empty() ? parsedFeat : feat;
     if (match_norm(core).empty()) return urls;
     for (const auto& score : ranked) {
         if (score.idx >= cands.size()) continue;
         const Candidate& c = cands[score.idx];
-        if (score.score < 0.80 || c.coverUrl.empty()) continue;
-        std::string ccore = c.title, cver;
-        std::vector<std::string> cg;
-        match_detail::mf_strip_trailing_groups(ccore, &cg);
-        for (const auto& g : cg) { if (!cver.empty()) cver += " / "; cver += g; }
-        if (match_norm(core) != match_norm(ccore) || match_norm(ver) != match_norm(cver)) continue;
-        if (artist_score(artist, feat, c.artist) < 1.0) continue;
+        if (score.score < 0.72 || c.coverUrl.empty()) continue;
+        std::string ccore, cfeat, cver;
+        parse_split_title_parts(c.title, ccore, cfeat, cver);
+        if (match_norm(core) != match_norm(ccore)) continue;
+        if (match_norm(ver) != match_norm(cver)) {
+            if (art_version_divergent(ver) || art_version_divergent(cver)) continue;
+        }
+        const double aScore = std::max(artist_score(artist, qFeatEff, c.artist),
+                                       artist_score(cleanArtist, qFeatEff, c.artist));
+        if (aScore < 1.0) continue;
         if (fileSec > 0 && c.durationMs > 0 &&
             std::llabs((long long)fileSec * 1000 - c.durationMs) > 3000) continue;
         if (seen.insert(c.coverUrl).second) urls.push_back(c.coverUrl);

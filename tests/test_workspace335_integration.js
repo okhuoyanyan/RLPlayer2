@@ -530,7 +530,7 @@ async function main(){
    facts.rawVolumeLocked=true;facts.volumeWritable=false;facts.actualVolume=0;settings.volume='0';
    const variantRawBefore=await evaluate('statusApplied');await evaluate('tick()');await until('statusApplied>'+variantRawBefore);
    await check('raw volume has truthful controls and localized hardware guidance '+scenario,
-     '["vol","npVol","volFloor","volKnobVal","npVolKnobVal","npVolFloor"].every(id=>D(id).disabled)&&["volKnob","npVolKnob"].every(id=>D(id).getAttribute("aria-disabled")==="true"&&D(id).getAttribute("aria-valuetext")==="0.0 dB")&&D("npVol").value==="0"&&D("npRawVolumeNotice").textContent===t("设备调音")&&D("npRawVolumeNotice").title===rawVolumeMessage()');
+     '["vol","npVol","volBtn","npVolBtn","volFloor","volKnobVal","npVolKnobVal","npVolFloor"].every(id=>D(id).disabled)&&["volBtn","npVolBtn","volSlider","npVolSlider"].every(id=>D(id).getAttribute("aria-disabled")==="true")&&["volSlider","npVolSlider"].every(id=>D(id).getAttribute("aria-valuetext")==="0.0 dB")&&D("npVol").value==="0"&&D("npRawVolumeNotice").textContent===t("设备调音")&&D("npRawVolumeNotice").title===rawVolumeMessage()');
    checked('raw now-playing volume stays inside the viewport '+scenario,await evaluate('(()=>{const r=D("npVol").parentElement.getBoundingClientRect();return r.x>=0&&r.right<=innerWidth+1})()'));
    await shot('raw-volume-nowplaying-'+scenario);
    facts.rawVolumeLocked=false;facts.volumeWritable=true;facts.actualVolume=-64.5;settings.volume='-64.5';

@@ -105,6 +105,16 @@ int main() {
         }
     }
 
+    ck(parse_host_message("fullscreen").action == HostAction::Fullscreen, "fullscreen -> Fullscreen");
+    {
+        const auto m1 = parse_host_message("desktop-lyrics:toggle");
+        const auto m2 = parse_host_message("desktop-lyrics");
+        const auto m3 = parse_host_message("desktop-lyrics:bad");
+        ck(m1.action == HostAction::DesktopLyrics && m1.arg == "toggle", "desktop-lyrics:toggle -> DesktopLyrics");
+        ck(m2.action == HostAction::DesktopLyrics && m2.arg == "toggle", "desktop-lyrics -> DesktopLyrics(toggle)");
+        ck(m3.action == HostAction::None, "unknown desktop-lyrics arg -> None");
+    }
+
     std::printf("\n%s（%d 项失败）\n", g_fail == 0 ? "host_msg 全部通过" : "host_msg 有失败", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -3,20 +3,45 @@
 namespace rta::net {
 inline const char* rta_queue_drawer_js() {
     return R"QDRAW(
-var QDRAW = {parent:null,after:null,explicit:false,queue:null,chunks:new Map(),
-  pending:new Set(),paint:0,renderKey:'',rowHeight:64,chunkSize:32,drag:null,sequence:0};
+var QDRAW = {parent:null,after:null,explicit:false,npOpen:false,queue:null,chunks:new Map(),
+  pending:new Set(),retries:new Map(),paint:0,renderKey:'',rowHeight:64,chunkSize:32,drag:null,sequence:0};
 
 function queueDrawerShown() {
-  return D('right').getClientRects().length > 0;
+  var r = D('right');
+  if (!r || !r.getClientRects().length) return false;
+  var np = D('npPage'), app = D('app');
+  if (np && r.parentNode === np) return r.classList.contains('queue-visible');
+  if (app && app.classList.contains('noq')) return app.classList.contains('queue-revealed');
+  return true;
 }
 function queueDrawerMove(toTrack) {
   var right = D('right');
   if (!QDRAW.parent) { QDRAW.parent = right.parentNode; QDRAW.after = right.nextSibling; }
-  if (toTrack) D('npPage').appendChild(right);
-  else QDRAW.parent.insertBefore(right,QDRAW.after);
+  if (toTrack) {
+    D('npPage').appendChild(right);
+    QDRAW.npOpen = false;
+    if (typeof RTAB !== 'undefined' && RTAB === 'l') RTAB = 'q';
+  } else {
+    QDRAW.npOpen = false;
+    QDRAW.parent.insertBefore(right,QDRAW.after);
+  }
   applyRTab(false);
 }
 function queueDrawerToggle() {
+  var right = D('right');
+  var inNp = !!(right && D('npPage') && right.parentNode === D('npPage'));
+  if (inNp) {
+    QDRAW.npOpen = !QDRAW.npOpen;
+    if (QDRAW.npOpen) S.queueHidden = false;
+    applyRTab(false);
+    if (QDRAW.npOpen) {
+      var npTab = D('right').querySelector('.rtab.on');
+      if (npTab) npTab.focus();
+    } else if (D('npQueueDrawer')) {
+      D('npQueueDrawer').focus();
+    }
+    return;
+  }
   if (queueDrawerShown()) {
     S.queueHidden = true;
     QDRAW.explicit = false;
@@ -34,7 +59,7 @@ function queueDrawerSync(forceHide) {
   var right = D('right');
   var track = right.parentNode === D('npPage');
   D('app').classList.toggle('queue-revealed',!track && QDRAW.explicit && !S.queueHidden && S.view !== 'settings');
-  right.classList.toggle('queue-visible',track && !S.queueHidden && (!forceHide || QDRAW.explicit));
+  right.classList.toggle('queue-visible',track && !!QDRAW.npOpen && !S.queueHidden);
   var current = track ? D('npQueueDrawer') : D('tq');
   [D('tq'),D('npQueueDrawer')].forEach(function (button) {
     button.setAttribute('aria-expanded',button === current && queueDrawerShown() ? 'true' : 'false');
@@ -54,6 +79,7 @@ function queueDrawerAccept(queue) {
   if (changed) {
     QDRAW.chunks = new Map();
     QDRAW.pending = new Set();
+    QDRAW.retries = new Map();
   }
   QDRAW.queue = queue;
   if (changed || old.index !== queue.index) queueDrawerSchedule(true);
@@ -71,6 +97,19 @@ function queueDrawerMeta(queue, start) {
     chunks.set(start,result.metas);
     if (chunks.size > 16) chunks.delete(chunks.keys().next().value);
     queueDrawerSchedule(true);
+    if (result.probing) {
+      var tries = (QDRAW.retries.get(start) || 0) + 1;
+      if (tries <= 8) {
+        QDRAW.retries.set(start, tries);
+        setTimeout(function () {
+          if (chunks !== QDRAW.chunks) return;
+          chunks.delete(start);
+          queueDrawerMeta(queue, start);
+        }, 550);
+      }
+    } else {
+      QDRAW.retries.delete(start);
+    }
   }).catch(function () {}).finally(function () { pending.delete(start); });
 }
 function queueDrawerPaint() {
@@ -97,7 +136,7 @@ function queueDrawerPaint() {
     var row = rows && rows[i-chunk] || {};
     var file = queue.items[i], cue = queue.cues[i] || [-1,-1];
     var title = row.t || nam(file);
-    var art = '/api/cover?file='+encodeURIComponent(file)+(cue[0]>=0?'&cs='+encodeURIComponent(cue[0]):'');
+    var art = '/api/cover?file='+encodeURIComponent(file)+(cue[0]>=0?'&cue='+encodeURIComponent(cue[0]):'');
     var sub = [row.a,row.al].filter(Boolean).join(' · ');
     var codec = /^(pcm_|wav$)/i.test(row.codec || '') ? 'PCM' : (row.codec || '').toUpperCase();
     var format = [codec,row.sr ? row.sr/1000+' kHz' : '',row.bits ? row.bits+' bit' : ''].filter(Boolean).join(' · ');

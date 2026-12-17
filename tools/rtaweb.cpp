@@ -198,6 +198,109 @@ static std::string perf_status_json();
 static std::string perf_apply_api(const std::string& body);
 static std::string perf_restore_api();
 
+// 非曲库本地队列条目（拖拽 uploads / 跨目录文件）的轻量元数据缓存与非阻塞后台探活
+static std::mutex g_adHocMetaMu;
+static std::map<std::string, rta::net::LibTrack> g_adHocMeta;
+static std::set<std::string> g_adHocProbing;
+static std::atomic<bool> g_adHocProbeBusy{false};
+
+static bool queue_is_local_probeable(const std::string& path) {
+    if (path.empty()) return false;
+    auto startsCI = [&](const char* pfx) {
+        const size_t n = std::strlen(pfx);
+        if (path.size() < n) return false;
+        for (size_t i = 0; i < n; ++i)
+            if (std::tolower((unsigned char)path[i]) != (unsigned char)pfx[i]) return false;
+        return true;
+    };
+    if (startsCI("http://") || startsCI("https://") || startsCI("rlcloud://") ||
+        startsCI("cda://") || path[0] == '@') return false;
+    return true;
+}
+
+static void queue_cache_media_info(const std::string& path, const MediaInfo& mi) {
+    if (!queue_is_local_probeable(path)) return;
+    rta::net::LibTrack t;
+    t.path = path;
+    t.title = mi.title;
+    t.artist = mi.artist;
+    t.album = mi.album;
+    t.codec = mi.codec;
+    t.sampleRate = mi.sampleRate;
+    t.bits = mi.bits;
+    t.duration = mi.duration;
+    if (mi.date.size() >= 4 && std::isdigit((unsigned char)mi.date[0]) &&
+        std::isdigit((unsigned char)mi.date[1]) && std::isdigit((unsigned char)mi.date[2]) &&
+        std::isdigit((unsigned char)mi.date[3])) {
+        t.year = std::atoi(mi.date.substr(0, 4).c_str());
+    }
+    const std::string k = rta::net::lib_path_key(path);
+    std::lock_guard<std::mutex> lk(g_adHocMetaMu);
+    g_adHocMeta[k] = std::move(t);
+    g_adHocProbing.erase(k);
+}
+
+static bool queue_lookup_adhoc(const std::string& path, rta::net::LibTrack& out) {
+    const std::string k = rta::net::lib_path_key(path);
+    std::lock_guard<std::mutex> lk(g_adHocMetaMu);
+    const auto it = g_adHocMeta.find(k);
+    if (it == g_adHocMeta.end()) return false;
+    out = it->second;
+    return true;
+}
+
+static bool queue_schedule_adhoc_probe(const std::vector<std::string>& paths) {
+    std::vector<std::string> todo;
+    bool anyPending = false;
+    {
+        std::lock_guard<std::mutex> lk(g_adHocMetaMu);
+        for (const auto& p : paths) {
+            if (!queue_is_local_probeable(p)) continue;
+            const std::string k = rta::net::lib_path_key(p);
+            if (g_adHocMeta.count(k)) continue;
+            if (g_adHocProbing.count(k)) { anyPending = true; continue; }
+            std::error_code ec;
+            if (!fs::is_regular_file(fs::u8path(p), ec) || ec) {
+                rta::net::LibTrack empty;
+                empty.path = p;
+                g_adHocMeta.emplace(k, std::move(empty));
+                continue;
+            }
+            if (todo.size() < 24) {
+                g_adHocProbing.insert(k);
+                todo.push_back(p);
+                anyPending = true;
+            }
+        }
+    }
+    if (!todo.empty() && !g_adHocProbeBusy.exchange(true)) {
+        std::thread([batch = std::move(todo)]() mutable {
+            for (;;) {
+                for (const auto& file : batch) {
+                    const MediaInfo mi = probe_media(file);
+                    queue_cache_media_info(file, mi);
+                }
+                batch.clear();
+                {
+                    std::lock_guard<std::mutex> lk(g_adHocMetaMu);
+                    // Only drain items explicitly marked probing? Already done when scheduled.
+                    if (g_adHocProbing.empty()) {
+                        g_adHocProbeBusy.store(false);
+                        break;
+                    }
+                }
+                // If another request added probing paths while busy, pick them up or exit cleanly.
+                g_adHocProbeBusy.store(false);
+                break;
+            }
+        }).detach();
+    } else if (!todo.empty()) {
+        std::lock_guard<std::mutex> lk(g_adHocMetaMu);
+        for (const auto& p : todo) g_adHocProbing.erase(rta::net::lib_path_key(p));
+    }
+    return anyPending || g_adHocProbeBusy.load();
+}
+
 struct PlayParams {
     std::string file;
     size_t queueIndex = std::string::npos;  // Optional hint for repeated identical queue entries.
@@ -4983,6 +5086,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // 信号链快照：源文件 -> 解码 -> 重采样 -> 抖动 -> 音量 -> 设备
         {
             const MediaInfo mi = src.cloud ? MediaInfo{} : probe_media(file);
+            if (!src.cloud) queue_cache_media_info(file, mi);
             // HF-02：device/deviceId 反映【实际使用的端点】（含回退默认端点后的真实身份），
             // 不再无条件下写成默认设备 —— 1.log 那种"只有友好名没有 id"的日志无法区分端点失效。
             // DSD 源抽取设置（P0-5）：信号链里如实写出来，便于核对"选的是不是真生效"
@@ -7993,52 +8097,99 @@ static std::vector<MediaSourceChoice> media_source_choices(const MediaChoiceTrac
     const std::string artist = cue?target.track.artist:(!field("artist").empty()?field("artist"):mi.artist);
     const std::string album = cue?target.track.album:(!field("album").empty()?field("album"):mi.album);
     if (title.empty() || !settings.on) return {};
-    const auto parsed = rta::meta::parse_from_tags(artist, title);
-    const std::string query = rta::meta::enrich_detail::ed_query_string(parsed.artist, parsed.title);
+    const auto parsed = rta::meta::parse_track_metadata(artist, title);
+    const std::string cleanArtist = rta::meta::parse_strip_artist_note(parsed.artist);
+    const std::string primaryTitle = parsed.title.empty() ? title : parsed.title;
+
+    std::vector<std::string> queries;
+    auto pushQuery = [&](const std::string& qv) {
+        if (!qv.empty() && std::find(queries.begin(), queries.end(), qv) == queries.end())
+            queries.push_back(qv);
+    };
+    pushQuery(rta::meta::enrich_detail::ed_query_string(cleanArtist, primaryTitle));
+    pushQuery(rta::meta::enrich_detail::ed_query_string(parsed.artist, title));
+    pushQuery(media_simplified_chinese(rta::meta::enrich_detail::ed_query_string(cleanArtist, primaryTitle)));
+    if (!parsed.feat.empty()) {
+        pushQuery(media_simplified_chinese(primaryTitle + " " + parsed.feat));
+        pushQuery(parsed.feat);
+    }
+    pushQuery(primaryTitle);
+    pushQuery(media_simplified_chinese(primaryTitle));
+
     std::vector<rta::meta::Candidate> candidates;
     const auto providers=lyrics?rta::meta::art_lyric_sources(settings.srcOn):rta::meta::art_cover_sources(settings.srcOn);
+    const int seconds = rta::audio::media_duration_sec(cue?target.track.duration:mi.duration);
+    const auto titleKeyS = media_simplified_chinese(primaryTitle);
+    const auto artistKeyS = media_simplified_chinese(cleanArtist);
+    const auto featKeyS = media_simplified_chinese(parsed.feat);
+    const auto versionKeyS = media_simplified_chinese(parsed.version);
+    auto hasUsableHit = [&](const std::vector<rta::meta::Candidate>& list) {
+        if (list.empty()) return false;
+        auto norm = list;
+        for (auto& c : norm) {
+            c.title = media_simplified_chinese(c.title);
+            c.artist = media_simplified_chinese(rta::meta::parse_strip_artist_note(c.artist));
+        }
+        const auto sc = rta::meta::match_score_all(norm, titleKeyS, artistKeyS, featKeyS, seconds, versionKeyS);
+        for (const auto& s : sc) {
+            if (s.idx >= norm.size()) continue;
+            const auto& c = list[s.idx];
+            if (lyrics) {
+                if (s.titleScore >= 0.75 && !c.songId.empty()) return true;
+            } else {
+                if (s.titleScore >= 0.75 && !c.coverUrl.empty() &&
+                    (artistKeyS.empty() || rta::meta::artist_score(artistKeyS, featKeyS, norm[s.idx].artist) >= 0.8))
+                    return true;
+            }
+        }
+        return false;
+    };
     {
-      rta::net::HttpBudgetScope budget(9000);
+      rta::net::HttpBudgetScope budget(14000);
       for (const auto* provider : providers) {
         if (rta::net::http_budget_expired() || g_shutdown.load()) break;
         if (!provider->canSearch) continue;
-        rta::meta::ProviderQuery queryInfo;
-        queryInfo.query = query;
-        queryInfo.title = parsed.title;
-        queryInfo.artist = parsed.artist;
-        queryInfo.album=album;
-        std::string error;
-        rta::net::HttpBudgetScope hop(2000);
-        auto found = provider->searchQuery ? provider->searchQuery(queryInfo,error) : provider->search(query,error);
-        for (auto& candidate : found) candidates.push_back(std::move(candidate));
+        std::vector<rta::meta::Candidate> providerHits;
+        const size_t maxTries = std::min<size_t>(queries.size(), 4);
+        for (size_t qi = 0; qi < maxTries; ++qi) {
+            if (rta::net::http_budget_expired() || g_shutdown.load()) break;
+            rta::meta::ProviderQuery queryInfo;
+            queryInfo.query = queries[qi];
+            queryInfo.title = primaryTitle;
+            queryInfo.artist = cleanArtist;
+            queryInfo.album = album;
+            std::string error;
+            rta::net::HttpBudgetScope hop(3500);
+            auto found = provider->searchQuery ? provider->searchQuery(queryInfo,error) : provider->search(queries[qi],error);
+            if (!found.empty()) {
+                for (auto& candidate : found) providerHits.push_back(std::move(candidate));
+                if (hasUsableHit(providerHits)) break;
+            }
+        }
+        for (auto& candidate : providerHits) candidates.push_back(std::move(candidate));
       }
     }
-    const int seconds = rta::audio::media_duration_sec(cue?target.track.duration:mi.duration);
     std::vector<MediaSourceChoice> choices;
     std::set<std::string> unique;
-    rta::net::HttpBudgetScope budget(11000);
+    rta::net::HttpBudgetScope budget(12000);
     if (!lyrics) {
-        // Search results from different catalogue regions can spell the same
-        // recording in different Chinese scripts. Keep the original response
-        // for display and check the normalised spelling with the same strict
-        // title, artist, version and duration rules.
         auto comparable=candidates;
         for(auto& candidate:comparable){
             candidate.title=media_simplified_chinese(candidate.title);
-            candidate.artist=media_simplified_chinese(candidate.artist);
+            candidate.artist=media_simplified_chinese(rta::meta::parse_strip_artist_note(candidate.artist));
         }
-        const auto titleKey=media_simplified_chinese(parsed.title);
-        const auto artistKey=media_simplified_chinese(parsed.artist);
+        const auto titleKey=media_simplified_chinese(primaryTitle);
+        const auto artistKey=media_simplified_chinese(cleanArtist);
         const auto featKey=media_simplified_chinese(parsed.feat);
         const auto versionKey=media_simplified_chinese(parsed.version);
         const auto sorted=rta::meta::match_score_all(comparable,titleKey,artistKey,featKey,seconds,versionKey);
-        const auto urls=rta::meta::art_recording_cover_urls(sorted,comparable,titleKey,artistKey,featKey,seconds,versionKey);
+        auto urls=rta::meta::art_recording_cover_urls(sorted,comparable,titleKey,artistKey,featKey,seconds,versionKey);
         const auto limit=std::min<size_t>(urls.size(),10);
         rta::meta::ArtworkOpts options;
         options.minBytes=256;
         options.maxBytes=2u*1024u*1024u;
-        options.downloadMs=2500;
-        for (size_t i=0;i<limit && choices.size()<4 && !rta::net::http_budget_expired() && !g_shutdown.load();++i) {
+        options.downloadMs=3000;
+        for (size_t i=0;i<limit && choices.size()<6 && !rta::net::http_budget_expired() && !g_shutdown.load();++i) {
             const auto& url=urls[i];
             auto image=rta::meta::art_fetch_cover_urls({url},options);
             if(!image.ok)continue;
@@ -8052,22 +8203,33 @@ static std::vector<MediaSourceChoice> media_source_choices(const MediaChoiceTrac
         return choices;
     }
     rta::meta::LyricRequest request;
-    request.title = parsed.title;
-    request.artist = parsed.artist;
+    request.title = primaryTitle;
+    request.artist = cleanArtist;
     request.album=album;
     request.durationSec = seconds;
-    const auto sorted=rta::meta::match_score_all(candidates,parsed.title,parsed.artist,parsed.feat,seconds,parsed.version);
+    auto comparable=candidates;
+    for(auto& candidate:comparable){
+        std::string cc, cf, cv;
+        rta::meta::parse_split_title_parts(candidate.title, cc, cf, cv);
+        if (!cc.empty()) candidate.title = cv.empty() ? cc : (cc + " (" + cv + ")");
+        candidate.title=media_simplified_chinese(candidate.title);
+        candidate.artist=media_simplified_chinese(rta::meta::parse_strip_artist_note(candidate.artist));
+    }
+    const auto sorted=rta::meta::match_score_all(comparable,media_simplified_chinese(primaryTitle),
+        media_simplified_chinese(cleanArtist),media_simplified_chinese(parsed.feat),seconds,media_simplified_chinese(parsed.version));
     for (const auto& score : sorted) if (score.idx < candidates.size()) request.cands.push_back(candidates[score.idx]);
     for (const auto* provider : providers) {
         if (rta::net::http_budget_expired() || g_shutdown.load()) break;
         if (!provider->lyric) continue;
-        rta::net::HttpBudgetScope hop(3500);
+        rta::net::HttpBudgetScope hop(4000);
         std::string error;
         auto result = provider->lyric(request, error);
         if (!result.ok || result.lrc.size()>kMediaChoiceLyricLimit || !valid_utf8(result.lrc)) continue;
-        auto preview=media_lyric_preview(result.lrc);
+        std::string fullLrc = rta::meta::pv_merge_lrc_translation(result.lrc, result.translation);
+        if (fullLrc.size()>kMediaChoiceLyricLimit || !valid_utf8(fullLrc)) fullLrc = result.lrc;
+        auto preview=media_lyric_preview(fullLrc);
         if(preview.empty() || !unique.insert(preview).second)continue;
-        choices.push_back({media_payload_digest(result.lrc),title,artist,request.album,std::move(preview),std::move(result.lrc),{},1000LL*seconds});
+        choices.push_back({media_payload_digest(fullLrc),title,artist,request.album,std::move(preview),std::move(fullLrc),{},1000LL*seconds});
     }
     return choices;
 }
@@ -11013,6 +11175,29 @@ static bool lyr_cache_peek(const std::string& file, LyrEntry& out, bool* busy) {
 }
 
 // 解析任务(后台线程体)
+static bool lyr_has_kana_or_hangul(const std::string& s) {
+    for (size_t i = 0; i + 2 < s.size(); ++i) {
+        const unsigned char b0 = (unsigned char)s[i], b1 = (unsigned char)s[i + 1];
+        if (b0 == 0xE3 && b1 >= 0x81 && b1 <= 0x83) return true; // Hiragana / Katakana
+        if (b0 >= 0xEA && b0 <= 0xED) return true;               // Hangul syllables
+    }
+    return false;
+}
+
+static bool lyr_lrc_has_bilingual(const std::string& raw) {
+    std::vector<rta::meta::pv_lyric_detail::TimedRow> rows;
+    rta::meta::pv_lyric_detail::pl_parse_rows(raw, nullptr, rows);
+    int pairs = 0;
+    for (size_t i = 1; i < rows.size(); ++i) {
+        if (std::fabs(rows[i].t - rows[i - 1].t) < 0.02 && rows[i].text != rows[i - 1].text &&
+            !rta::meta::pv_lyric_detail::pl_is_credit_line(rows[i].text) &&
+            !rta::meta::pv_lyric_detail::pl_is_credit_line(rows[i - 1].text)) {
+            if (++pairs >= 2) return true;
+        }
+    }
+    return false;
+}
+
 static void lyr_resolve_job(std::string file) {
     const MetaSettings ms = meta_settings_load();
     rta::meta::LyricChainOpts o;
@@ -11022,12 +11207,28 @@ static void lyr_resolve_job(std::string file) {
     if (id.title.empty()) {
         cr.err = "拿不到曲名(标签与文件名都空),无从搜索";
     } else {
+        const auto pn = rta::meta::parse_track_metadata(id.artist, id.title);
+        const std::string cleanArtist = rta::meta::parse_strip_artist_note(pn.artist);
+        const std::string cleanTitle = pn.title.empty() ? id.title : pn.title;
+        auto pushAlt = [&](const std::string& s) {
+            if (!s.empty() && std::find(o.altQueries.begin(), o.altQueries.end(), s) == o.altQueries.end())
+                o.altQueries.push_back(s);
+        };
+        if (!cleanArtist.empty()) {
+            pushAlt(media_simplified_chinese(cleanArtist + " " + cleanTitle));
+        }
+        pushAlt(media_simplified_chinese(cleanTitle));
+        if (!pn.feat.empty()) {
+            pushAlt(media_simplified_chinese(cleanTitle + " " + pn.feat));
+            pushAlt(pn.feat);
+        }
         cr = rta::meta::lyric_chain(id.title, id.artist, id.album, id.durSec, o);
     }
 
+    const std::string mergedLrc = cr.ok ? rta::meta::pv_merge_lrc_translation(cr.best.lrc, cr.best.translation) : std::string();
     LyrEntry e;
     e.resolved = true;
-    e.lrc   = cr.ok ? cr.best.lrc : std::string();
+    e.lrc   = mergedLrc;
     e.src   = cr.ok ? cr.best.source : std::string();
     e.timed = cr.timed;
     e.lines = cr.timedLines;
@@ -11056,16 +11257,22 @@ static void lyr_resolve_job(std::string file) {
 
     // 命中即落 MetaStore:一次网络结果全进程复用,重启后仍能命中「缓存」这一路;
     // 也让 enrich 侧的 lyrics 保持同源(同一份文本,不打架)。
-    if (cr.ok) {
+    if (cr.ok && !mergedLrc.empty()) {
         rta::meta::TrackMeta tm;
         const bool had = rta::meta::MetaStore::instance().load(file, tm);
         if (!had) tm.path = file;
         rta::meta::MetaValue v;
-        v.value      = cr.best.lrc;
+        v.value      = mergedLrc;
         v.source     = cr.best.source;
         v.ts         = (long long)time(nullptr);
         v.confidence = 0.9f;
         tm.fields["lyrics"] = v;
+        rta::meta::MetaValue trTag;
+        trTag.value = !cr.best.translation.empty() ? "bilingual" : "mono";
+        trTag.source = cr.best.source;
+        trTag.ts = v.ts;
+        trTag.confidence = 1.0f;
+        tm.fields["lyricsTrans"] = trTag;
         rta::meta::MetaStore::instance().save(tm);
     }
     play_log("LYR " + std::string(cr.ok ? "hit" : "none") +
@@ -12236,6 +12443,42 @@ static std::map<std::string, DiagProbeEntry> g_diagProbeCache;
 // 存哪里：rlplayer-llm.conf 与 enrich 的 llm_config_load 是同一份文件，
 // 所以「界面填的 key」就是「补全时用的 key」，不存在第二个真相源。
 static std::string llm_conf_path() { return path_in_exe_dir("rlplayer-llm.conf"); }
+
+static void llm_conf_migrate_sibling() {
+    const std::string selfPath = llm_conf_path();
+    const rta::meta::LlmConfig cur = rta::meta::llm_config_load(selfPath);
+    if (!cur.apiKey.empty()) return;
+    std::error_code ec;
+    const fs::path self = fs::u8path(selfPath);
+    const fs::path dir = self.parent_path();
+    const fs::path parent = dir.parent_path();
+    if (dir.empty() || parent.empty()) return;
+    const std::string dirName = pathToUtf8(dir.filename());
+    if (dirName.rfind("RLPlayer-", 0) != 0) return;
+    fs::file_time_type bestT{};
+    std::string best;
+    for (fs::directory_iterator it(parent, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code e0;
+        if (!it->is_directory(e0) || e0 || it->path() == dir) continue;
+        const std::string name = pathToUtf8(it->path().filename());
+        if (name.rfind("RLPlayer-", 0) != 0) continue;
+        const fs::path cand = it->path() / fs::u8path("rlplayer-llm.conf");
+        std::error_code e1;
+        if (!fs::is_regular_file(cand, e1) || e1) continue;
+        const rta::meta::LlmConfig c = rta::meta::llm_config_load(pathToUtf8(cand));
+        if (c.apiKey.empty()) continue;
+        std::error_code e2;
+        const auto t = fs::last_write_time(cand, e2);
+        if (e2) continue;
+        if (best.empty() || t > bestT) { bestT = t; best = pathToUtf8(cand); }
+    }
+    if (best.empty()) return;
+    std::error_code ec2;
+    if (fs::copy_file(fs::u8path(best), self, fs::copy_options::overwrite_existing, ec2) && !ec2) {
+        play_log("LLM migrate from=" + best);
+    }
+}
 
 // 只读状态：是否已配置 + 掩码 + 模型/端点 + 代理行是否在。绝不返回 api_key 明文。
 static std::string llm_status_json() {
@@ -15492,6 +15735,22 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     text = it0->second.value;
                     src = "meta:" + (it0->second.source.empty() ? std::string("unknown")
                                                                 : it0->second.source);
+                    const bool onlineSrc = it0->second.source == "netease" || it0->second.source == "qq" || it0->second.source == "lrclib";
+                    const bool missingTransTag = tm0.fields.find("lyricsTrans") == tm0.fields.end();
+                    if (onlineSrc && missingTransTag && !lyr_lrc_has_bilingual(text) && lyr_has_kana_or_hangul(text)) {
+                        const MetaSettings msUp = meta_settings_load();
+                        if (msUp.on) {
+                            LyrEntry ceUp;
+                            bool busyUp = false;
+                            if (lyr_cache_peek(file, ceUp, &busyUp)) {
+                                if (!ceUp.lrc.empty()) { text = ceUp.lrc; src = ceUp.src; }
+                            } else {
+                                lyr_resolve_start(file);
+                                pending = true;
+                                onlineAsked = true;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -16455,6 +16714,12 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     const std::string k = rta::net::lib_path_key(t.path);
                     if (want.count(k)) meta[k] = t;
                 }
+                for (const auto& f : files) {
+                    const std::string k = rta::net::lib_path_key(f);
+                    if (meta.count(k)) continue;
+                    rta::net::LibTrack t;
+                    if (queue_lookup_adhoc(f, t)) meta.emplace(k, std::move(t));
+                }
             }
             std::ostringstream j;
             j << "{\"ok\":true,\"files\":[";
@@ -16762,7 +17027,10 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         if (cloudUri) {
             mi.title=indexed.title; mi.artist=indexed.artist; mi.album=indexed.album; mi.genre=indexed.genre;
             mi.codec=indexed.codec; mi.sampleRate=indexed.sampleRate; mi.channels=indexed.channels; mi.bits=indexed.bits;
-        } else mi = probe_media(file);
+        } else {
+            mi = probe_media(file);
+            queue_cache_media_info(file, mi);
+        }
         const bool passiveArt=cover_query_value(rq.path,"art")=="cache";
         if (cloudUri && haveAlbumIdentity && !passiveArt && !indexed.hasCover && indexed.sampleRate <= 0) {
             rta::platform::CloudTagProbeService::instance().prioritizeTrack(file);
@@ -17083,6 +17351,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         //   不需要也不应该再用文件夹名去猜）。裸曲名的搜索结果必然是垃圾 ——
         //   "19:30" 这种时间型曲名全网同名无数。
         std::string album;
+        std::string filePath;
         std::string lang = "zh";
         bool refresh = false;
 
@@ -17099,6 +17368,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 else if (k == "name") name = v;
                 else if (k == "artist") artist = v;
                 else if (k == "album") album = v;
+                else if (k == "file") filePath = v;
                 else if (k == "refresh") refresh = (v == "1" || v == "true");
                 else if (k == "lang") lang = v;
             }
@@ -17135,8 +17405,27 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             ropts.refresh = refresh;
             // 2026-10-28：把专辑名交给检索层，单曲搜索词因此变成「专辑 + 曲名」而不是裸曲名。
             ropts.album = album;
+            if (!filePath.empty()) {
+                rta::meta::TrackMeta tmLocal;
+                if (rta::meta::MetaStore::instance().load(filePath, tmLocal)) {
+                    auto addTag = [&](const char* label, const char* key) {
+                        auto itF = tmLocal.fields.find(key);
+                        if (itF != tmLocal.fields.end() && !itF->second.value.empty()) {
+                            ropts.album_tags.emplace_back(label, itF->second.value);
+                        }
+                    };
+                    addTag("曲名", "title");
+                    addTag("艺术家", "artist");
+                    addTag("专辑", "album");
+                    addTag("年份", "year");
+                    addTag("流派", "genre");
+                    addTag("作曲", "composer");
+                    addTag("厂牌", "label");
+                }
+            }
             ropts.llm_cfg = rta::meta::llm_config_load(llm_conf_path());
             const std::string jobKey = eidTrack + "|" + lang;
+            std::string progJsonT;
             {
                 std::lock_guard<std::mutex> lk(g_summ_mu);
                 const long long now = (long long)std::time(nullptr);
@@ -17156,18 +17445,44 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                     job.running = true;
                     job.started_at = now;
                     g_summ_jobs[jobKey] = job;
-                    // 2026-10-28：把**实际用于检索的专辑名**也打进日志。
-                    //   用户实机反馈「单曲 AI 搜索仍不含专辑名」，光看代码分不清是哪一环没接上；
-                    //   有了这一行，album= 为空就说明 /api/meta 没兜底（本次修的就是它），
-                    //   非空就说明搜索词里确实带上了（见 retrieval.h 的 qBase 拼接）。
                     play_log("SUMMARY generate(async) kind=track name=" + name +
                              " album=" + (ropts.album.empty() ? std::string("<empty>") : ropts.album));
-                    summary_job_start_fn(jobKey, "track", name, [name, artist, lang, ropts]() {
-                        return rta::meta::retrieval_fetch_track(name, artist, lang, ropts);
+                    auto prog = [jobKey](const rta::meta::SummaryProgress& p) {
+                        std::lock_guard<std::mutex> lk2(g_summ_mu);
+                        auto it2 = g_summ_jobs.find(jobKey);
+                        if (it2 == g_summ_jobs.end()) return;
+                        auto& j = it2->second;
+                        switch (p.phase) {
+                        case rta::meta::SummaryPhase::Retrieving: j.phase = "检索中"; break;
+                        case rta::meta::SummaryPhase::Generating: j.phase = "生成中"; break;
+                        case rta::meta::SummaryPhase::Done:       j.phase = "完成";   break;
+                        case rta::meta::SummaryPhase::Failed:     j.phase = "失败";   break;
+                        default: break;
+                        }
+                        j.attempt = p.attempt;
+                        j.chars = (long long)p.chars;
+                        j.progress_ms = p.elapsed_ms;
+                        if (p.partial.size() > 1500) j.partial = p.partial.substr(p.partial.size() - 1500);
+                        else j.partial = p.partial;
+                    };
+                    summary_job_start_fn(jobKey, "track", name, [name, artist, lang, ropts, prog]() {
+                        return rta::meta::retrieval_fetch_track(name, artist, lang, ropts, prog);
                     });
                 }
+                auto jt = g_summ_jobs.find(jobKey);
+                if (jt != g_summ_jobs.end()) {
+                    const auto& j = jt->second;
+                    std::ostringstream po;
+                    po << "{\"phase\":\"" << jesc(j.phase.empty() ? std::string("整理中") : j.phase) << "\""
+                       << ",\"attempt\":" << j.attempt
+                       << ",\"chars\":" << j.chars
+                       << ",\"elapsedMs\":" << j.progress_ms
+                       << ",\"text\":\"" << jesc(j.partial) << "\"}";
+                    progJsonT = po.str();
+                }
             }
-            return "{\"ok\":false,\"pending\":true,\"error\":\"正在整理资料\",\"summaryKind\":\"track\",\"summaryCached\":false}";
+            return "{\"ok\":false,\"pending\":true,\"error\":\"正在整理资料\",\"summaryKind\":\"track\",\"summaryCached\":false,\"progress\":" +
+                   (progJsonT.empty() ? std::string("null") : progJsonT) + "}";
         }
         if (kindStr == "album") kindStr = "release";
         rta::meta::EntityKind ek = rta::meta::EntityKind::Person;
@@ -17550,6 +17865,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
             canUndo = !g_q.sortBase.empty();
         }
         std::map<std::string, rta::net::LibTrack> meta;
+        bool metaProbing = false;
         if (wantMeta && !items.empty()) {
             std::set<std::string> want;
             for (const auto& it : items) want.insert(rta::net::lib_path_key(it.path));
@@ -17562,6 +17878,17 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                 if (!want.count(k)) continue;
                 meta.emplace(k, std::move(t));
                 if (meta.size() >= want.size()) break;   // 全命中就不必再扫全库
+            }
+            if (meta.size() < want.size()) {
+                std::vector<std::string> missing;
+                for (const auto& it : items) {
+                    const std::string k = rta::net::lib_path_key(it.path);
+                    if (meta.count(k)) continue;
+                    rta::net::LibTrack adhoc;
+                    if (queue_lookup_adhoc(it.path, adhoc)) meta.emplace(k, std::move(adhoc));
+                    else missing.push_back(it.path);
+                }
+                if (!missing.empty()) metaProbing = queue_schedule_adhoc_probe(missing);
             }
         }
         std::ostringstream j;
@@ -17588,6 +17915,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
         }
         j << "]";
         if (wantMeta) {
+            if (metaProbing) j << ",\"probing\":true";
             if (slice) j << ",\"offset\":" << offset;
             j << ",\"metas\":[";
             for (size_t i = 0; i < items.size(); ++i) {
@@ -19276,6 +19604,7 @@ static std::string handle_impl(const rta::net::HttpRequest& rq, std::string& ct)
                        return "{\"ok\":false,\"error\":\"上传发布失败（改名）\"}"; }
             }
         }
+        queue_schedule_adhoc_probe({full});
         return std::string("{\"ok\":true,\"path\":\"") + jesc(full) + "\",\"size\":" +
                std::to_string((long long)rq.body.size()) + ",\"name\":\"" + jesc(name) + "\"}";
     }
@@ -21744,6 +22073,7 @@ int main(int argc, char** argv) {
     // 2026-11-02：假无损/带宽判定的说明文字也按界面语言出（后端拼的句子，词典管不到）
     rta::analysis::analysis_set_lang(rta::net::i18n_resolve(conf_get("uilang", "auto")));
     queue_load();                             // 恢复上次的播放列表
+    llm_conf_migrate_sibling();               // 兄弟版本目录迁移 AI Key（不带入安装包）
     artwork_profile_migrate_startup();        // Positive/user data must exist before MetaStore/Library.load.
     // MetaBase 存放 exe 同目录 rlplayer-meta/(与播放日志/设置同位置约定);
     // 播放触发补全与 /api/enrich、/api/meta、/api/cover、/api/lyrics 都走这个单例

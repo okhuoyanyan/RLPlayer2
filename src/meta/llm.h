@@ -957,18 +957,15 @@ inline std::string llm_build_chat_body(const std::string& model,
         }
     }
     o << "],\"max_tokens\":" << maxTokens;
-    // 2026-10-24（用户 261024-01 #1）：思考强度设 LOW 以提升速度。
-    // DeepSeek 侧接受 reasoning_effort 参数（实测 200；不支持的兼容端点可能 400，
-    // 所以只在模型名含 deepseek 时追加，避免影响其它 OpenAI 兼容后端）。
-    // 2026-10-24（261024-02 #7）：思考强度做成可调，便于 A/B 实测（off / low / default）。
-    // RLPLAYER_LLM_REASONING 环境变量优先，其次 conf 里 llm_reasoning 键（rtaweb 会写进 env）。
+    // 默认关闭思考模式（thinking.type="disabled"），保证联网补全低延迟与纯结构化输出；
+    // 仍保留 RLPLAYER_LLM_REASONING=low / default / auto 供排查或显式覆写。
     const std::string lm = model;
     if (lm.find("deepseek") != std::string::npos) {
         const char* rv = std::getenv("RLPLAYER_LLM_REASONING");
-        const std::string mode = rv ? std::string(rv) : std::string("low");
-        if (mode == "off") o << ",\"thinking\":{\"type\":\"disabled\"}";
+        const std::string mode = rv ? std::string(rv) : std::string("off");
+        if (mode == "low") o << ",\"reasoning_effort\":\"low\"";
         else if (mode == "default" || mode == "auto") { /* 不追加参数 */ }
-        else o << ",\"reasoning_effort\":\"low\"";
+        else o << ",\"thinking\":{\"type\":\"disabled\"}";
     }
     char tb[32];
     std::snprintf(tb, sizeof(tb), "%.2f", (double)temperature);   // 保留 2 位小数

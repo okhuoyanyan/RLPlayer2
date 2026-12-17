@@ -130,6 +130,8 @@ struct SummaryResult {
     std::string profile;         // 分类 id：classical / doujin / pop / rock / metal / jazz / ...
     std::string profile_label;   // 中文标签（古典/同人/...）
     std::vector<SummaryLink> links;   // 名词 → 权威链接（确定性匹配）
+    // 10 大类固定结构（曲目 API 标准化接口预留）：track/person/era/style/genre/instrument/organization/region/technique/album
+    std::vector<std::pair<std::string, std::string>> taxonomy;
 };
 
 // ---------------------------------------------------------------------------
@@ -169,9 +171,13 @@ inline const std::vector<std::string>& default_domain_whitelist() {
         "raw.githubusercontent.com",
         // 明日方舟 / 塞壬唱片官方
         "monster-siren.hypergryph.com", "hypergryph.com", "arknights.jp",
-        // 通用（中文媒体常见）
+        // 通用（中文媒体常见）与日本唱片/版权站（TEAM Entertainment/Animate/Lantis 等）
         "zhihu.com", "bilibili.com", "weibo.com",
-        "kuwo.cn", "douban.com", "prts.wiki", "yopu.co", "monster-siren.hypergryph.com"
+        "kuwo.cn", "douban.com", "prts.wiki", "yopu.co",
+        "team-e.co.jp", "lantis.jp", "animate-onlineshop.jp", "suruga-ya.com",
+        "utaten.com", "uta-net.com", "tower.jp", "hmv.co.jp",
+        "jvcmusic.co.jp", "sonymusic.co.jp", "kingrecords.co.jp", "ponycanyon.co.jp",
+        "oricon.co.jp", "discogs.com"
     };
     return kWhitelist;
 }
@@ -183,11 +189,13 @@ inline const std::vector<std::string>& default_domain_whitelist() {
 // ---------------------------------------------------------------------------
 inline const std::vector<std::string>& canonical_field_order() {
     static const std::vector<std::string> k = {
-        // 歌曲
+        // 单曲 10 大类（曲目/人物/时代/风格/体裁/乐器/机构/地域/技法/专辑）
+        "曲目", "人物", "时代", "风格", "体裁", "乐器", "机构", "地域", "技法", "专辑",
+        // 兼容历史单曲字段
         "发行时间", "所属专辑", "歌曲风格", "歌词赏析", "演唱", "作词", "作曲", "编曲",
         "衍生作品", "时长", "版本",
         // 艺术家
-        "简介", "国籍", "风格", "代表作品", "活跃年代", "厂牌", "合作",
+        "简介", "国籍", "代表作品", "活跃年代", "厂牌", "合作",
         // 专辑
         "专辑编号", "艺术家", "专辑类型", "语种", "出版方", "专辑介绍", "曲目列表",
         "制作人员", "关联"
@@ -1069,6 +1077,56 @@ inline void summary_stamp_citations(SummaryResult& sr, long long now_sec = 0) {
     }
 }
 
+// 单曲 10 大类结果构建：严格解析 10 类 -> 同步填充 taxonomy(10键固定序，未命中为"") -> 挂名词外链
+inline SummaryResult summary_build_track_taxonomy(const std::string& reply,
+                                                   const std::vector<std::string>& allowed_urls,
+                                                   const LinkIndex& idx) {
+    ProfileDoc doc = parse_track_taxonomy_reply(reply, allowed_urls, !allowed_urls.empty());
+    SummaryResult sr;
+    if (!doc.ok) {
+        sr.error = doc.error.empty() ? "模型输出无法解析" : doc.error;
+        return sr;
+    }
+    sr.disclaimer = doc.disclaimer.empty() ? "AI 整理，仅供参考" : doc.disclaimer;
+    sr.profile = "track10";
+    sr.profile_label = "曲目十大类";
+    sr.fields = doc.fields;
+
+    const auto& slots = track_taxonomy_slots();
+    for (const auto& sl : slots) {
+        std::string foundVal;
+        for (const auto& kv : doc.fields) {
+            if (kv.first == sl.label) { foundVal = kv.second; break; }
+        }
+        sr.taxonomy.emplace_back(sl.key, foundVal);
+    }
+
+    for (const auto& c : doc.citations) {
+        SummaryCitation sc;
+        sc.id = c.id; sc.title = c.title; sc.url = c.url; sc.source = c.source; sc.fetched_at = c.fetched_at;
+        sr.citations.push_back(std::move(sc));
+    }
+    {
+        std::set<std::string> used;
+        for (const auto& c : sr.citations) if (!c.url.empty()) used.insert(c.url);
+        sr.materials_used.assign(used.begin(), used.end());
+    }
+    sr.unverified = sr.citations.empty();
+    sr.validation_ok = true;
+    sr.ok = true;
+    summary_apply_links(sr, idx, 4);
+    // 将链接挂入后的 fields 值回写给 taxonomy，保证两视图一致
+    for (auto& tkv : sr.taxonomy) {
+        for (const auto& sl : slots) {
+            if (tkv.first != sl.key) continue;
+            for (const auto& fkv : sr.fields) {
+                if (fkv.first == sl.label) { tkv.second = fkv.second; break; }
+            }
+        }
+    }
+    return sr;
+}
+
 // 一条龙：宽松解析 + 转 SummaryResult + 挂链接
 inline SummaryResult summary_build_from_profile_reply(const std::string& reply,
                                                       const ProfileDecision& dec,
@@ -1142,7 +1200,7 @@ inline bool summary_lang_valid(const std::string& lang) {
 //   每次因为「旧内容可能是错的」而改提示词/清洗规则时，把这里 +1。
 // 2026-11-02：v8 → v9 —— 提示词新增「输出语言」指令，旧缓存正文是中文（v8 时代还不按语言生成），
 //   不升版本会把中文继续喂给英文界面。升版本后旧条目按过期重建。
-inline constexpr int kSummaryCacheVer = 10;   // v10：提示词追加"标题/键名也必须用目标语言"
+inline constexpr int kSummaryCacheVer = 11;   // v11：单曲重构为 10 大类 + 关闭思考模式
 
 inline fsx::path summary_cache_path(const std::string& baseDir,
                                     const std::string& entity_id,
@@ -1224,8 +1282,16 @@ inline std::string summary_to_json(const SummaryResult& sr) {
     }
     o << "],\n"
       << "  \"profile\": \"" << meta_jesc(sr.profile) << "\",\n"
-      << "  \"profile_label\": \"" << meta_jesc(sr.profile_label) << "\",\n"
-      << "  \"links\": [";
+      << "  \"profile_label\": \"" << meta_jesc(sr.profile_label) << "\",\n";
+    if (!sr.taxonomy.empty()) {
+        o << "  \"taxonomy\": {";
+        for (size_t i = 0; i < sr.taxonomy.size(); ++i) {
+            if (i) o << ", ";
+            o << "\"" << meta_jesc(sr.taxonomy[i].first) << "\": \"" << meta_jesc(sr.taxonomy[i].second) << "\"";
+        }
+        o << "},\n";
+    }
+    o << "  \"links\": [";
     for (size_t i = 0; i < sr.links.size(); ++i) {
         const auto& l = sr.links[i];
         o << (i ? ", " : "")
@@ -1343,9 +1409,16 @@ inline bool summary_from_json(const std::string& text,
         sr_out.sections.push_back(std::move(sec));
     }
 
-    // profile / links（v4；v3 缓存没有这两项 → 空，前端照旧渲染）
+    // profile / links / taxonomy
     sr_out.profile = j["profile"].s();
     sr_out.profile_label = j["profile_label"].s();
+    sr_out.taxonomy.clear();
+    if (j.has("taxonomy") && j["taxonomy"].type == rta::net::Json::Obj) {
+        const auto& tj = j["taxonomy"];
+        for (const auto& sl : track_taxonomy_slots()) {
+            sr_out.taxonomy.emplace_back(sl.key, tj.has(sl.key) ? llm_trim(tj[sl.key].s()) : std::string());
+        }
+    }
     sr_out.links.clear();
     {
         const rta::net::Json& larr = j["links"];
@@ -2062,154 +2135,148 @@ inline SummaryResult retrieval_fetch_track(const std::string& title,
     // 2026-10-24（261024-01 #1）：歌曲级资料也走**官方 search + fetch**，
     // 而不是只凭模型记忆（用户对"AI 只会瞎编"的批评就来自这里）。
     std::vector<SearchHit> hits;
+    std::vector<std::string> allowed_urls;
     if (opts.enable_search) {
-        std::string query;
-        // 2026-10-28（用户真机）：单曲检索的前缀里**必须带上所属专辑名**。
-        //   实测反例：《Static World 会场限定CD》的 02「19：30」是**无任何标签的 WAV**，
-        //   artist 为空 ⟹ 旧代码只搜「19:30 歌曲 作词 作曲 编曲 发行」，
-        //   结果模型把这首挂到了完全不相干的网易云专辑《火花》（id=148064894）上。
-        //   组成「专辑 + 曲名 + 艺术家」之后，指向性从"全网红同名"变成"这一张碟的这一首"。
-        //   顺序上把专辑放最前：搜索引擎对前置词权重更高。
         std::string qBase;
         if (!opts.album.empty()) qBase += opts.album;
         if (!title.empty()) { if (!qBase.empty()) qBase += ' '; qBase += title; }
-        // 艺术家只有在「专辑与曲名里都没有它」时才追加，避免又一个重复词（见 Release 分支的同款处理）
         if (!artist.empty() && (opts.album + ' ' + title).find(artist) == std::string::npos) {
             if (!qBase.empty()) qBase += ' ';
             qBase += artist;
         }
         if (qBase.empty()) qBase = title;
+        std::string query;
         if (lang == "zh" || lang.empty()) {
-            query = qBase + " 歌曲 作词 作曲 编曲 发行";
+            query = qBase;
         } else if (lang == "ja") {
-            query = qBase + " 楽曲 作詞 作曲 編曲";
+            query = qBase + " 楽曲 クレジット";
         } else {
-            query = qBase + " song credits release lyrics";
+            query = qBase + " track credits";
         }
+        DsSearchOptions sopt;
+        sopt.count = opts.max_search_hits > 0 ? opts.max_search_hits : 6;
+        sopt.needContent = true;
+        sopt.oriQuestion = qBase;
         retrieval_rate_limiter().acquire();
-        const DsSearchReply s_rep = ds_search(cfg, query, opts.max_search_hits > 0 ? opts.max_search_hits : 8);
+        const DsSearchReply s_rep = ds_search(cfg, query, sopt);
         trk_search_ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t_trk0).count();
         if (s_rep.ok) {
             std::vector<SearchHit> raw;
             for (const auto& dh : s_rep.hits) {
                 SearchHit sh;
-                sh.title = dh.title; sh.url = dh.url; sh.snippet = dh.snippet; sh.summary = dh.summary;
+                sh.title = dh.title; sh.url = dh.url; sh.snippet = dh.snippet;
+                sh.summary = dh.summary; sh.content = dh.content;
                 sh.date = dh.date; sh.rerankScore = dh.rerankScore; sh.authority = dh.authority;
                 raw.push_back(std::move(sh));
             }
-            FilterResult fr = filter_hits(raw, opts.filter_opts);
-            hits = std::move(fr.hits);
-            // 2026-10-27（同专辑路径）：单曲也按「曲目页 > 组织/专辑页」重排，别把组织页当主材料
+            const auto& wl = default_domain_whitelist();
+            for (auto& h : raw) {
+                if (h.url.empty()) continue;
+                const std::string host = extract_host_from_url(h.url);
+                const bool inWl = is_host_in_whitelist(host, wl);
+                const bool highAuth = (h.authority >= 2 && h.rerankScore >= 0.8);
+                if (!inWl && !highAuth) continue;
+                if (h.rerankScore < 0.3 && h.authority < 2) continue;
+                if (!h.content.empty()) h.snippet = h.content.substr(0, 1600);
+                else if (h.snippet.empty() && !h.summary.empty()) h.snippet = h.summary.substr(0, 1200);
+                hits.push_back(std::move(h));
+            }
             std::stable_sort(hits.begin(), hits.end(), [](const SearchHit& a, const SearchHit& b) {
-                return pp_page_kind_rank(a.url, a.title) > pp_page_kind_rank(b.url, b.title);
+                const int ra = pp_page_kind_rank(a.url, a.title), rb = pp_page_kind_rank(b.url, b.title);
+                if (ra != rb) return ra > rb;
+                return a.rerankScore > b.rerankScore;
             });
-            const size_t fetch_count = std::min(hits.size(), (size_t)2);
-            const auto t_f0 = std::chrono::steady_clock::now();
-            const LlmConfig cfg_f = cfg;
-            std::vector<std::future<DsFetchReply>> futs;
-            for (size_t i = 0; i < fetch_count; ++i) {
-                const std::string fu = hits[i].url;
-                futs.push_back(std::async(std::launch::async, [fu, cfg_f]() {
-                    retrieval_rate_limiter().acquire();
-                    return ds_fetch(cfg_f, fu, 10000);
-                }));
+            if (hits.size() > 4) hits.resize(4);
+
+            std::vector<size_t> need_fetch;
+            for (size_t i = 0; i < hits.size() && need_fetch.size() < 2; ++i) {
+                if (hits[i].content.empty()) need_fetch.push_back(i);
             }
-            for (size_t i = 0; i < fetch_count; ++i) {
-                const DsFetchReply f_rep = futs[i].get();
-                if (f_rep.ok && !f_rep.content.empty()) {
-                    hits[i].snippet = f_rep.content.substr(0, 1200);
-                    if (!f_rep.title.empty()) hits[i].title = f_rep.title;
+            if (!need_fetch.empty()) {
+                const auto t_f0 = std::chrono::steady_clock::now();
+                const LlmConfig cfg_f = cfg;
+                std::vector<std::future<DsFetchReply>> futs;
+                for (size_t idx : need_fetch) {
+                    const std::string fu = hits[idx].url;
+                    futs.push_back(std::async(std::launch::async, [fu, cfg_f]() {
+                        retrieval_rate_limiter().acquire();
+                        return ds_fetch(cfg_f, fu, 10000);
+                    }));
                 }
+                for (size_t k = 0; k < need_fetch.size(); ++k) {
+                    const DsFetchReply f_rep = futs[k].get();
+                    if (f_rep.ok && !f_rep.content.empty()) {
+                        hits[need_fetch[k]].content = f_rep.content;
+                        hits[need_fetch[k]].snippet = f_rep.content.substr(0, 1600);
+                        if (!f_rep.title.empty()) hits[need_fetch[k]].title = f_rep.title;
+                    }
+                }
+                trk_fetch_ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t_f0).count();
             }
-            trk_fetch_ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - t_f0).count();
         }
     }
 
-    SummaryResult sr;
-    // 2026-10-27（用户 261027-06 P4）：单曲页也要「赏析 / 背景解读」。
-    // 单曲同样先分类（同人曲靠曲名/原曲名就能判定），提示词按类定制，并强制要求一节
-    // 「💿 补充背景与解读」；解析走宽松路径（标签自由，引用可选）。
-    ProfileSignal trk_sig;
-    trk_sig.title = title;
-    trk_sig.artist = artist;
-    trk_sig.hint = opts.genre_hint;
-    {
-        std::ostringstream mt;
-        for (const auto& h : hits) {
-            mt << h.title << "\n" << (h.snippet.empty() ? h.summary : h.snippet).substr(0, 1200) << "\n";
+    size_t matBytes = 0;
+    for (const auto& h : hits) matBytes += h.snippet.size() + h.summary.size();
+
+    std::string ev_text;
+    if (opts.enable_web_tools && (hits.empty() || matBytes < 300)) {
+        progress.phase(SummaryPhase::Retrieving, "web tools");
+        const std::string label = (!opts.album.empty() ? (opts.album + " ") : std::string()) +
+                                  (artist.empty() ? title : (artist + " - " + title));
+        const WebEvidence ev = retrieval_web_evidence(
+            cfg, label, "歌曲", lang,
+            std::min(opts.web_tool_rounds, 3), std::min(opts.web_tool_budget_ms, 15000));
+        trk_ev_diag = " tools={" + ev.diag + " " + (ev.ok ? "evidence=ok" : "evidence=none:" + ev.error) + "}";
+        if (ev.ok) {
+            ev_text = ev.text;
+            for (const auto& u : ev.urls) allowed_urls.push_back(u);
         }
-        trk_sig.material_text = mt.str();
     }
-    const ProfileDecision trk_dec = classify_profile(trk_sig);
-    const bool trk_profile = opts.use_profile_prompts;
-    LinkIndex trk_idx;
-    if (trk_profile) trk_idx = summary_link_index({}, hits);
-    if (!hits.empty()) {
-        std::string last_err;
-        const std::string trk_material = summary_materials_block({}, hits);
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            std::vector<LlmMessage> msgs;
-            if (trk_profile) {
-                const ProfilePrompt pp = build_profile_prompt(
-                    trk_dec, artist.empty() ? title : (artist + " - " + title), "歌曲", trk_material, opts.album_tags);
-                msgs = { LlmMessage{ "system", pp.system }, LlmMessage{ "user", pp.user } };
-            } else {
-                msgs = build_track_prompt(title, artist, hits, lang);
-            }
-            if (attempt > 0) {
-                msgs.push_back(LlmMessage{ "user", "上一次输出不合规（" + last_err +
-                    "）。请只输出严格 JSON：{\"fields\":{\"标签\":\"值\"},"
-                    "\"sections\":[{\"heading\":\"💿 补充背景与解读\",\"paragraphs\":[\"……\"]}]}" });
-            }
-            retrieval_rate_limiter().acquire();
-            progress.begin_attempt(attempt, "track llm attempt=" + std::to_string(attempt));
-            const auto t_l0 = std::chrono::steady_clock::now();
-            summary_apply_language(msgs, lang);
-            const LlmReply rep = retrieval_chat(cfg, msgs, trk_profile ? 3200 : 2200, 0.3f, true, progress);
-            trk_llm_ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - t_l0).count();
-            if (!rep.ok) { last_err = rep.error; continue; }
-            sr = trk_profile ? summary_build_from_profile_reply(rep.content, trk_dec, {}, trk_idx)
-                             : parse_ai_only_reply(rep.content);
-            if (sr.ok) break;
-            last_err = sr.error;
+
+    for (const auto& h : hits) {
+        if (!h.url.empty()) allowed_urls.push_back(h.url);
+    }
+
+    LinkIndex trk_idx = summary_link_index({}, hits);
+    std::string trk_material = summary_materials_block({}, hits);
+    if (!ev_text.empty()) {
+        trk_material += "\n[M" + std::to_string(hits.size() + 1) + "] 来源: web-tools | 标题: 联网检索补充\n正文:\n" + ev_text + "\n";
+    }
+
+    SummaryResult sr;
+    std::string last_err;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const ProfilePrompt pp = build_track_taxonomy_prompt(title, artist, opts.album, trk_material, opts.album_tags, lang);
+        std::vector<LlmMessage> msgs = { LlmMessage{ "system", pp.system }, LlmMessage{ "user", pp.user } };
+        if (attempt > 0) {
+            msgs.push_back(LlmMessage{ "user", "上一次输出格式无效（" + last_err +
+                "）。请严格输出合法 JSON：{\"fields\":{\"曲目\":\"\",\"人物\":\"\",\"时代\":\"\",\"风格\":\"\",\"体裁\":\"\",\"乐器\":\"\",\"机构\":\"\",\"地域\":\"\",\"技法\":\"\",\"专辑\":\"\"}}，仅限上述 10 个大类。" });
         }
+        retrieval_rate_limiter().acquire();
+        progress.begin_attempt(attempt, "track taxonomy attempt=" + std::to_string(attempt));
+        const auto t_l0 = std::chrono::steady_clock::now();
+        const LlmReply rep = retrieval_chat(cfg, msgs, 1200, 0.1f, true, progress);
+        trk_llm_ms += (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t_l0).count();
+        if (!rep.ok) { last_err = rep.error; continue; }
+        sr = summary_build_track_taxonomy(rep.content, allowed_urls, trk_idx);
+        if (sr.ok) break;
+        last_err = sr.error;
     }
     if (!sr.ok) {
-        // 检索不到材料 → 先让模型自己用 search/fetch 查一轮（261026-06 #2），
-        // 查到就据实写；工具挂/超时则退回 AI 自有知识（仍标 unverified，UI 只显示「AI 整理」）。
-        std::string ev_text;
-        if (opts.enable_web_tools) {
-            progress.phase(SummaryPhase::Retrieving, "web tools");
-            const WebEvidence ev = retrieval_web_evidence(
-                cfg, artist.empty() ? title : (artist + " - " + title), "歌曲", lang,
-                opts.web_tool_rounds, opts.web_tool_budget_ms);
-            trk_ev_diag = " tools={" + ev.diag + " " + (ev.ok ? "evidence=ok" : "evidence=none:" + ev.error) + "}";
-            if (ev.ok) ev_text = ev.text;
-            progress.phase(SummaryPhase::Retrieving, "generate");
-        }
-        ProfileContext trk_ctx;
-        if (trk_profile) {
-            trk_ctx.decision = trk_dec;
-            trk_ctx.links = trk_idx;
-            trk_ctx.valid = true;
-        }
-        sr = summary_ai_only_generate(artist.empty() ? title : (artist + " - " + title), "歌曲", lang,
-                                      cfg, on_progress, ev_text, trk_ctx.valid ? &trk_ctx : nullptr);
-    } else {
-        sr.unverified = true;   // 检索正文未做逐段引用校验 → 仍按"AI 整理"标注
-        sr.disclaimer = "AI 整理";
+        sr.error = last_err.empty() ? "曲目十大类整理失败" : last_err;
     }
     if (sr.ok) {
+        sr.model = cfg.model;
         sr.generated_at = (long long)std::time(nullptr);
         sr.expires_at = sr.generated_at + 7 * 86400;
-        summary_stamp_citations(sr, sr.generated_at);   // 父批准 #2：单曲路径同样由调用方盖章
+        summary_stamp_citations(sr, sr.generated_at);
         sr.diag = "search=" + std::to_string(trk_search_ms) + "ms fetch=" + std::to_string(trk_fetch_ms) +
                   "ms llm=" + std::to_string(trk_llm_ms) + "ms hits=" + std::to_string(hits.size()) +
-                  (trk_ev_diag.empty() ? std::string() : (" fallback=ai_only" + trk_ev_diag)) +
-                  " profile=" + music_profile_id(trk_dec.profile) +
+                  trk_ev_diag + " profile=track10" +
                   " fields=" + std::to_string(sr.fields.size()) +
                   " links=" + std::to_string(sr.links.size());
         summary_save_cache(baseDir, eid, lang, sr);

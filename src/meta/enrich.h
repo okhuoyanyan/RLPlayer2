@@ -330,7 +330,7 @@ inline EnrichStats enrich_track(const std::string& file, bool force, const Enric
     const std::string queryTitle = !valueOf("title").empty() ? valueOf("title") : mi.title;
     const std::string queryArtist = !valueOf("artist").empty() ? valueOf("artist") : mi.artist;
     if (!queryTitle.empty()) {
-        p = parse_from_tags(queryArtist, queryTitle);
+        p = parse_track_metadata(queryArtist, queryTitle);
     } else {
         p = parse_filename(stem);
         if (p.confidence < 0.8f && llmReady) {
@@ -345,7 +345,9 @@ inline EnrichStats enrich_track(const std::string& file, bool force, const Enric
             }
         }
     }
+    const std::string cleanArtist = parse_strip_artist_note(p.artist);
     const std::string query = enrich_detail::ed_query_string(p.artist, p.title);
+    const std::string cleanQuery = enrich_detail::ed_query_string(cleanArtist, p.title);
     if (p.title.empty()) {                       // 无标题无法搜索(编排到此为止,如实报告)
         notes.push_back("无可用的标题查询串(标签与文件名都拆不出 title)");
         st.note = "失败: " + enrich_detail::ed_join_notes(notes);
@@ -380,6 +382,17 @@ inline EnrichStats enrich_track(const std::string& file, bool force, const Enric
             got = pd.searchQuery(pq, err);
         } else if (pd.search) {
             got = pd.search(pq.query, err);
+            if (got.empty() && !rta::net::http_budget_expired()) {
+                if (!cleanQuery.empty() && cleanQuery != pq.query) {
+                    err.clear();
+                    got = pd.search(cleanQuery, err);
+                }
+                if (got.empty() && !p.title.empty() && p.title != pq.query && p.title != cleanQuery &&
+                    !rta::net::http_budget_expired()) {
+                    err.clear();
+                    got = pd.search(p.title, err);
+                }
+            }
         }
         if (!err.empty()) srcErrs.push_back(std::string(pd.id) + ": " + err);
         for (Candidate& c : got) cands.push_back(std::move(c));
@@ -590,23 +603,19 @@ inline EnrichStats enrich_track(const std::string& file, bool force, const Enric
                 if (s.idx < cands.size()) lrq.cands.push_back(cands[s.idx]);
             LyricResult lr;
             std::vector<std::string> lyrErrs;        // 各参与源的真实失败(P1 只留最后一个)
-            // 2026-10-27：歌词候选链由能力矩阵派生(art_lyric_sources = Lyrics 位 + 注册表逆序)，
-            // 顺序与改造前逐项相同(lrclib → netease → qq) —— tests/test_metaproviders.cpp 有断言。
-            // 以后新增一个带歌词的源，只改 provider_registry() 一处，这里零改动。
             for (const ProviderDesc* pd : art_lyric_sources(opts.srcOn)) {
                 if (rta::net::http_budget_expired()) break;
                 if (!pd->lyric) continue;
                 std::string lerr;
                 LyricResult t = pd->lyric(lrq, lerr);
-                // 与 lyric_chain 一致：源站的「纯音乐/暂无歌词」不是真歌词，
-                // 不能写入 Store 并阻止后续来源补全。空的 ok 同样继续。
                 if (t.ok && pv_lyric_is_placeholder(t.lrc)) continue;
                 if (t.ok) { lr = std::move(t); break; }
                 if (!t.err.empty()) lyrErrs.push_back(t.err);
             }
             if (lr.ok && !lr.lrc.empty()) {
                 MetaValue lv;
-                lv.value = lr.lrc; lv.source = lr.source; lv.ts = now;
+                lv.value = pv_merge_lrc_translation(lr.lrc, lr.translation);
+                lv.source = lr.source; lv.ts = now;
                 lv.confidence = (float)st.bestScore;      // 歌词无独立评分,随匹配置信
                 mergeTracked("lyrics", lv);
                 notes.push_back("歌词=" + lr.source);

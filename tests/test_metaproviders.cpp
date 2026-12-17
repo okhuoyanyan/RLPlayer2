@@ -469,6 +469,30 @@ int main() {
         ck(!re2.ok && re2.err.find("base64") != std::string::npos,
            "全非法字符解码为空 → err", re2.err);
         ck(!parse_qq_lyric("oops").ok, "非法 JSON → err");
+
+        const std::string qlt = qq_build_lyric_body("003KcUdv1WUf1U", true);
+        ck(qlt.find("\"trans\":1") != std::string::npos && qlt.find("\"roma\":1") != std::string::npos,
+           "qq_build_lyric_body(withTrans=true) 带上 trans/roma 参数", qlt);
+
+        const std::vector<Candidate> sb = parse_qq_smartbox_songs(
+            "{\"code\":0,\"data\":{\"song\":{\"itemlist\":[{\"mid\":\"000THnZC1gysqC\","
+            "\"name\":\"紅い瞳に映るセカイ\",\"singer\":\"澤田なつ\"}]}}}");
+        ck(sb.size() == 1 && sb[0].songId == "000THnZC1gysqC" && sb[0].artist == "澤田なつ",
+           "parse_qq_smartbox_songs 解析 mid/title/singer");
+
+        const ParsedName ptm = parse_track_metadata(
+            "澤田なつ (さわだ なつ)", "紅い瞳に映るセカイ feat.二階堂真紅 (Single Version)");
+        ck(ptm.title == "紅い瞳に映るセカイ" && ptm.feat == "二階堂真紅" &&
+           ptm.version == "Single Version" && parse_strip_artist_note(ptm.artist) == "澤田なつ",
+           "parse_track_metadata + parse_strip_artist_note 拆出主曲名/feat/version/纯艺人名");
+
+        const std::string mergedLrc = pv_merge_lrc_translation(
+            "[00:00.00] 作曲 : 忍\n[00:20.45]たったひとりで泣いた 君の帰り道\n[00:29.99]ふっとため息をつき おかえりを探す\n",
+            "[00:00.19]以下歌词翻译由文曲大模型提供\n[00:03.62]//\n[00:20.48]孤身一人落泪的走在归途上的你\n[00:30.00]不意地叹了一口气 寻起迎接的话语\n");
+        ck(mergedLrc.find("[00:20.45]たったひとりで泣いた 君の帰り道\n[00:20.45]孤身一人落泪的走在归途上的你") != std::string::npos &&
+           mergedLrc.find("[00:29.99]ふっとため息をつき おかえりを探す\n[00:29.99]不意地叹了一口气 寻起迎接的话语") != std::string::npos &&
+           mergedLrc.find("文曲大模型") == std::string::npos && mergedLrc.find("//") == std::string::npos,
+           "pv_merge_lrc_translation 对齐双语时间轴并过滤无意义提示", mergedLrc);
     }
 
     // ---------------- 7) 注册表(P1.5:ProviderDesc / provider_registry / 歌词统一入口) ----------------

@@ -195,7 +195,7 @@ add_executable(rta_launcher WIN32 tools/launcher.cpp)
 set_target_properties(rta_launcher PROPERTIES OUTPUT_NAME "RLPlayer")
 # ole32/uuid/mmdevapi:启动横幅只读枚举输出端点(wasapi_out.h);dbghelp:崩溃转储(crash_dump.h)
 # 更新落地发生在启动器 main() 开头，rtaweb 尚未启动、文件未被占用。
-target_link_libraries(rta_launcher PRIVATE ws2_32 shell32 user32 ole32 uuid mmdevapi dbghelp winhttp bcrypt)
+target_link_libraries(rta_launcher PRIVATE ws2_32 shell32 user32 gdi32 gdiplus ole32 uuid mmdevapi dbghelp winhttp bcrypt)
 target_include_directories(rta_launcher PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tools "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(rta_launcher PRIVATE UNICODE _UNICODE)
 # 内置 WebView2：官方 SDK 头文件（third_party/webview2/include），运行时用同目录的 WebView2Loader.dll
@@ -1687,6 +1687,10 @@ add_test(NAME cover_refresh_ui COMMAND "${RLPLAYER_NODE_EXECUTABLE}"
   "${CMAKE_SOURCE_DIR}/tests/test_cover_refresh_ui.js"
   --source "${CMAKE_SOURCE_DIR}" --work-root "cover-refresh-evidence" --cxx "${CMAKE_CXX_COMPILER}")
 set_tests_properties(cover_refresh_ui PROPERTIES TIMEOUT 240)
+add_test(NAME queue_covers_and_np_modes COMMAND "${RLPLAYER_NODE_EXECUTABLE}"
+  "${CMAKE_SOURCE_DIR}/tests/test_queue_covers_and_np_modes.js"
+  --source "${CMAKE_SOURCE_DIR}" --work-root "ui-modes-evidence" --cxx "${CMAKE_CXX_COMPILER}")
+set_tests_properties(queue_covers_and_np_modes PROPERTIES TIMEOUT 240)
 
 add_executable(test_cover_sources tests/test_cover_sources.cpp)
 target_include_directories(test_cover_sources PRIVATE ${CMAKE_SOURCE_DIR}/src)

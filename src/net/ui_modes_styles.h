@@ -33,22 +33,22 @@ html[data-rl-mode=listen][data-theme=blue] {
   --rl-tint:#d3e5ed; --rl-record-label:#9dbbc0;
 }
 html[data-rl-mode=pro] {
-  --rl-ground:#201d19; --rl-side:#28231e; --rl-panel:#302b23; --rl-raised:#3b3329;
-  --rl-field:#211e1a; --rl-title:#f4e9d4; --rl-copy:#e1d5c1; --rl-muted:#c2afa0;
-  --rl-line:#635546; --rl-accent:#e5c38a; --rl-ink:#342618; --rl-link:#eed1a0;
-  --rl-tint:#493d2e; --rl-record-label:#b18c54;
+  --rl-ground:#111318; --rl-side:#161920; --rl-panel:#1d212b; --rl-raised:#252a36;
+  --rl-field:#13161c; --rl-title:#f1f3f8; --rl-copy:#cbd2df; --rl-muted:#8f9aad;
+  --rl-line:#2d3342; --rl-accent:#d6b67c; --rl-ink:#15171c; --rl-link:#e5c994;
+  --rl-tint:#282d38; --rl-record-label:#c9a96e;
 }
 html[data-rl-mode=pro][data-theme=light] {
-  --rl-ground:#f5efe2; --rl-side:#ede4d3; --rl-panel:#fbf7ec; --rl-raised:#eae0ca;
-  --rl-field:#fffdf6; --rl-title:#342c24; --rl-copy:#4e4337; --rl-muted:#685749;
-  --rl-line:#c6b69b; --rl-accent:#70542d; --rl-ink:#fff9ef; --rl-link:#684a24;
-  --rl-tint:#e8dabc; --rl-record-label:#b58c56;
+  --rl-ground:#f3f5f8; --rl-side:#e9edf2; --rl-panel:#ffffff; --rl-raised:#e4e9f0;
+  --rl-field:#ffffff; --rl-title:#1a2230; --rl-copy:#334155; --rl-muted:#5a697d;
+  --rl-line:#cdd5e0; --rl-accent:#8c6223; --rl-ink:#ffffff; --rl-link:#7a541c;
+  --rl-tint:#e6eaf0; --rl-record-label:#a27735;
 }
 html[data-rl-mode=pro][data-theme=blue] {
-  --rl-ground:#e9edf0; --rl-side:#e1e5e6; --rl-panel:#f6f7f4; --rl-raised:#dce2e1;
-  --rl-field:#fbfcfb; --rl-title:#253642; --rl-copy:#374c55; --rl-muted:#50616b;
-  --rl-line:#b5bfc0; --rl-accent:#735631; --rl-ink:#fff9ee; --rl-link:#664925;
-  --rl-tint:#e5dccb; --rl-record-label:#a98858;
+  --rl-ground:#e9eff6; --rl-side:#e1e9f3; --rl-panel:#f7fafe; --rl-raised:#dbe5f1;
+  --rl-field:#ffffff; --rl-title:#16293d; --rl-copy:#2b4259; --rl-muted:#4c6680;
+  --rl-line:#b8c7d9; --rl-accent:#2c5d82; --rl-ink:#ffffff; --rl-link:#234e6f;
+  --rl-tint:#d5e2f0; --rl-record-label:#587898;
 }
 
 /* Shell and legacy panels share the local palette without changing ISO/GPU,
@@ -61,13 +61,14 @@ html[data-rl-mode] #app {
   --acc-weak:var(--rl-tint); --nav-on:var(--rl-tint); --nav-on-text:var(--rl-title);
   --rl-gutter:clamp(16px,2.6vw,44px);
 }
-html[data-rl-mode] #app > .main { min-width:0; background:var(--rl-ground); color:var(--rl-title); }
+html[data-rl-mode] #app > .main { min-width:0; background:var(--rl-ground); color:var(--rl-title); transition:background-color .24s ease,color .2s ease; }
 html[data-rl-mode] #app > .top {
   border-bottom:1px solid var(--rl-line); background:var(--rl-side); color:var(--rl-title);
+  transition:background-color .24s ease,color .2s ease,border-color .2s ease;
 }
-html[data-rl-mode] #app > .side,html[data-rl-mode] #right { background:var(--rl-side); }
+html[data-rl-mode] #app > .side,html[data-rl-mode] #right { background:var(--rl-side); transition:background-color .24s ease,color .2s ease; }
 html[data-rl-mode] #app > .side .nav { border-radius:6px; }
-html[data-rl-mode] #app > .bar { background:var(--rl-side); color:var(--rl-title); }
+html[data-rl-mode] #app > .bar { background:var(--rl-side); color:var(--rl-title); transition:background-color .24s ease,color .2s ease; }
 html[data-rl-mode] #app :is(.btn.pri,.k.big) {
   background:var(--rl-accent); color:var(--rl-ink); box-shadow:none;
 }
@@ -233,14 +234,7 @@ html[data-rl-mode=listen] #setpage[data-rl-settings=detail] #rlSettingsBack {
 .rlSettingTasks>button:hover { background:var(--rl-tint); border-color:var(--rl-link); }
 .rlSettingTasks strong { font-size:15px; } .rlSettingTasks small { color:var(--rl-muted); font-size:12px; }
 
-/* A two-cheek instrument enclosure. Grain is confined to the cheeks, outside
-   the reading surface. The time ruler marks the real seek control. */
-html[data-rl-mode=pro] #app > .side {
-  padding-inline-start:14px;
-  background:
-    var(--rl-grain) left top / 7px 100% no-repeat,
-    var(--rl-wood) left top / 7px 100% no-repeat,var(--rl-side);
-}
+/* Keep both workspaces aligned identically on the left rail without a side cheek bar. */
 html[data-rl-mode=pro] .rlListenHero {
   position:relative; border-radius:5px; padding-inline:clamp(22px,3.1cqi,44px);
   background:
@@ -287,10 +281,6 @@ html[data-rl-mode=pro] #rlProPath {
 .rlPathNode strong { margin-block-start:4px; color:var(--rl-title); font-variant-numeric:tabular-nums; }
 html[data-rl-mode=pro] #rlViewModes { border-radius:6px; }
 html[data-rl-mode=pro] #rlViewModes > button { border-radius:4px; }
-html[data-rl-mode=pro][dir=rtl] #app > .side {
-  padding-inline-start:14px;
-  background:var(--rl-grain) right top / 7px 100% no-repeat,var(--rl-wood) right top / 7px 100% no-repeat,var(--rl-side);
-}
 @media(max-width:1060px) {
   #rlViewModes > button { padding-inline:8px; }
   html[data-rl-mode] #topbar { gap:6px; }

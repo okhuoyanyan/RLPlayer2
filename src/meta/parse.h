@@ -347,6 +347,65 @@ inline ParsedName parse_from_tags(const std::string& artist, const std::string& 
     return r;
 }
 
+// 剥除艺人名尾部括号注音/角色说明（例如 "澤田なつ (さわだ なつ)" → "澤田なつ"），
+// 若剥完为空则原样返回。
+inline std::string parse_strip_artist_note(const std::string& artist) {
+    std::string base = parse_detail::pd_trim(artist);
+    std::vector<std::string> groups;
+    if (parse_detail::pd_strip_trailing_groups(base, &groups)) {
+        base = parse_detail::pd_trim(base);
+        if (parse_detail::pd_title_meaningful(base)) return base;
+    }
+    return parse_detail::pd_trim(artist);
+}
+
+// 从曲目标题拆出干净主曲名、feat 合作艺人与尾部括号版本（不改原输入）。
+inline void parse_split_title_parts(const std::string& rawTitle,
+                                    std::string& outCore,
+                                    std::string& outFeat,
+                                    std::string& outVersion) {
+    namespace pd = parse_detail;
+    outCore = pd::pd_trim(rawTitle);
+    outFeat.clear();
+    outVersion.clear();
+    if (outCore.empty()) return;
+    std::string core = outCore;
+    std::vector<std::string> groups;
+    const bool stripped = pd::pd_strip_trailing_groups(core, &groups);
+    core = pd::pd_trim(core);
+    std::vector<std::string> fgroups;
+    size_t tokLen = 0;
+    const size_t fp = pd::pd_find_feat(pd::pd_lower_ascii(core), tokLen);
+    if (fp != std::string::npos) {
+        std::string f = pd::pd_trim(core.substr(fp + tokLen));
+        pd::pd_strip_trailing_groups(f, &fgroups);
+        outFeat = pd::pd_trim(f);
+        core = pd::pd_trim(core.substr(0, fp));
+    }
+    std::vector<std::string> vgroups;
+    for (const std::string& g : groups)  pd::pd_classify_group(g, outFeat, &vgroups);
+    for (const std::string& g : fgroups) pd::pd_classify_group(g, outFeat, &vgroups);
+    for (const std::string& g : vgroups) {
+        if (g.empty()) continue;
+        if (!outVersion.empty()) outVersion += " / ";
+        outVersion += g;
+    }
+    if (stripped && !pd::pd_title_meaningful(core)) {
+        core = pd::pd_trim(rawTitle);
+        outFeat.clear();
+        outVersion.clear();
+    }
+    outCore = core;
+}
+
+// 对标签来源（非文件名）的 title/artist 做结构化拆解：提取 feat 与 version 以便检索与精确匹配。
+inline ParsedName parse_track_metadata(const std::string& artist, const std::string& title) {
+    ParsedName r = parse_from_tags(artist, title);
+    parse_split_title_parts(title, r.title, r.feat, r.version);
+    if (r.title.empty()) r.title = parse_detail::pd_trim(title);
+    return r;
+}
+
 // ---------------------------------------------------------------------------
 // 入口 2：文件名规则拆分
 // ---------------------------------------------------------------------------

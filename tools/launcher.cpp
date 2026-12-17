@@ -26,6 +26,7 @@
 
 #include "wv2_host.h"
 #include "platform/cloud_official_window.h"
+#include "platform/desktop_lyrics.h"
 #include "platform/host_msg.h"     // 261024-02 #2：postMessage 协议解析 + 外链协议白名单（可单测）
 #include "version.h"               // RLPLAYER_VERSION（单一版本号真相源）
 #include "crash_dump.h"            // 崩溃转储 + OS/CPU/tester 诊断（1.0.5 可观测性）
@@ -36,10 +37,12 @@
 #pragma comment(lib, "comctl32.lib")   // SetWindowSubclass
 
 #define WM_TRAYICON  (WM_APP + 1)
-#define ID_TRAY_OPEN  1001
-#define ID_TRAY_COPY  1002
-#define ID_TRAY_EXIT  1003
-#define ID_TRAY_LAN   1004
+#define ID_TRAY_OPEN   1001
+#define ID_TRAY_COPY   1002
+#define ID_TRAY_EXIT   1003
+#define ID_TRAY_LAN    1004
+#define ID_TRAY_LYRICS 1005
+#define ID_TRAY_UNLOCK 1006
 
 static const wchar_t* kAppName = L"RLPlayer";
 static const int kDefaultPort = 8899;
@@ -60,6 +63,10 @@ static const char* const g_buildTime = __DATE__ " " __TIME__;   // 启动横幅�
 //   g_hideHintShown= "仍在后台播放"的气球只弹一次；每次点 X 都弹就成了骚扰。
 static bool g_exiting = false;
 static bool g_hideHintShown = false;
+static bool g_fullscreen = false;
+static WINDOWPLACEMENT g_fsPrevPlacement{sizeof(WINDOWPLACEMENT)};
+static LONG_PTR g_fsPrevStyle = 0;
+static rta::platform::DesktopLyricsWindow g_deskLyrics;
 // 隐藏期间被跳过的"窗口自查"次数：需求 #6 要求隐藏时不影响 resize/像素逻辑。
 // 计数器只为了在恢复显示时打一行可核查的数字（隐藏时既不刷像素也不进模态拖拽循环）。
 static unsigned g_hiddenWatchdogSkips = 0;
@@ -723,6 +730,41 @@ static HWND g_mainWnd = nullptr;
 static ::ICoreWebView2Controller* g_wvCtl = nullptr;
 static ::ICoreWebView2* g_wv = nullptr;
 
+static void ensure_desktop_lyrics() {
+    g_deskLyrics.create(GetModuleHandleW(nullptr), g_port, [](bool visible) {
+        if (g_wv) g_wv->PostWebMessageAsString(visible ? L"desktop-lyrics:1" : L"desktop-lyrics:0");
+    });
+}
+
+static void toggle_fullscreen(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (!g_fullscreen) {
+        g_fsPrevStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        g_fsPrevPlacement.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hwnd, &g_fsPrevPlacement);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (!mon || !GetMonitorInfoW(mon, &mi)) return;
+        g_fullscreen = true;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (g_fsPrevStyle & ~(WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP);
+        SetWindowPos(hwnd, HWND_TOP,
+                     mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    } else {
+        g_fullscreen = false;
+        if (g_fsPrevStyle) SetWindowLongPtrW(hwnd, GWL_STYLE, g_fsPrevStyle);
+        SetWindowPlacement(hwnd, &g_fsPrevPlacement);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+    if (g_wvCtl) rta::wv2::resize(g_wvCtl, hwnd, dp(hwnd, kBandInset));
+    install_wv_edge_hittest(hwnd);
+    if (g_wv) g_wv->PostWebMessageAsString(g_fullscreen ? L"fullscreen:1" : L"fullscreen:0");
+}
+
 static void choose_folder(HWND owner, const wchar_t* title, const wchar_t* prefix) {
     static bool dialogOpen = false;
     if (dialogOpen || !g_wv) return;
@@ -1114,7 +1156,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case WM_NCHITTEST: {
             LRESULT hit = DefWindowProcW(hwnd, msg, wp, lp);
-            if (hit != HTCLIENT || IsZoomed(hwnd)) return hit;
+            if (hit != HTCLIENT || IsZoomed(hwnd) || g_fullscreen) return hit;
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             RECT rc{}; GetWindowRect(hwnd, &rc);
             // 6 是 96 DPI 下的逻辑宽度；200% 屏上若直接用 6 物理像素，
@@ -1170,6 +1212,18 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_APP + 4:
             choose_folder(hwnd, L"选择转换输出文件夹", L"convert-folder:");
             return 0;
+        case WM_APP + 5:
+            toggle_fullscreen(hwnd);
+            return 0;
+        case WM_APP + 6: {
+            ensure_desktop_lyrics();
+            if (wp == 1) g_deskLyrics.show();
+            else if (wp == 2) g_deskLyrics.hide();
+            else if (wp == 3) g_deskLyrics.set_locked(true);
+            else if (wp == 4) g_deskLyrics.set_locked(false);
+            else g_deskLyrics.toggle();
+            return 0;
+        }
         case WM_APP + 2:   // 261024-04 #1：页面发起窗口边缘拉伸（见 begin_window_resize）
             // 261024-05 #1：隐藏到托盘时不允许进入模态拖拽循环（窗口不可见，SetCapture 也没意义）
             if (!IsWindowVisible(hwnd)) { ++g_hiddenResizeSkips; return 0; }
@@ -1323,11 +1377,27 @@ static bool open_webview_window(int port) {
         // 261024-02 #2：协议解析抽到 platform/host_msg.h（纯函数、可单测），这里只负责"动作"。
         const auto hm = rta::platform::parse_host_message(wide_to_utf8(m));
         switch (hm.action) {
-        case rta::platform::HostAction::Minimize: ShowWindow(hwnd, SW_MINIMIZE); break;
-        case rta::platform::HostAction::Maximize: ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
+        case rta::platform::HostAction::Minimize:
+            if (g_fullscreen) toggle_fullscreen(hwnd);
+            ShowWindow(hwnd, SW_MINIMIZE);
+            break;
+        case rta::platform::HostAction::Maximize:
+            if (g_fullscreen) toggle_fullscreen(hwnd);
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            break;
         case rta::platform::HostAction::Close: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
         case rta::platform::HostAction::PickMusicFolder: PostMessageW(hwnd, WM_APP + 3, 0, 0); break;
         case rta::platform::HostAction::PickConvertFolder: PostMessageW(hwnd, WM_APP + 4, 0, 0); break;
+        case rta::platform::HostAction::Fullscreen: PostMessageW(hwnd, WM_APP + 5, 0, 0); break;
+        case rta::platform::HostAction::DesktopLyrics: {
+            WPARAM wp = 0;
+            if (hm.arg == "show") wp = 1;
+            else if (hm.arg == "hide") wp = 2;
+            else if (hm.arg == "lock") wp = 3;
+            else if (hm.arg == "unlock") wp = 4;
+            PostMessageW(hwnd, WM_APP + 6, wp, 0);
+            break;
+        }
         case rta::platform::HostAction::Drag:
             ReleaseCapture();
             SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
@@ -1563,6 +1633,7 @@ static void show_main_window(int port) {
 static void request_exit(const wchar_t* why) {
     if (g_exiting) return;
     g_exiting = true;
+    g_deskLyrics.destroy();
     logf(L"退出：%s", why);
     // 先摘图标，避免留下点了没反应的僵尸图标；结果写日志，探针用它证明"隐藏期间图标没被摘掉"
     const BOOL delOk = Shell_NotifyIconW(NIM_DELETE, &g_nid);
@@ -1579,6 +1650,11 @@ static void request_exit(const wchar_t* why) {
 static void show_menu(HWND hwnd) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_TRAY_OPEN, L"打开播放界面");
+    AppendMenuW(m, MF_STRING | (g_deskLyrics.is_visible() ? MF_CHECKED : 0), ID_TRAY_LYRICS,
+                L"显示桌面歌词");
+    if (g_deskLyrics.is_visible() && g_deskLyrics.is_locked()) {
+        AppendMenuW(m, MF_STRING, ID_TRAY_UNLOCK, L"解锁桌面歌词");
+    }
     AppendMenuW(m, MF_STRING, ID_TRAY_COPY, L"复制地址");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (lan_enabled() ? MF_CHECKED : 0), ID_TRAY_LAN,
@@ -1601,6 +1677,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case ID_TRAY_OPEN: show_main_window(g_port); break;
+                case ID_TRAY_LYRICS:
+                    ensure_desktop_lyrics();
+                    g_deskLyrics.toggle();
+                    break;
+                case ID_TRAY_UNLOCK:
+                    ensure_desktop_lyrics();
+                    g_deskLyrics.set_locked(false);
+                    break;
                 case ID_TRAY_COPY: copy_address(g_port); break;
                 case ID_TRAY_LAN: {
                     const bool now = !lan_enabled();

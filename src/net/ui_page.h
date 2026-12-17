@@ -257,7 +257,7 @@ inline std::string rta_ui_page() {
     h += "select option:disabled{color:var(--mut2)}";
     // 3.3.9：切页期间露出的必须是「页面底色」，不能是 body 的深黑。
     // rl 模式下 .main 用 --rl-ground（深绿/米白/浅蓝），这里让 #app 与遮罩都跟随同一底色。
-    h += "#app{position:relative;display:grid;grid-template-columns:212px 1fr 378px;grid-template-rows:52px 1fr 88px;height:100vh;background:var(--rl-ground,var(--bg))}";
+    h += "#app{position:relative;display:grid;grid-template-columns:212px 1fr 378px;grid-template-rows:52px 1fr 88px;height:100vh;overflow:hidden;background:var(--rl-ground,var(--bg))}";
     h += "#app.noq{grid-template-columns:212px 1fr 0}#app.noq #right{display:none}#app.noq #pageVeil{right:0}";
     // 2026-11-12（3.3.8）：整页切换必须左右同帧。切页时主区和右栏一起藏起来，
     // 用主题色遮罩盖住内容区；等左页 DOM + 首屏封面解码完成，再同一帧撤遮罩/显两侧。
@@ -284,12 +284,17 @@ inline std::string rta_ui_page() {
     h += "#app{--side-width:212px;grid-template-columns:var(--side-width) minmax(0,1fr) 378px}#app.noq{grid-template-columns:var(--side-width) minmax(0,1fr) 0}"
          ".top-brand{box-sizing:border-box;display:flex;align-items:center;gap:10px;width:calc(var(--side-width) - 16px);flex:none;min-width:0}.top-brand .ttl{min-width:0;overflow:hidden}"
          ".top>.hsep{position:absolute;inset-inline-start:calc(var(--side-width) - 1px);top:50%;transform:translateY(-50%);margin:0;pointer-events:none}.queue-drawer-toggle{position:relative;border-radius:9px}.queue-drawer-toggle[aria-expanded=true]{background:var(--acc-weak);color:var(--acc-text)}"
-         "#npQueueDrawer{position:absolute;z-index:81;right:16px;top:16px}.queue-drawer-close{margin-inline-start:4px}"
-         "#app.queue-revealed.noq #right,#npPage #right.queue-visible{display:flex;position:absolute;right:0;top:52px;bottom:88px;width:min(380px,calc(100% - 14px));z-index:80;box-shadow:0 8px 24px #0005}"
-         "#npPage #right{display:none}#npPage #right.queue-visible{bottom:0;max-height:calc(100% - 52px)}.queue-spacer{pointer-events:none}"
+         "#npQueueDrawer{position:absolute;z-index:81;right:56px;top:16px}#npFullscreen{position:absolute;z-index:81;right:16px;top:16px}.queue-drawer-close{margin-inline-start:4px}"
+         ".fullscreen-btn[aria-pressed=true],.desklyric-btn.on,.desklyric-btn[aria-pressed=true]{background:var(--acc-weak);color:var(--acc-text)}"
+         "#app.noq #right{position:absolute;right:0;top:52px;bottom:88px;width:min(380px,calc(100% - 14px));z-index:80;display:flex;box-shadow:-14px 0 38px rgba(0,0,0,.42);transform:translateX(104%);opacity:0;visibility:hidden;pointer-events:none;transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,visibility .24s}"
+         "#app.queue-revealed.noq #right{transform:none;opacity:1;visibility:visible;pointer-events:auto}"
+         "#npPage #right .rtab[data-t=l]{display:none!important}"
+         "#npPage #right #lyricbox{display:none!important}.queue-spacer{pointer-events:none}"
          ".qi.q-rich{height:64px;display:grid;grid-template-columns:20px 45px minmax(0,1fr) auto 24px;gap:8px;align-items:center;box-sizing:border-box}.q-rich .q-art{width:45px;height:45px;object-fit:cover;border-radius:5px;background:var(--hov)}"
          ".q-rich .q-art-placeholder{display:grid;place-items:center;color:var(--mut2)}.q-rich [hidden]{display:none}.q-rich .q-text{min-width:0;text-align:start;border:0;background:none;color:inherit;padding:0}.q-rich .q-text>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.q-rich strong{font-size:14px;line-height:17px}.q-rich .q-id,.q-rich time{font-size:12px;line-height:14px;color:var(--mut2)}"
-         "@media(max-width:1240px){#app{--side-width:200px;grid-template-columns:var(--side-width) minmax(0,1fr) 0}#app.queue-revealed #right{display:flex;position:absolute;right:0;top:52px;bottom:88px;width:min(380px,calc(100% - 14px));z-index:80}}";
+         "@media(max-width:1240px){#app{--side-width:200px;grid-template-columns:var(--side-width) minmax(0,1fr) 0}#app #right{position:absolute;right:0;top:52px;bottom:88px;width:min(380px,calc(100% - 14px));z-index:80;display:flex;box-shadow:-14px 0 38px rgba(0,0,0,.42);transform:translateX(104%);opacity:0;visibility:hidden;pointer-events:none;transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,visibility .24s}#app.queue-revealed #right{transform:none;opacity:1;visibility:visible;pointer-events:auto}}"
+         "#app #npPage #right{position:absolute;right:0;top:0;bottom:0;height:100%;max-height:100%;width:min(440px,calc(100% - 14px));z-index:84;display:flex;box-shadow:-18px 0 54px rgba(0,0,0,.55);transform:translateX(104%);opacity:0;visibility:hidden;pointer-events:none;transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .2s ease,visibility .24s}"
+         "#app #npPage #right.queue-visible{transform:none;opacity:1;visibility:visible;pointer-events:auto}";
     h += ".ptitle{font-weight:650;font-size:14px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;min-width:0;flex:0 1 auto}";
     h += ".pcnt{font-size:11px;color:var(--mut2);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}";
     h += "#cloudLibraryUpdated{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--acc-text)}#cloudLibraryUpdated[hidden]{display:none}";
@@ -608,8 +613,8 @@ h += ".npanal-det{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;mi
     h += ".trow.on{background:var(--acc-weak)}";
     h += ".trow .n{color:var(--mut2);text-align:right;font-variant-numeric:tabular-nums;font-size:11.5px}";
     h += ".trow .tt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
-    h += "img.rl-library-art{visibility:hidden}img.rl-library-art.ok{visibility:visible}.track-cloud-art{position:relative;display:grid;place-items:center;color:var(--mut2);font-size:16px}.track-cloud-art img{position:absolute;inset:0}#artProgWrap[hidden]{display:none}";
-    h += ".album-song-title{display:flex;align-items:center;gap:8px}.album-song-art{width:30px;height:30px;flex:none;border-radius:4px;background:var(--bg3);overflow:hidden}.album-song-art img{width:100%;height:100%;object-fit:cover;visibility:hidden}.album-song-label{min-width:0;overflow:hidden;text-overflow:ellipsis}";
+    h += "img.rl-library-art{visibility:hidden}img.rl-library-art.ok{visibility:visible}.track-cloud-art{position:relative;display:grid;place-items:center;color:var(--mut2);font-size:15px}.track-cloud-art img{position:absolute;inset:0;pointer-events:none}#artProgWrap[hidden]{display:none}";
+    h += ".album-song-title{display:flex;align-items:center;gap:8px}.album-song-art{width:30px;height:30px;flex:none;border-radius:5px;background:var(--bg3);overflow:hidden;pointer-events:none;user-select:none}.album-song-art img{width:100%;height:100%;object-fit:cover;visibility:hidden;pointer-events:none}.album-song-label{min-width:0;overflow:hidden;text-overflow:ellipsis}";
     h += ".track-source{display:inline-block;flex:none;margin-right:5px;padding:0 4px;border:1px solid var(--line);border-radius:4px;color:var(--mut2);font-size:10px;line-height:1.45;white-space:nowrap;vertical-align:baseline}.album-source-badges{margin:4px 9px 7px}.album-song-title .track-source{margin-right:0}";
     h += ".trow .ar{color:var(--mut2);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px}";
     // 261027-04 #2：.du 原来**只有 text-align:right**，没有 nowrap/ellipsis ⟹ 长专辑名在窄列里
@@ -621,7 +626,8 @@ h += ".npanal-det{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;mi
     // 双保险：①四列全部 minmax(0,..)（旧版是 inline 的 "34px 1fr 160px 92px"，没有 0 下限，
     //   长内容可以把列撑开）；②行高写死 44px —— 无论名字多长，行高恒为 44px。
     // 三列文本都 nowrap+ellipsis，全名走 title（hover 可看），所以"更长"只影响省略号位置，不影响行高。
-    h += ".rrow{grid-template-columns:34px minmax(0,1.5fr) minmax(0,1fr) minmax(0,1.1fr);height:44px}";
+    h += ".rrow{grid-template-columns:34px minmax(0,1.5fr) minmax(0,1fr) minmax(0,1.1fr);height:46px;padding-block:7px;box-sizing:border-box}";
+    h += ".favrow,.sqtrow{min-height:46px;padding-block:7px;box-sizing:border-box}";
     h += ".rrow .du{text-align:left}";
     // 通用列表
     h += ".row{display:flex;align-items:center;gap:11px;padding:9px 18px;cursor:pointer;transition:background .1s;border-bottom:1px solid var(--line)}";
@@ -781,7 +787,22 @@ h += ".add-btn{display:flex;align-items:center;justify-content:center;width:20px
 h += ".trow:hover .add-btn{opacity:1}";
 h += ".add-btn:hover{color:var(--acc);border-color:var(--acc);background:var(--hov)}";
 h += ".add-btn:focus-visible{opacity:1;outline:2px solid var(--acc);outline-offset:1px}";
-h += ".ctxmenu{position:fixed;z-index:9000;min-width:132px;padding:4px;border-radius:9px;border:1px solid var(--line);background:var(--bg2);box-shadow:0 10px 30px rgba(0,0,0,.35)}";
+h += ".ctxmenu{position:fixed;z-index:9000;min-width:132px;padding:4px;border-radius:11px;border:1px solid var(--line);background:var(--bg2);backdrop-filter:blur(16px);box-shadow:0 12px 34px rgba(0,0,0,.42);animation:rlPopIn .15s cubic-bezier(.16,1,.3,1);transform-origin:top left}";
+h += "@keyframes rlPopIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:none}}";
+h += "@keyframes rlNpIn{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}";
+h += "@keyframes rlModalIn{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:none}}";
+h += "@keyframes rlVolPopIn{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}";
+h += ".ctx-slider-box{padding:4px 11px 8px;display:flex;flex-direction:column;gap:6px}";
+h += ".ctx-slider-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--mut2)}";
+h += ".ctx-slider-val{font-size:11.5px;font-weight:600;color:var(--txt);font-variant-numeric:tabular-nums}";
+h += ".ctx-slider-reset{font-size:10.5px;color:var(--acc-text);background:var(--hov);border:1px solid var(--line);border-radius:5px;padding:1px 6px;cursor:pointer;transition:.12s}";
+h += ".ctx-slider-reset:hover{border-color:var(--acc);background:var(--hov2)}";
+h += ".ctx-range{width:100%;height:5px;accent-color:var(--acc);cursor:pointer;margin:2px 0}";
+h += ".ctx-ticks{position:relative;display:flex;justify-content:space-between;font-size:9.5px;color:var(--mut2);font-variant-numeric:tabular-nums;padding-top:4px;margin-top:1px}";
+h += ".ctx-ticks span{position:relative;text-align:center}";
+h += ".ctx-ticks span::before{content:'';position:absolute;left:50%;top:-5px;width:1px;height:4px;background:var(--mut2);opacity:.65;transform:translateX(-50%)}";
+h += ".ctx-ticks span.major{color:var(--txt2);font-weight:600}";
+h += ".ctx-ticks span.major::before{height:6px;background:var(--acc);opacity:.9}";
 h += ".ctxitem{padding:7px 11px;border-radius:6px;font-size:12.5px;cursor:pointer;white-space:nowrap}";
 h += ".ctxitem:hover{background:var(--hov);color:var(--acc)}";
 h += ".ctxitem.has-sub{display:flex;align-items:center;justify-content:space-between;gap:18px;position:relative}";
@@ -827,7 +848,7 @@ h += "@media (max-width:540px){.cvGrid{grid-template-columns:1fr}}";
     //   宿主边带与 --bg 逐字节同色（launcher.cpp 的 kBgDark/kBgLight/kBgBlue 与 ui_page 的 --bg 一致），
     //   接缝两侧颜色差 ≈ 0，任何 DPI/窗口尺寸都看不出来；缩放热区仍由宿主边带保留，不受影响。
     h += "#npPage{position:fixed;inset:0;z-index:70;display:none;background:var(--bg);overflow:hidden}";
-    h += "#npPage.on{display:block}";
+    h += "#npPage.on{display:block;animation:rlNpIn .24s cubic-bezier(.16,1,.3,1)}";
     // 边带同色暗角：最外 8px 纯 --bg（覆盖宿主 5~8 物理像素的边带），再向内 64px 柔和过渡。
     // 用「8px 实心边框 + 内阴影」而不是两层 box-shadow：边框像素是纯 --bg（逐像素实测 08090C），
     // 保证宿主 5px 边带与页面外圈逐字节同色；内阴影从边框内侧开始做暗角渐隐。
@@ -848,8 +869,8 @@ h += "#npPage .npedge{display:none}";
     // （行3 = #npAnal，auto 高；行2 仍是 minmax(0,1fr) ⟹ 只有歌词那一行会被压缩，绝不溢出窗口）。
     h += ".npgrid{position:relative;z-index:2;height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:18px;padding:44px 40px 18px;box-sizing:border-box;max-width:1240px;margin:0 auto}";
     h += ".npgrid.nolyric #npLyric{display:none}";
-    // 行2：左歌词 + 右标签栏（标签栏无可用资料时整列收起，歌词自动吃满）
-    h += ".npbody{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:22px;min-height:0;align-items:stretch}";
+    // 行2：歌词区占满主区域（曲目信息已整合进右上角右侧面板）
+    h += ".npbody{display:grid;grid-template-columns:minmax(0,1fr);gap:22px;min-height:0;align-items:stretch}";
     // 261024-05 A12：AI 关闭时「专辑」标签也要常驻（本地曲目）——无歌词时歌词列 display:none，
     // 药丸卡会被当成第一列拉伸成整行（截图可见），这里显式钉在右列并靠右，保持与有歌词时同一位置。
     h += ".nprail{display:none;min-height:0;align-self:start;grid-column:2;grid-row:1;justify-self:end}";
@@ -895,9 +916,37 @@ h += "#npPage .npedge{display:none}";
     h += ".npdclose{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;color:var(--mut);flex:none;transition:.13s}";
     h += ".npdclose:hover{background:var(--hov2);color:var(--txt)}";
     h += ".nphero{display:grid;grid-template-columns:auto minmax(0,1fr);gap:26px;align-items:center;min-height:0}";
-    h += ".npcover{height:clamp(132px,24vh,236px)}";
-    h += ".npcover img{height:100%;width:auto;aspect-ratio:1/1;object-fit:cover;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.6);display:block}";
-    h += ".np-media-trigger{display:inline-flex;align-items:center;gap:6px;min-height:32px;margin-top:8px;padding:5px 10px;font-size:12px}.np-media-trigger:disabled{opacity:.45;cursor:default}";
+    h += ".npcover{position:relative;height:clamp(132px,24vh,236px);aspect-ratio:1/1;border-radius:14px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.6);cursor:pointer;flex:none}";
+    h += ".npcover.is-disabled{cursor:default}";
+    h += ".npcover img{width:100%;height:100%;aspect-ratio:1/1;object-fit:cover;border-radius:14px;display:block;transition:filter .28s cubic-bezier(.4,0,.2,1),transform .28s cubic-bezier(.4,0,.2,1)}";
+    h += ".npcover:not(.is-disabled):hover img,.npcover:not(.is-disabled):focus-within img{filter:blur(10px) brightness(.64);transform:scale(1.06)}";
+    h += ".npcover-ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:14px;background:rgba(10,12,18,.26);opacity:0;transform:translateY(4px);transition:opacity .24s cubic-bezier(.4,0,.2,1),transform .24s cubic-bezier(.4,0,.2,1);border-radius:14px}";
+    h += ".npcover:not(.is-disabled):hover .npcover-ov,.npcover:not(.is-disabled):focus-within .npcover-ov{opacity:1;transform:translateY(0)}";
+    h += ".npcover.is-disabled .npcover-ov{pointer-events:none}";
+    h += ".npcover-btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;color:#fff;background:rgba(20,24,34,.72);border:1px solid rgba(255,255,255,.26);box-shadow:0 8px 24px rgba(0,0,0,.35);backdrop-filter:blur(10px);cursor:pointer;transition:transform .16s ease,background .16s ease,border-color .16s ease}";
+    h += ".npcover-btn:hover:not(:disabled){transform:scale(1.04);background:rgba(30,36,50,.88);border-color:rgba(255,255,255,.45)}";
+    h += ".npcover-btn:disabled{opacity:.45;cursor:default}";
+    h += ".npcover-sub{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}";
+    h += ".npcover-subbtn{padding:4px 9px;border-radius:999px;font-size:11px;color:rgba(255,255,255,.92);background:rgba(20,24,34,.62);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(8px);cursor:pointer;transition:background .15s ease,border-color .15s ease}";
+    h += ".npcover-subbtn:hover:not(:disabled){background:rgba(34,40,56,.85);border-color:rgba(255,255,255,.38)}";
+    h += "@media (prefers-reduced-motion:reduce){.npcover img,.npcover-ov,.npcover-btn{transition:none!important}}";
+    h += "#trackinfobox{padding:14px 18px 24px;display:flex;flex-direction:column;gap:8px}";
+    h += ".ti-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--line)}";
+    h += ".ti-title{font-size:14px;font-weight:650;color:var(--txt);line-height:1.35;word-break:break-word}";
+    h += ".ti-sub{font-size:11.5px;color:var(--mut2);margin-top:3px}";
+    h += ".ti-actions{display:flex;align-items:center;gap:6px;flex:none}";
+    h += ".ti-badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:3px 9px;border-radius:999px;background:var(--hov);color:var(--mut);border:1px solid var(--line);white-space:nowrap;cursor:pointer;transition:.14s;font-family:inherit;line-height:1.3}";
+    h += ".ti-badge:hover{color:var(--txt);border-color:var(--acc);background:var(--hov2)}";
+    h += ".ti-badge.ok{color:var(--ok-text);background:var(--ok-bg);border-color:var(--ok-line)}";
+    h += ".ti-grid{display:flex;flex-direction:column}";
+    h += ".ti-card{display:grid;grid-template-columns:68px minmax(0,1fr);gap:10px;align-items:baseline;padding:9px 2px;border-bottom:1px solid var(--line);background:transparent;border-top:0;border-left:0;border-right:0;border-radius:0;text-align:left}";
+    h += ".ti-card:last-child{border-bottom:0}";
+    h += ".ti-card.empty{opacity:.58}";
+    h += ".ti-lb{font-size:11.5px;font-weight:600;letter-spacing:.3px;color:var(--mut2);white-space:nowrap;text-align:left}";
+    h += ".ti-vl{font-size:12.5px;line-height:1.6;color:var(--txt);word-break:break-word;white-space:pre-wrap;text-align:left}";
+    h += ".ti-card.empty .ti-vl{color:var(--mut2)}";
+    h += ".ti-note{font-size:11.5px;line-height:1.5;color:var(--mut2);padding:4px 2px}";
+    h += ".ti-cites{display:flex;gap:6px;flex-wrap:wrap;padding-top:8px}";
     h += ".media-picker{display:grid;gap:14px}.media-picker-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.media-picker-track{font-weight:600;min-width:0;overflow-wrap:anywhere}.media-picker-tabs{display:flex;gap:3px;padding:3px;border-radius:9px;border:1px solid var(--line);background:var(--field)}.media-picker-tabs button{padding:5px 14px;border-radius:6px;font-size:12px;color:var(--mut2)}.media-picker-tabs button[aria-pressed=true]{background:var(--card);color:var(--txt);box-shadow:0 1px 3px var(--shadow)}.media-picker button:focus-visible{outline:2px solid currentColor;outline-offset:2px}";
     h += ".media-picker-status{font-size:12px;color:var(--mut2);min-height:14px}.media-picker-status:empty{display:none}.media-picker-options{display:grid;gap:10px}.media-picker-options.cover{grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr))}.media-choice{display:grid;gap:7px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);text-align:start}.media-choice[aria-current=true]{border-color:currentColor}.media-choice img{display:block;width:100%;aspect-ratio:1;object-fit:contain;border-radius:6px;background:var(--field)}.media-choice small{color:var(--mut2);overflow-wrap:anywhere}.media-choice-footer{display:flex;justify-content:space-between;gap:8px;align-items:center}.media-choice p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.55}.media-picker-auto{justify-self:start}.media-picker .btn:disabled{opacity:.55;cursor:default}";
     h += ".npinfo{min-width:0}";
@@ -906,6 +955,7 @@ h += "#npPage .npedge{display:none}";
     h += ".nptit{font-size:clamp(19px,2.6vh,27px);font-weight:700;line-height:1.3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}";
     h += ".npsub{font-size:13px;color:var(--mut);margin-top:8px;line-height:1.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}";
     h += ".npmline{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;min-height:22px}";
+    h += ".npmline .source-badge{margin-inline-start:0}";
     // 时长行的 "/" 必须与下面播放键的中心严格对齐（用户 2026-10-22 UI3）。
     // 为什么「整行居中」不够：播放键两侧按钮数不同（左 2 右 2 但按钮宽度不同），
     // 更早的版本整行 flex 居中时播放键本身并不在容器正中 —— 那正是用户看到
@@ -951,16 +1001,33 @@ h += "#npPage .npedge{display:none}";
     h += ".ly-hint{position:sticky;top:0;z-index:2;font-size:10.5px;letter-spacing:.3px;color:var(--mut2);background:transparent;border-bottom:0;padding:3px 0;margin-bottom:4px;pointer-events:none}";
     // 2026-10-30（261029-03 #5 字号）：字号改由 #npLyric 上的 --ly-size 决定（右键菜单四档），
     //   没设过就退回原来的 clamp()，老用户观感零变化。
-    h += ".npline{font-size:var(--ly-size,clamp(13px,1.9vh,17px));line-height:2.05;color:var(--mut);transition:.18s}";
-    // 译文行：比正文小一号、更淡；不参与高亮加粗（高亮的是原文那一行）
-    // 2026-11-01（用户 261101 #1）：译文必须**自成一行**、比原文小且暗（参考 QQ 音乐）。
-// 旧值 margin-top:2px + 与原文同一 line-height，两行贴得像一行；这里给足行距与缩进，
-// 并显式 display:block + 取消加粗/缩放继承（.npline.on 会 font-weight:650 / scale）。
-h += ".ly-tr{display:block;font-size:.86em;line-height:1.55;color:var(--mut2);opacity:.92;margin-top:6px;font-weight:400;letter-spacing:.01em;transform:none}";
-    // 音译行：斜体，进一步弱化，避免和译文抢视线
-    h += ".ly-ph{font-size:.76em;line-height:1.45;color:var(--mut2);font-style:italic;margin-top:1px;font-weight:400;transform:none}";
+    h += ".npline{font-size:var(--ly-size,clamp(13px,1.9vh,17px));line-height:1.38;padding:9px 0;color:var(--mut);transition:.18s}";
+    // 译文与原文同属一组，间距必须明显小于到下一句歌词的距离
+    h += ".ly-tr{display:block;font-size:.86em;line-height:1.36;color:var(--mut2);opacity:.92;margin-top:4px;font-weight:400;letter-spacing:.01em;transform:none}";
+    // 音译行：斜体，紧随原文/译文其下
+    h += ".ly-ph{display:block;font-size:.76em;line-height:1.35;color:var(--mut2);font-style:italic;margin-top:3px;font-weight:400;transform:none}";
+    // 单句歌词模式：仅展示当前高亮这一句（及其译文/音译）居中放大显示；纯文本无时间轴歌词仍可正常滚动浏览
+    h += ".nplyric2.single:not(.plain){display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;-webkit-mask-image:none;mask-image:none;padding:8px 16px}";
+    h += ".nplyric2.single:not(.plain)::before,.nplyric2.single:not(.plain)::after{content:none;display:none}";
+    h += ".nplyric2.single:not(.plain) .npline:not(.on){display:none}";
+    h += ".nplyric2.single:not(.plain) .npline.on{font-size:calc(var(--ly-size,clamp(14px,2.1vh,19px)) * 1.28);line-height:1.45;padding:0;transform:none;max-width:min(820px,92%)}";
+    h += ".nplyric2.single:not(.plain) .npline.on .ly-tr{font-size:.76em;margin-top:8px;line-height:1.45}";
+    h += ".nplyric2.single:not(.plain) .npline.on .ly-ph{font-size:.68em;margin-top:4px;line-height:1.4}";
+    // 单曲播放页右上角模式切换（进度条：波纹/横条；歌词：瀑布/单句）
+    h += ".npmodes{position:absolute;z-index:81;right:98px;top:17px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 170px)}";
+    h += "@keyframes rlNpModeMorph{0%{opacity:.52;transform:translateY(6px) scale(.988)}100%{opacity:1;transform:none}}";
+    h += "@keyframes rlModeMorph{0%{opacity:.58;transform:translateY(8px) scale(.992)}100%{opacity:1;transform:none}}";
+    h += "#npGrid.np-mode-anim{animation:rlNpModeMorph .28s cubic-bezier(.22,1,.36,1)}";
+    h += "#rlListenHome.rl-mode-anim{animation:rlModeMorph .28s cubic-bezier(.22,1,.36,1)}";
+    h += ".npseg{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(8px)}";
+    h += ".npsegbtn{border:0;background:transparent;color:var(--mut);font-size:11.5px;padding:4px 9px;border-radius:7px;cursor:pointer;line-height:1.25;transition:.14s;white-space:nowrap}";
+    h += ".npsegbtn:hover{color:var(--txt)}";
+    h += ".npsegbtn[aria-pressed=true]{background:var(--acc-weak);color:var(--acc-text);font-weight:600}";
+    h += ".npsegbtn:focus-visible{outline:2px solid var(--acc);outline-offset:1px}";
+    h += "html[data-theme=light] .npseg,html[data-theme=blue] .npseg{background:rgba(15,23,42,.06);border-color:rgba(15,23,42,.12)}";
     // 假名注音：行内小字，放在汉字之前（行内注音而不是 ruby，避免逐字对齐把行高撑乱）
     h += ".ly-furi{font-size:.62em;color:var(--mut2);margin-right:6px;letter-spacing:.02em;font-weight:400}";
+    h += ".npline ruby{ruby-position:over;ruby-align:center}.npline ruby rt{font-size:.55em;color:var(--mut2);font-weight:400;line-height:1.15;letter-spacing:.02em}";
     // 右键菜单的分组标题与分隔线（歌词菜单用；之前只有 ctxitem）
     h += ".ctxhead{padding:5px 11px 3px;font-size:11px;color:var(--mut2);letter-spacing:.03em}";
     h += ".ctxsep{height:1px;background:var(--line);margin:5px 4px}";
@@ -1025,8 +1092,23 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
     h += ".npclose{position:absolute;top:16px;left:16px;width:36px;height:36px;border-radius:50%;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;color:var(--txt);z-index:4}";
     h += ".npclose:hover{background:rgba(255,255,255,.16)}";
     // 窄/矮窗口（用户 261023-04 #6 的 1024x640）：压缩行高与留白，但行间距不小于 12px
-    h += "@media (max-height:720px){.npgrid{padding:36px 24px 10px;gap:12px}.nphero{gap:16px}.npcover{height:clamp(108px,22vh,164px)}.npkind{margin-bottom:5px}.nptit{font-size:19px}.npsub{font-size:11.5px;margin-top:5px}.npmline{margin-top:6px;min-height:20px}.npctl2{gap:8px}.npdbody{font-size:12px;line-height:1.6}}";
-    h += "@media (max-width:1120px){.npgrid{padding:38px 24px 12px}.nphero{gap:16px}.npcover{height:clamp(108px,20vh,180px)}}";
+    h += "@media (max-height:720px){#npPage:not(.np-listen) .npgrid{padding:36px 24px 10px;gap:12px}#npPage:not(.np-listen) .nphero{gap:16px}#npPage:not(.np-listen) .npcover{height:clamp(108px,22vh,164px)}.npkind{margin-bottom:5px}.nptit{font-size:19px}.npsub{font-size:11.5px;margin-top:5px}.npmline{margin-top:6px;min-height:20px}.npctl2{gap:8px}.npdbody{font-size:12px;line-height:1.6}}";
+    h += "@media (max-width:1120px){#npPage:not(.np-listen) .npgrid{padding:38px 24px 12px}#npPage:not(.np-listen) .nphero{gap:16px}#npPage:not(.np-listen) .npcover{height:clamp(108px,20vh,180px)}}";
+    // 模式二（聆听模式）：左大封面 + 右歌词 + 底部条纹进度条
+    h += "#npPage.np-listen .npbg{filter:blur(72px) saturate(1.22) brightness(.44)}";
+    h += "#npPage.np-listen .npgrid{grid-template-columns:minmax(220px,43%) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;column-gap:clamp(24px,4vw,64px);row-gap:14px;max-width:1320px;padding:76px 46px 18px}";
+    h += "#npPage.np-listen .nphero{display:contents}";
+    h += "#npPage.np-listen .npcover{grid-column:1;grid-row:1 / 3;align-self:center;justify-self:center;width:min(100%,clamp(220px,min(36vw,52vh),430px));height:auto;aspect-ratio:1/1;border-radius:14px;box-shadow:0 28px 80px rgba(0,0,0,.55);transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .24s ease}";
+    h += "#npPage.np-listen .npinfo{grid-column:2;grid-row:1;align-self:end;text-align:center;padding-top:10px;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .24s ease}";
+    h += "#npPage.np-listen .npkind{display:none}";
+    h += "#npPage.np-listen .nptitleline{justify-content:center}";
+    h += "#npPage.np-listen .nptit{font-size:clamp(21px,2.7vh,28px);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}";
+    h += "#npPage.np-listen .npsub{margin-top:6px;font-size:13px;color:var(--txt2);opacity:.84}";
+    h += "#npPage.np-listen .npmline{justify-content:center;margin-top:8px}";
+    h += "#npPage.np-listen .npbody{grid-column:2;grid-row:2;min-height:0}";
+    h += "#npPage.np-listen .npgrid.nolyric #npLyric{display:flex}";
+    h += "#npPage.np-listen .npctl2{grid-column:1 / -1;grid-row:3}";
+    h += "@media (max-width:920px){#npPage.np-listen .npgrid{grid-template-columns:minmax(180px,38%) minmax(0,1fr);column-gap:22px;padding:66px 24px 14px}#npPage.np-listen .npcover{width:min(100%,clamp(170px,32vw,300px))}}";
     // 浅色/浅蓝主题：整页跟随主题，Windows 原生标题栏（已按同一主题上色）才不会
     // 出现"上面一条浅色、下面一整块深色"的割裂感。
     h += "html[data-theme=light] .npbg,html[data-theme=blue] .npbg{filter:blur(64px) saturate(1.05) brightness(1.12)}";
@@ -1051,7 +1133,7 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
     h += ".npchip:hover .npai-arr{opacity:1}";
     h += "#npAiEntry.on .npai-arr{transform:rotate(180deg);opacity:1}";
     h += "#npAiSum{transition:opacity .18s ease,max-height .18s ease}";
-    h += "@media (prefers-reduced-motion:reduce){.npai-arr,.npdrawer,.npdrawerbg,#npAiSum{transition:none!important;animation:none!important}}";
+    h += "@media (prefers-reduced-motion:reduce){.npai-arr,.npdrawer,.npdrawerbg,#npAiSum,#right,#npPage,.ctxmenu,.rlVolPop,#modal .mcard,#npGrid,#rlListenHome,.npcover,.npinfo{transition:none!important;animation:none!important}}";
     h += ".k{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:var(--mut);transition:.13s}";
     h += ".k:hover{background:var(--hov2);color:var(--txt)}";
     h += ".k.big{width:40px;height:40px;border-radius:50%;background:linear-gradient(180deg,var(--acc),var(--acc2));color:#fff;box-shadow:0 3px 16px var(--acc-weak)}";
@@ -1064,7 +1146,7 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
     h += ".badge.g{background:var(--ok-bg);color:var(--ok-text);border-color:var(--ok-line)}";
     h += ".chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:3px 9px;border-radius:12px;background:var(--bg3);color:var(--txt2);border:1px solid var(--line);cursor:pointer;transition:.15s;user-select:none}";
     h += ".chip:hover{background:var(--hov);color:var(--txt);border-color:var(--acc)}";
-    h += ".toast{position:fixed;left:50%;transform:translateX(-50%);bottom:104px;z-index:21;background:var(--toast);border:1px solid var(--line);border-radius:9px;padding:9px 17px;font-size:12px;opacity:0;transition:.25s;pointer-events:none;box-shadow:0 8px 26px var(--shadow)}";
+    h += ".toast{position:fixed;left:50%;transform:translateX(-50%);bottom:104px;z-index:9500;background:var(--toast);border:1px solid var(--line);border-radius:9px;padding:9px 17px;font-size:12px;opacity:0;transition:.25s;pointer-events:none;box-shadow:0 8px 26px var(--shadow)}";
     h += ".toast.on{opacity:1;bottom:114px}";
     h += ".scanbar{height:3px;background:var(--acc-weak);border-radius:2px;overflow:hidden;margin:8px 18px 0}";
     h += ".scanbar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2));width:0;transition:width .3s}";
@@ -1092,6 +1174,7 @@ h += "body[data-i18n-lang]:not([data-i18n-lang=zh]) .zh-only{display:none!import
     h += "#modal.on{display:grid}";
     h += "#modal.on:has(.media-picker){z-index:80}";
     h += ".mcard{width:min(600px,92vw);max-height:calc(100vh - 56px);display:flex;flex-direction:column;overflow:hidden;background:var(--bg2);border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 70px var(--shadow)}";
+    h += "#modal.on .mcard{animation:rlModalIn .2s cubic-bezier(.16,1,.3,1)}";
     h += ".mhead{display:flex;align-items:center;gap:9px;padding:14px 18px;border-bottom:1px solid var(--line);font-weight:650;flex:none}";
     h += ".mbody{padding:16px 18px 22px;flex:1;min-height:0;overflow:auto}";
     h += ".chain{display:flex;flex-direction:column;gap:0}";
@@ -1389,51 +1472,46 @@ html[data-rl-mode=listen] .side .nav[data-v=settings],html[data-rl-mode=listen] 
     h += R"CONTROLS336(
 /* The numeric field, slider and fine steps share one confirmed backend value. */
 .rlSrOnly{position:absolute!important;width:1px!important;height:1px!important;min-width:0!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
-html[data-rl-mode] .rlVolumeControl,.rlVolumeControl{display:inline-flex;align-items:center;gap:4px;min-width:0;white-space:nowrap;font-variant-numeric:tabular-nums}
-html[data-rl-mode] .rlVolumeControl input[type=range],.npvol.rlVolumeControl input[type=range]{width:62px;min-width:40px;height:28px;margin:0;accent-color:var(--acc);flex:0 1 62px}
-.rlVolumeControl .rlVolumeMute{display:inline-grid;place-items:center;width:24px;min-width:24px;height:28px;padding:0;border:1px solid var(--line);border-radius:4px;background:transparent;color:var(--txt2);font-size:14px;cursor:pointer}
-/* 2026-11-12（3.3.8）：放大圆形音量旋钮；静音键放进圆心，圆心点击静音，环/盘拖动调音量。
-   去掉 SVG drop-shadow：WebView2 在连续改 path 时会产生贴图残影，正是 0.5 dB 附近“错位”的来源。 */
-.rlVolKnob{position:relative;width:64px;height:64px;flex:0 0 64px;cursor:ns-resize;touch-action:none;border-radius:50%;outline:none;user-select:none;isolation:isolate}
-.rlVolKnob::before{content:'';position:absolute;inset:2px;border-radius:50%;background:var(--field);border:1px solid var(--line);box-shadow:inset 0 1px 4px #0003;z-index:0}
-.rlVolKnob:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.rlVolKnob svg{position:relative;z-index:1;display:block;width:64px;height:64px;overflow:visible}
-.rlVolKnob .rlVolTrack{fill:none;stroke:var(--line);stroke-width:4;stroke-linecap:round}
-.rlVolKnob .rlVolArc{fill:none;stroke:var(--acc);stroke-width:4;stroke-linecap:round}
-.rlVolKnob .rlVolTick{stroke:var(--mut2);stroke-width:1.2;opacity:.65}
-.rlVolKnob .rlVolTick.major{stroke:var(--txt2);stroke-width:1.7;opacity:.95}
-.rlVolKnob .rlVolNeedle{display:none}
-.rlVolKnob .rlVolCap{fill:var(--bg2,var(--card));stroke:var(--line);stroke-width:1}
-.rlVolCenter{position:absolute;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);width:40px;height:12px;pointer-events:auto}
-.rlVolKnob .rlVolVal{display:block;width:40px;min-width:40px;height:12px;padding:0;border:0;background:transparent;color:var(--txt);font:600 10.5px/12px inherit;text-align:center;appearance:textfield;pointer-events:auto;cursor:text;font-variant-numeric:tabular-nums}
-.rlVolKnob .rlVolVal::-webkit-inner-spin-button,.rlVolKnob .rlVolVal::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.rlVolKnob .rlVolVal:focus{outline:1px solid var(--acc);outline-offset:1px;border-radius:3px}
-.rlVolKnob .rlVolUnit{position:absolute;left:50%;top:calc(100% + 4px);transform:translateX(-50%);font-size:8px;line-height:1;color:var(--mut);font-weight:400;white-space:nowrap;pointer-events:none}
-.rlVolKnob[data-locked=true]{opacity:.45;cursor:default}
-.rlVolumeControl .rlVolMute{display:inline-grid;place-items:center;width:28px;min-width:28px;height:28px;padding:0;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--txt2);cursor:pointer;transition:background .12s,color .12s,border-color .12s}
-.rlVolumeControl .rlVolMute:hover{color:var(--txt);border-color:var(--line);background:var(--field)}
-.rlVolumeControl .rlVolMute[aria-pressed=true]{color:var(--acc);border-color:var(--acc)}
-.rlVolumeControl .rlVolMute:disabled{opacity:.5;cursor:default}
+html[data-rl-mode] .rlVolumeControl,.rlVolumeControl{position:relative;display:inline-flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.rlVolTrig{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:999px;border:1px solid var(--line);background:var(--hov);color:var(--txt);cursor:pointer;transition:background .15s ease,border-color .15s ease,transform .15s ease;font-size:11.5px;font-weight:600;line-height:1}
+.rlVolTrig:hover:not(:disabled){background:var(--hov2);border-color:var(--acc)}
+.rlVolTrig[aria-expanded=true]{border-color:var(--acc);background:var(--acc-weak);color:var(--acc-text)}
+.rlVolTrig[data-muted=true] .rlVolTrigText{color:var(--mut2)}
+.rlVolTrig:disabled,.rlVolTrig[data-locked=true]{opacity:.5;cursor:default}
+.rlVolTrig svg{width:15px;height:15px;flex:none;overflow:visible}
+.rlVolTrig .volQuiet,.rlVolTrig[data-muted=true] .volSound{display:none}
+.rlVolTrig[data-muted=true] .volQuiet{display:block}
+.rlVolTrigText{min-width:46px;text-align:right;font-variant-numeric:tabular-nums}
+.rlVolPop{position:absolute;right:0;bottom:calc(100% + 10px);z-index:9100;width:72px;padding:12px 10px 10px;border-radius:16px;border:1px solid var(--line);background:var(--bg2);backdrop-filter:blur(18px);box-shadow:0 16px 42px rgba(0,0,0,.46);display:flex;flex-direction:column;align-items:center;gap:10px;animation:rlVolPopIn .16s cubic-bezier(.16,1,.3,1);transform-origin:bottom center}
+.rlVolPop[hidden]{display:none}
+.rlVolPopHead{display:flex;flex-direction:column;align-items:center;gap:1px;width:100%}
+.rlVolPop .rlVolVal{display:block;width:52px;height:20px;padding:0 2px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--txt);font:650 11.5px/20px inherit;text-align:center;appearance:textfield;font-variant-numeric:tabular-nums;transition:border-color .12s,background .12s}
+.rlVolPop .rlVolVal:hover{border-color:var(--line);background:var(--field)}
+.rlVolPop .rlVolVal::-webkit-inner-spin-button,.rlVolPop .rlVolVal::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.rlVolPop .rlVolVal:focus{outline:0;border-color:var(--acc);background:var(--field)}
+.rlVolPop .rlVolVal[aria-invalid=true]{border-color:var(--warn)}
+.rlVolPop .rlVolUnit{font-size:9px;line-height:1;color:var(--mut2);letter-spacing:.3px}
+.rlVolSlider{position:relative;width:32px;height:142px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;outline:none;user-select:none}
+.rlVolSlider:focus-visible .rlVolRail{box-shadow:0 0 0 2px var(--acc)}
+.rlVolRail{position:relative;width:6px;height:100%;border-radius:999px;background:var(--track,rgba(255,255,255,.14));overflow:visible}
+.rlVolFill{position:absolute;left:0;right:0;bottom:0;height:50%;border-radius:999px;background:linear-gradient(180deg,var(--acc),var(--acc2,var(--acc)));pointer-events:none}
+.rlVolZeroTick{position:absolute;left:-5px;right:-5px;bottom:50%;height:1px;background:var(--mut2);opacity:.55;pointer-events:none}
+.rlVolThumb{position:absolute;left:50%;bottom:50%;width:16px;height:16px;border-radius:50%;background:#fff;border:2px solid var(--acc);box-shadow:0 2px 8px rgba(0,0,0,.38);transform:translate(-50%,50%);pointer-events:none;transition:transform .08s ease}
+.rlVolSlider:hover .rlVolThumb,.rlVolSlider.dragging .rlVolThumb{transform:translate(-50%,50%) scale(1.14)}
+.rlVolPopActions{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding-top:2px;border-top:1px solid var(--line)}
+.rlVolumeControl .rlVolMute{display:inline-grid;place-items:center;width:28px;min-width:28px;height:28px;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--txt2);cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.rlVolumeControl .rlVolMute:hover:not(:disabled){color:var(--txt);border-color:var(--line);background:var(--field)}
+.rlVolumeControl .rlVolMute[aria-pressed=true]{color:var(--acc-text);background:var(--acc-weak);border-color:var(--acc)}
+.rlVolumeControl .rlVolMute:disabled{opacity:.45;cursor:default}
 .rlVolumeControl .rlVolMute svg{width:15px;height:15px;overflow:visible}
-.rlVolumeControl .rlVolZero{display:inline-grid;place-items:center;width:28px;min-width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--txt2);cursor:pointer}
-.rlVolumeControl .rlVolZero:hover{color:var(--txt);background:var(--field)}
-.rlVolumeControl .rlVolZero:disabled{opacity:.5;cursor:default}
-.rlVolumeControl .rlVolZero svg{width:16px;height:16px;overflow:visible}
-/* 3.3.9：旋钮与读数同一帧更新；禁止浏览器做 SVG 形状插值，避免拖动时弧线“错位”。 */
-.rlVolKnob svg,.rlVolKnob svg *{shape-rendering:geometricPrecision;transition:none!important}
-.rlVolKnob .rlVolArc,.rlVolKnob .rlVolTick{will-change:auto}
-html[data-rl-mode] .rlVolKnob .rlVolArc{stroke:var(--rl-accent)}
-html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
+.rlVolumeControl .rlVolZero{display:inline-grid;place-items:center;width:28px;min-width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--txt2);cursor:pointer;transition:background .12s,color .12s}
+.rlVolumeControl .rlVolZero:hover:not(:disabled){color:var(--txt);background:var(--field);border-color:var(--line)}
+.rlVolumeControl .rlVolZero:disabled{opacity:.45;cursor:default}
+.rlVolumeControl .rlVolZero svg{width:14px;height:14px;overflow:visible}
 .rlVolumeControl button:disabled,.rlVolumeControl input:disabled{opacity:.5;cursor:default}
-.rlVolumeControl .rlVolumeValue{display:inline-flex;gap:3px;align-items:center;font-size:10px;color:var(--txt2);margin:0}
-.rlVolumeControl .rlVolumeValue input{width:52px;min-width:52px;box-sizing:border-box;padding:4px 3px;text-align:right;font-size:12px;height:28px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--txt2);appearance:textfield;font-variant-numeric:tabular-nums;transition:border-color .12s,background .12s}
-.rlVolumeControl .rlVolumeValue input:hover{border-color:var(--line);background:var(--field)}
-.rlVolumeControl .rlVolumeValue input::-webkit-inner-spin-button,.rlVolumeControl .rlVolumeValue input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.rlVolumeControl .rlVolumeValue input:focus{outline:2px solid var(--acc);outline-offset:1px;border-color:var(--acc);background:var(--field)}
-.rlVolumeControl .rlVolumeValue input[aria-invalid=true]{border-color:var(--warn)}
 .rlVolumeControl .rlVolumePending{font-size:10px;color:var(--mut);max-width:90px;overflow:hidden;text-overflow:ellipsis}
 .rlVolumeControl .volQuiet,.rlVolumeControl [aria-pressed=true] .volSound{display:none}.rlVolumeControl [aria-pressed=true] .volQuiet{display:block}
-#npWaveform{align-self:stretch}#npPage #npSeek[hidden]{display:none!important}
+#npWaveform{align-self:stretch}#npPage #npWaveform[hidden],#npPage #npSeek[hidden]{display:none!important}
 #npPage .ly-hint{background:transparent!important;border:0;color:var(--mut2)}
 #rlStudio #npAnal{background:transparent;padding:0;z-index:auto}#rlStudio .npanal-kv{display:grid}#rlStudio .npanal-card,#rlStudio .npanal-det{background:var(--card);border-color:var(--line)}
 #rlStudio .rlMonitorControls{display:flex;gap:16px;align-items:center;flex-wrap:wrap;font-size:12px;margin-bottom:12px;color:var(--txt2)}#rlStudio .rlMonitorControls label{display:inline-flex;gap:6px;align-items:center}
@@ -1464,6 +1542,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<button class=ibtn id=bHelp title='快捷键与技巧'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><circle cx='12' cy='12' r='9'/><path d='M9.5 9a2.5 2.5 0 015 .5c0 1.5-2.5 2-2.5 3.5'/><circle cx='12' cy='17' r='.7' fill='currentColor'/></svg></button>";
     h += "<button class=ibtn id=bScan title='重新扫描音乐库'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M21 12a9 9 0 1 1-3-6.7'/><path d='M21 4v5h-5'/></svg></button>";
     h += "<button type=button class='ibtn queue-drawer-toggle' id=tq title='队列和歌词' aria-label='队列和歌词' aria-controls=right aria-expanded=false><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M3 6h11M3 12h11M3 18h7M18 8v11a2 2 0 1 1-2-2h2m0-9 3-1'/></svg><span id=tqBadge class=nav-badge style='display:none'></span></button>";
+    h += "<button type=button class='ibtn fullscreen-btn' id=bFullscreen title='全屏模式' aria-label='全屏模式' aria-pressed=false><svg width=15 height=15 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round><path d='M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'/></svg></button>";
     h += "<div class=wctl><button class=wbtn id=wMin title='最小化'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M5 12h14'/></svg></button>";
     h += "<button class=wbtn id=wMax title='最大化'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><rect x='6' y='6' width='12' height='12' rx='1.5'/></svg></button>";
     h += "<button class='wbtn close' id=wClose title='关闭'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M6 6l12 12M18 6L6 18'/></svg></button></div></div>";
@@ -1510,11 +1589,11 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
 
     // ---------- 右侧（只在浏览 / 队列 / 最近播放时显示） ----------
     h += "<div id=right><div class=rhead>";
-    h += "<button class='rtab on' data-t=q>队列</button><button class=rtab data-t=l>歌词</button>";
+    h += "<button class='rtab on' data-t=q>队列</button><button class=rtab data-t=l>歌词</button><button class=rtab data-t=i>曲目信息</button>";
     h += "<span class=sp></span><span class=cnt id=rcnt></span>";
     h += "<button type=button class=ibtn id=qclr aria-label='清空队列' title='清空队列' style='width:26px;height:26px'><svg width=14 height=14 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.8 aria-hidden=true><path d='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v6m4-6v6'/></svg></button>";
-    h += "<button type=button class='ibtn queue-drawer-close' id=queueDrawerClose aria-label='关闭队列和歌词' title='关闭队列和歌词'>&times;</button></div>";
-    h += "<div class=rbody><div id=qlist></div><div id=lyricbox style='display:none'></div></div>";
+    h += "<button type=button class='ibtn queue-drawer-close' id=queueDrawerClose aria-label='关闭右侧栏' title='关闭'>&times;</button></div>";
+    h += "<div class=rbody><div id=qlist></div><div id=lyricbox style='display:none'></div><div id=trackinfobox style='display:none'></div></div>";
     h += "</div>";
 
     // 参数控件只作为【状态源】存在（隐藏）。可见入口统一在设置页，
@@ -1592,6 +1671,7 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<button class=k id=bStop title='停止'><svg width=15 height=15 viewBox='0 0 24 24' fill=currentColor><rect x='6' y='6' width='12' height='12' rx='2'/></svg></button>";
     h += "</div><div class=prog><span id=tpos title='当前时间'>0:00</span><div class=track id=seek><i id=bar></i><input class=transportSeek id=transportSeek type=range min=0 max=1 step=any value=0 disabled dir=ltr aria-label='播放进度' aria-keyshortcuts='ArrowLeft ArrowRight Home End'></div><span id=tdur title='总时长'>0:00</span></div></div>";
     h += "<div class=vol><button class=ibtn id=bLyric title='歌词'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.8><path d='M4 5h16M4 10h16M4 15h10'/><circle cx='18' cy='17' r='2.5'/></svg></button>";
+    h += "<button type=button class='ibtn desklyric-btn' id=bDeskLyric title='桌面歌词' aria-label='桌面歌词' aria-pressed=false><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.7><rect x='3' y='4' width='18' height='15' rx='3.5'/><text x='12' y='14.8' text-anchor='middle' font-size='9.5' font-weight='700' fill='currentColor' stroke='none'>词</text></svg></button>";
     h += "<button class=ibtn id=bChain title='信号链'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.8><path d='M9 12a3 3 0 016 0'/><path d='M6 12H3M21 12h-3'/><circle cx=12 cy=12 r=3'/></svg></button>";
     h += "<span id=bpBadge title=''></span>";
     h += "<span class=badge id=fmt>--</span><span class='badge g' id=gpub style='display:none'>GPU</span>";
@@ -1599,9 +1679,17 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<span class=badge id=castBadge style='display:none' title='正在投放'>UPnP</span>";
     h += "<div class='transportVolume rlVolumeControl' role=group aria-label='音量（dB）'>";
     h += "<span id=volumePending class=rlVolumePending>音量尚未读取</span>";
-    // 2026-11-12（3.3.8）：静音键移到圆心；旋钮外圈拖动调音量，圆心点击静音/恢复。
-    // 隐藏的 #vol range 仍是唯一状态镜像（键盘/测试/静音都读它），旋钮只负责手势和读数。
-    h += "<div class=rlVolKnob id=volKnob role=slider tabindex=0 aria-label='音量旋钮' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'><svg viewBox='0 0 64 64' aria-hidden=true><path class=rlVolTrack d='M15.03 48.97 A24 24 0 1 1 48.97 48.97'/><g class=rlVolTicks id=volKnobTicks></g><path class=rlVolArc id=volKnobArc d=''/><circle class=rlVolCap cx=32 cy=32 r=20/></svg><span class=rlVolCenter><input class=rlVolVal id=volKnobVal type=number min=-120 max=20 step=0.1 value=0 aria-label='音量（dB）'><span class=rlVolUnit>dB</span></span></div><button type=button id=volFloor class=rlVolMute disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button><button type=button id=volZero class=rlVolZero disabled aria-label='音量归 0 dB' title='音量归 0 dB'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></svg></button>";
+    h += "<button type=button id=volBtn class=rlVolTrig disabled aria-haspopup=dialog aria-expanded=false aria-controls=volPop aria-label='音量控制' title='点击打开音量滑块（滚轮微调 / 中键静音）'>"
+         "<svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg>"
+         "<span class=rlVolTrigText id=volBtnVal>0.0 dB</span></button>"
+         "<div class=rlVolPop id=volPop role=dialog aria-label='音量调节' hidden>"
+         "<div class=rlVolPopHead><input class=rlVolVal id=volKnobVal type=number min=-120 max=20 step=0.1 value=0 aria-label='音量（dB）'><span class=rlVolUnit>dB</span></div>"
+         "<div class=rlVolSlider id=volSlider role=slider tabindex=0 aria-label='音量滑块' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'>"
+         "<div class=rlVolRail><div class=rlVolZeroTick title='0 dB'></div><div class=rlVolFill id=volSliderFill></div><div class=rlVolThumb id=volSliderThumb></div></div></div>"
+         "<div class=rlVolPopActions>"
+         "<button type=button id=volFloor class=rlVolMute disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button>"
+         "<button type=button id=volZero class=rlVolZero disabled aria-label='音量归 0 dB' title='音量归 0 dB'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></svg></button>"
+         "</div></div>";
     h += "<input id=vol class=rlSrOnly type=range min=-120 max=20 step=0.1 value=0 disabled aria-busy=true aria-label='音量（dB）'>";
     h += "</div></div></div>";
     h += "<div id=playbackSettingsNotice role=status aria-live=polite style='position:fixed;z-index:200;left:50%;bottom:96px;transform:translateX(-50%);max-width:calc(100% - 32px);padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--phbg);color:var(--txt)'>";
@@ -1620,42 +1708,40 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     //   chrome.webview.postMessage("drag") 交给 launcher 的 WM_NCLBUTTONDOWN/HTCAPTION。
     h += "<div class=npgrip id=npGrip title='拖拽移动窗口'></div>";
     h += "<button class=npclose id=npClose title='返回'><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M15 5l-7 7 7 7'/></svg></button>";
-    h += "<button type=button class='ibtn queue-drawer-toggle' id=npQueueDrawer aria-label='队列和歌词' title='队列和歌词' aria-controls=right aria-expanded=false><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M3 6h11M3 12h11M3 18h7M18 8v11a2 2 0 1 1-2-2h2m0-9 3-1'/></svg></button>";
+    h += "<div class=npmodes id=npViewModes>"
+         "<div class=npseg role=group aria-label='播放页模式'>"
+         "<button type=button class=npsegbtn id=npModeListen data-rl-np-mode=listen aria-pressed=true title='聆听模式：左封面右歌词 + 条纹进度条'>聆听模式</button>"
+         "<button type=button class=npsegbtn id=npModePro data-rl-np-mode=pro aria-pressed=false title='专业模式：波纹进度条 + 瀑布歌词'>专业模式</button>"
+         "</div>"
+         "</div>";
+    h += "<button type=button class='ibtn queue-drawer-toggle' id=npQueueDrawer aria-label='队列和曲目信息' title='队列和曲目信息' aria-controls=right aria-expanded=false><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2><path d='M3 6h11M3 12h11M3 18h7M18 8v11a2 2 0 1 1-2-2h2m0-9 3-1'/></svg></button>";
+    h += "<button type=button class='ibtn fullscreen-btn' id=npFullscreen aria-label='全屏模式' title='全屏模式' aria-pressed=false><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round><path d='M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'/></svg></button>";
     h += "<div class=npgrid id=npGrid>";
-    // 行1：封面 + 标题区（标题/副题/元数据芯片/EQ 芯片）
+    // 行1：封面（悬浮模糊显示封面与歌词/本地换图入口） + 标题区
     h += "<div class=nphero>";
-    h += "<div class=npcover style='position:relative'><img id=npCover alt=''>"
-         "<div style='position:absolute;right:8px;bottom:8px;display:flex;gap:4px'>"
-         "<button class=btn id=npSetCover title='仅设置当前歌曲封面，不修改专辑和音乐文件' aria-label='设置歌曲封面' style='padding:4px 7px;font-size:11px'>设置歌曲封面</button>"
-         "<button class=btn id=npResetCover title='恢复自动封面' style='display:none;padding:4px 7px;font-size:11px'>自动</button>"
-         "</div><input type=file id=npCoverFile accept='image/*' style='display:none'></div>";
+    h += "<div class='npcover is-disabled' id=npCoverWrap><img id=npCover alt=''>"
+         "<div class=npcover-ov id=npCoverOv>"
+         "<button type=button class='btn npcover-btn' id=npSource disabled aria-label='封面与歌词' title='选择封面与歌词'>"
+         "<svg width=15 height=15 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.7 stroke-linecap=round aria-hidden=true><rect x='3' y='4' width='18' height='16' rx='2'/><path d='m6 16 4-4 3 3 2-2 3 3'/><circle cx='9' cy='9' r='1'/></svg>"
+         "<span>封面与歌词</span></button>"
+         "<div class=npcover-sub>"
+         "<button type=button class='btn npcover-subbtn' id=npSetCover title='仅设置当前歌曲封面，不修改专辑和音乐文件' aria-label='设置歌曲封面'>本地封面</button>"
+         "<button type=button class='btn npcover-subbtn' id=npResetCover title='恢复自动封面' style='display:none'>恢复自动</button>"
+         "</div></div><input type=file id=npCoverFile accept='image/*' style='display:none'></div>";
     h += "<div class=npinfo>";
     h += "<div class=npkind id=npKind>正在播放</div>";
-    h += "<div class=nptitleline><div class=nptit id=npTitle>未播放</div><span id=npTrackSource></span>";
-    h += "<button class=fav-btn id=npFavBtn title='收藏' style='padding:4px;display:none'><svg width=20 height=20 viewBox='0 0 24 24' fill=none stroke='currentColor' stroke-width=2><path d='M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z'/></svg></button></div>";
-    // ★ 261027-03 #3（用户：「我根本没有添加进入队列的方法」）：单曲页给一个**常显**的入队按钮。
-    //   这里进的是"正在播的这一首"，语义 = 追加到队列末尾（不改当前播放、不动已在队列里的歌）。
+    h += "<div class=nptitleline><div class=nptit id=npTitle>未播放</div></div>";
     h += "<div style=\"display:flex;gap:8px;align-items:center;margin:6px 0 2px\">"
          "<button class=btn id=npAddQ title=\"把这一首加入播放队列（追加在末尾；不改正在播的那首）\" style=\"padding:3px 10px;font-size:11.5px\">\uff0b 加入队列</button>"
          "<span id=npAddQTip style=\"font-size:11px;color:var(--mut2)\"></span></div>";
     h += "<div class=npsub id=npSub></div>";
     h += "<div class=npnext id=npNextTrackHero style='display:none;font-size:12px;color:var(--mut2);margin-top:4px'></div>";
-    // npMeta：元数据补全芯片（year/genre/albumArtist/已补全）+ 当前 EQ/IR 芯片，由 renderNp 填充
-    h += "<div class=npmline id=npMeta></div>";
-    h += "<button class='btn np-media-trigger' id=npSource disabled><svg width=15 height=15 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.7 stroke-linecap=round aria-hidden=true><rect x='3' y='4' width='18' height='16' rx='2'/><path d='m6 16 4-4 3 3 2-2 3 3'/><circle cx='9' cy='9' r='1'/></svg>封面与歌词</button>";
+    // npMeta：元数据补全芯片 + 来源徽标（同排展示） + 当前 EQ/IR 芯片，由 renderNp 填充
+    h += "<div class=npmline id=npBadgesRow><span id=npTrackSource style='display:contents'></span><span id=npMeta style='display:contents'></span></div>";
     h += "</div></div>";
-    // 行2（261024-01 #3b ②③）：**左歌词 / 右资料标签栏**，左右排列，绝不上下堆叠。
-    //   资料默认完全隐藏，右侧只露「歌曲 / 专辑 / 艺术家 / 作品」标签；
-    //   点标签 → 从右侧滑出抽屉看内容（.npdrawer，默认 translateX(102%) + visibility:hidden）。
+    // 行2：歌词主视区（曲目信息已整合至右上角抽屉第三页签）
     h += "<div class=npbody id=npBody>";
     h += "<div class=nplyric2 id=npLyric><div class=npline>还没有在播放</div></div>";
-    // 2026-10-29（管理员 261029-02 #4：「怎么还是三行字，我不是说改成两行么」）：
-    //   第三行是这里写死的卡片标题「AI 整理」。用户要求只留「曲目信息」+「整理中…」两行，
-    //   所以整个标题元素删掉（它唯一的作用就是重复一遍 AI）。
-    h += "<aside class=nprail id=npRail><div class=nprailcard>";
-    h += "<div class=npchipwrap id=npTabs></div>";
-    // 261024-04 #7：自动加载的状态/失败重试行（正常态 display:none，不打扰版面）
-    h += "<div id=npSummHint class=nprailhint style='display:none'></div></div></aside>";
     h += "</div>";
     // 音质监控完整移入数字音乐台；播放详情专注封面、歌词、资料与播放控制。
     // 行4：控制区（整页也要能操作，否则进来就必须退出）
@@ -1679,11 +1765,24 @@ html[data-rl-mode] .rlVolKnob .rlVolTrack{stroke:var(--rl-line)}
     h += "<div class='grp r'>";
     h += "<button class=k id=npNext title='下一首'><svg width='18' height='18' viewBox='0 0 24 24' fill='currentColor'><path d='M16 5h2v14h-2zM4 5v14l11-7z'/></svg></button>";
     h += "<button class=k id=npStop title='停止'><svg width='15' height='15' viewBox='0 0 24 24' fill='currentColor'><rect x='6' y='6' width='12' height='12' rx='2'/></svg></button>";
+    h += "<button class='k fav-btn' id=npFavBtn title='收藏' style='display:none'><svg width=17 height=17 viewBox='0 0 24 24' fill=none stroke='currentColor' stroke-width=2><path d='M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z'/></svg></button>";
     h += "</div>";   // .grp.r
     h += "</div>";   // .npkeys —— 音量必须和 npkeys 同级，才是"同一行"
-    // 音量并入同一控制行（#3b ①）；滑块本身是 #vol 的镜像（同一个 S.vol 真相源，见 setVol）
+    // 音量并入同一控制行（#3b ①）；合并静音与音量滑块弹出层
     h += "<div class='npvol rlVolumeControl' role=group aria-label='音量（dB）'>";
-    h += "<div class=rlVolKnob id=npVolKnob role=slider tabindex=0 aria-label='音量旋钮' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'><svg viewBox='0 0 64 64' aria-hidden=true><path class=rlVolTrack d='M15.03 48.97 A24 24 0 1 1 48.97 48.97'/><g class=rlVolTicks id=npVolKnobTicks></g><path class=rlVolArc id=npVolKnobArc d=''/><circle class=rlVolCap cx=32 cy=32 r=20/></svg><span class=rlVolCenter><input class=rlVolVal id=npVolKnobVal type=number min=-120 max=20 step=0.1 value=0 aria-label='音量（dB）'><span class=rlVolUnit>dB</span></span></div><button type=button class=rlVolMute id=npVolFloor disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button><button type=button id=npVolZero class=rlVolZero disabled aria-label='音量归 0 dB' title='音量归 0 dB'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></svg></button><input id=npVol class=rlSrOnly type=range min=-120 max=20 step=0.1 value=0 disabled aria-label='音量（dB）'>";
+    h += "<button type=button class='ibtn npctl-ibtn desklyric-btn' id=npDeskLyric aria-label='桌面歌词' title='桌面歌词' aria-pressed=false><svg width=16 height=16 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=1.7><rect x='3' y='4' width='18' height='15' rx='3.5'/><text x='12' y='14.8' text-anchor='middle' font-size='9.5' font-weight='700' fill='currentColor' stroke='none'>词</text></svg></button>";
+    h += "<button type=button id=npVolBtn class=rlVolTrig disabled aria-haspopup=dialog aria-expanded=false aria-controls=npVolPop aria-label='音量控制' title='点击打开音量滑块（滚轮微调 / 中键静音）'>"
+         "<svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg>"
+         "<span class=rlVolTrigText id=npVolBtnVal>0.0 dB</span></button>"
+         "<div class=rlVolPop id=npVolPop role=dialog aria-label='音量调节' hidden>"
+         "<div class=rlVolPopHead><input class=rlVolVal id=npVolKnobVal type=number min=-120 max=20 step=0.1 value=0 aria-label='音量（dB）'><span class=rlVolUnit>dB</span></div>"
+         "<div class=rlVolSlider id=npVolSlider role=slider tabindex=0 aria-label='音量滑块' aria-valuemin=-120 aria-valuemax=20 aria-valuenow=0 aria-valuetext='0.0 dB'>"
+         "<div class=rlVolRail><div class=rlVolZeroTick title='0 dB'></div><div class=rlVolFill id=npVolSliderFill></div><div class=rlVolThumb id=npVolSliderThumb></div></div></div>"
+         "<div class=rlVolPopActions>"
+         "<button type=button class=rlVolMute id=npVolFloor disabled aria-label='静音' aria-pressed=false title='静音'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 aria-hidden=true><path d='M3 10v4h4l5 4V6L7 10H3z'/><path class=volSound d='M16.5 8.5a5 5 0 010 7'/><path class=volQuiet d='m16 9 6 6m0-6-6 6'/></svg></button>"
+         "<button type=button id=npVolZero class=rlVolZero disabled aria-label='音量归 0 dB' title='音量归 0 dB'><svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></svg></button>"
+         "</div></div>"
+         "<input id=npVol class=rlSrOnly type=range min=-120 max=20 step=0.1 value=0 disabled aria-label='音量（dB）'>";
     h += "<span class='vlab rlSrOnly' id=npVolLab>音量尚未读取</span><span id=npRawVolumeNotice class=rlRawVolumeNotice role=note hidden></span></div>";
     h += "</div>";   // .npctlrow
     h += "</div>";   // .npctl2

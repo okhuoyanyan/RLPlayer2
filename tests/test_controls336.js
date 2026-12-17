@@ -208,7 +208,11 @@ async function main(){
  const key=async(name,shift=false)=>{for(const type of ['keyDown','keyUp'])await browser.send('Input.dispatchKeyEvent',{type,key:name,code:name,modifiers:shift?8:0,windowsVirtualKeyCode:{Enter:13,Escape:27,ArrowLeft:37,ArrowRight:39,ArrowUp:38,ArrowDown:40,Home:36,End:35,' ':32}[name]||0});};
  const tick=async()=>{const n=await evaluate('statusApplied');await evaluate('tick()');await until('statusApplied>'+n);};
  const resetVolume=async()=>{facts.rawVolumeLocked=false;facts.volumeWritable=true;facts.actualVolume=-64.5;settings.volume='-64.5';facts.volumePlans=[];await evaluate('loadSettings()');await tick();};
- const precise=async(id,value)=>{await evaluate('D('+JSON.stringify(id)+').focus();D('+JSON.stringify(id)+').value='+JSON.stringify(value));await key('Enter');};
+ const precise=async(id,value)=>{
+  const p=id.startsWith('npVol')?'npVol':'vol';
+  await evaluate('if(D('+JSON.stringify(p+'Pop')+').hidden)D('+JSON.stringify(p+'Btn')+').click();D('+JSON.stringify(id)+').focus();D('+JSON.stringify(id)+').value='+JSON.stringify(value));
+  await key('Enter');
+ };
  const fulfilled=new Set();
  try{
   await browser.attach();await browser.send('Page.enable');await browser.send('Runtime.enable');
@@ -328,32 +332,32 @@ async function main(){
   await resetVolume();facts.volumeApplyOrder=[];facts.volumePlans=[{status:200,delay:420},{status:200,delay:20}];const beforeCoalesce=volumeWrites.length;
   await precise('volKnobVal','-30.1');await delay(30);await precise('npVolKnobVal','-35.2');await precise('volKnobVal','-50.3');await delay(650);
   checked('superseded queued gestures never reach the backend',volumeWrites.length===beforeCoalesce+2&&volumeWrites.at(-1).db===-50.3&&!volumeWrites.slice(beforeCoalesce).some(w=>w.db===-35.2)&&facts.actualVolume===-50.3&&settings.volume==='-50.3');facts.deferVolumeApply=false;
-  await resetVolume();await evaluate('closeNowPlaying()');let before=volumeWrites.length;
-  await evaluate('D("volKnob").focus();D("volKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}))');await until('VOLUME_WRITE.current.persisted');checked('volume knob ArrowUp increases by exactly 0.5 dB',volumeWrites.at(-1).db===-64&&volumeWrites.length===before+1);
-  await evaluate('D("volKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",shiftKey:true,bubbles:true}))');await until('VOLUME_WRITE.current.persisted');checked('volume knob Shift fine step decreases by exactly 0.1 dB',volumeWrites.at(-1).db===-64.1);
+  await resetVolume();await evaluate('closeNowPlaying();D("volBtn").click()');let before=volumeWrites.length;
+  await evaluate('D("volSlider").focus();D("volSlider").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}))');await until('VOLUME_WRITE.current.persisted');checked('volume slider ArrowUp increases by exactly 0.5 dB',volumeWrites.at(-1).db===-64&&volumeWrites.length===before+1);
+  await evaluate('D("volSlider").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",shiftKey:true,bubbles:true}))');await until('VOLUME_WRITE.current.persisted');checked('volume slider Shift fine step decreases by exactly 0.1 dB',volumeWrites.at(-1).db===-64.1);
   await click('#volFloor');await until('VOLUME_WRITE.current.persisted');await check('mute uses the real minimum level in both views','Number(D("vol").value)===-120&&D("volFloor").getAttribute("aria-pressed")==="true"&&D("npVolFloor").getAttribute("aria-pressed")==="true"');
   await click('#volFloor');await until('VOLUME_WRITE.current.persisted');checked('mute restores the previous exact volume',volumeWrites.at(-1).db===-64.1);
-  // 3.3.9：鼠标只是移过旋钮（未按下）绝不能改音量。
+  // 鼠标只是移过滑块（未按下）绝不能改音量。
   before=volumeWrites.length;
-  const knobBox=await evaluate('(()=>{const r=D("volKnob").getBoundingClientRect();return{x:r.x,y:r.y,w:r.width,h:r.height}})()');
-  await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:knobBox.x+knobBox.w*.8,y:knobBox.y+knobBox.h*.5,buttons:0});
-  await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:knobBox.x+knobBox.w*.2,y:knobBox.y+knobBox.h*.9,buttons:0});
+  const knobBox=await evaluate('(()=>{const r=D("volSlider").getBoundingClientRect();return{x:r.x,y:r.y,w:r.width,h:r.height}})()');
+  await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:knobBox.x+knobBox.w*.5,y:knobBox.y+knobBox.h*.25,buttons:0});
+  await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:knobBox.x+knobBox.w*.5,y:knobBox.y+knobBox.h*.75,buttons:0});
   await delay(180);
-  checked('hovering across the volume knob never changes volume without a press',volumeWrites.length===before&&Math.abs(Number(await evaluate('D("vol").value'))-(-64.1))<1e-9);
+  checked('hovering across the volume slider never changes volume without a press',volumeWrites.length===before&&Math.abs(Number(await evaluate('D("vol").value'))-(-64.1))<1e-9);
   // 真实按住拖动才生效，且松手只提交一次。
-  await browser.send('Input.dispatchMouseEvent',{type:'mousePressed',x:knobBox.x+knobBox.w*.5,y:knobBox.y+knobBox.h*.06,button:'left',buttons:1,clickCount:1});
-  await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:knobBox.x+knobBox.w*.92,y:knobBox.y+knobBox.h*.5,button:'left',buttons:1});
-  await browser.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:knobBox.x+knobBox.w*.92,y:knobBox.y+knobBox.h*.5,button:'left',buttons:0});
+  await browser.send('Input.dispatchMouseEvent',{type:'mousePressed',x:knobBox.x+knobBox.w*.5,y:knobBox.y+knobBox.h*.6,button:'left',buttons:1,clickCount:1});
+  await browser.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:knobBox.x+knobBox.w*.5,y:knobBox.y+knobBox.h*.2,button:'left',buttons:1});
+  await browser.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:knobBox.x+knobBox.w*.5,y:knobBox.y+knobBox.h*.2,button:'left',buttons:0});
   await delay(400);await until('VOLUME_WRITE.current.persisted');
   // 按下与拖动各产生一次实时音量请求是允许的（拖动本来就是连续调节）；
   // 关键是：总次数有界、最后一次落在拖动终点、松手后只持久化一次。
-  checked('a real press-drag-release gesture moves the knob and persists one final value',
+  checked('a real press-drag-release gesture moves the volume slider and persists one final value',
     volumeWrites.length>before&&volumeWrites.length<=before+3&&volumeWrites.at(-1).db>-64.1&&volumeWrites.at(-1).db<=20&&
     await evaluate('S.vol>'+(-64.1)));
   facts.rawVolumeLocked=true;facts.volumeWritable=false;facts.actualVolume=0;await tick();before=volumeWrites.length;
-  for(const id of ['volKnobVal','npVolKnobVal'])await precise(id,'-70');
-  await evaluate('D("volFloor").click();D("npVolFloor").click();D("volKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));D("npVolKnob").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));setVol(-40)');await delay(50);
-  checked('raw DSD disables numeric fields sliders knobs and both mute controls',await evaluate('["vol","npVol","volKnobVal","npVolKnobVal","volFloor","npVolFloor"].every(id=>D(id).disabled)&&D("volKnob").dataset.locked==="true"&&D("npVolKnob").dataset.locked==="true"&&S.vol===0&&Number(D("volKnobVal").value)===0&&Number(D("npVolKnobVal").value)===0'));
+  for(const id of ['volKnobVal','npVolKnobVal'])await evaluate('D('+JSON.stringify(id)+').value="-70";D('+JSON.stringify(id)+').dispatchEvent(new Event("change",{bubbles:true}))');
+  await evaluate('D("volFloor").click();D("npVolFloor").click();D("volSlider").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));D("npVolSlider").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));setVol(-40)');await delay(50);
+  checked('raw DSD disables numeric fields sliders triggers and both mute controls',await evaluate('["vol","npVol","volKnobVal","npVolKnobVal","volFloor","npVolFloor","volBtn","npVolBtn"].every(id=>D(id).disabled)&&D("volSlider").dataset.locked==="true"&&D("npVolSlider").dataset.locked==="true"&&S.vol===0&&Number(D("volKnobVal").value)===0&&Number(D("npVolKnobVal").value)===0'));
   checked('raw DSD refuses every synthetic software-volume gesture',volumeWrites.length===before);
   await resetVolume();
   scenario='real waveform';facts.wavePlans={};

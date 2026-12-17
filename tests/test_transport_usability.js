@@ -97,7 +97,7 @@ async function main(){
   const canvasColor=async (f,color)=>waitFor(async()=>{const r=await art();return r.file===f&&r.color===color&&r;},'decoded pixels '+color);
   const key=async name=>{const codes={ArrowRight:39,ArrowUp:38,Home:36,End:35};for(const type of ['keyDown','keyUp']) await browser.send('Input.dispatchKeyEvent',{type,key:name,code:name,windowsVirtualKeyCode:codes[name],nativeVirtualKeyCode:codes[name]});};
   const width=w=>browser.send('Emulation.setDeviceMetricsOverride',{width:w,height:w<600?720:800,deviceScaleFactor:1,mobile:false});
-  const itemGeometry=()=>evaluate("(()=>{const rect=id=>{const node=D(id);if(!node)return null;const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};return {width:innerWidth,seek:rect('seek'),volume:rect('volKnob'),db:rect('volKnobVal'),overflow:document.documentElement.scrollWidth-innerWidth};})()");
+  const itemGeometry=()=>evaluate("(()=>{const rect=id=>{const node=D(id);if(!node)return null;const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};return {width:innerWidth,seek:rect('seek'),volume:rect('volBtn'),db:rect('volBtnVal'),overflow:document.documentElement.scrollWidth-innerWidth};})()");
   try{
     await browser.attach();await browser.send('Page.enable');await browser.send('Runtime.enable');
     browser.onRequest=async({requestId,request})=>{
@@ -128,7 +128,7 @@ async function main(){
     await width(1340);await browser.send('Page.navigate',{url:origin+'/'});
     await ready('window.S && S.curMeta && PLAYBACK_SETTINGS.ready');
     report.geometry.push(await itemGeometry());
-    await evaluate('openNowPlaying()');await canvasColor(files.A,'255,0,0');
+    await evaluate("openNowPlaying(); rlSetMode('pro', true);");await canvasColor(files.A,'255,0,0');
     holdStatus=true;await evaluate('for(var i=0;i<20;i++)tick();void 0');await waitFor(()=>statusWait.length===1,'one shared in-flight status poll');
     await delay(700);
     check('twenty ticks and interval polling share one stalled status request',statusWait.length===1);
@@ -183,10 +183,11 @@ async function main(){
       await waitFor(()=>writes.filter(r=>r.route==='/api/seek').length>=6,'touch seek');
       check('touch seeks to one quarter of track',Math.abs(Number(new URLSearchParams(writes.filter(r=>r.route==='/api/seek').at(-1).query).get('pos'))-.25)<.03);
       await browser.send('Emulation.setTouchEmulationEnabled',{enabled:false});
-      check('volume knob accessibility label, visible input and range mirror report backend dB',await evaluate("D('volKnob').getAttribute('aria-valuetext')==='-42.5 dB' && Number(D('vol').value)===-42.5 && Number(D('volKnobVal').value)===-42.5"));
+      check('volume slider accessibility label, visible trigger and range mirror report backend dB',await evaluate("D('volSlider').getAttribute('aria-valuetext')==='-42.5 dB' && Number(D('vol').value)===-42.5 && Number(D('volKnobVal').value)===-42.5 && D('volBtnVal').textContent==='-42.5 dB'"));
       const targetVolume=async expected=>waitFor(()=>writes.findLast(r=>r.route==='/api/volume'&&Number(new URLSearchParams(r.query).get('db'))===expected),'volume '+expected);
-      await evaluate("D('volFloor').click()");await targetVolume(-120);check('minimum-volume action reports exact attenuation',await evaluate("D('volKnob').getAttribute('aria-valuetext')==='-120.0 dB'"));
-      await evaluate("D('volFloor').click()");await targetVolume(-42.5);check('restore returns to the original dB',await evaluate("D('volKnob').getAttribute('aria-valuetext')==='-42.5 dB'"));
+      await evaluate("D('volBtn').click();D('volFloor').click()");await targetVolume(-120);check('minimum-volume action reports exact attenuation',await evaluate("D('volSlider').getAttribute('aria-valuetext')==='-120.0 dB'"));
+      await evaluate("D('volFloor').click()");await targetVolume(-42.5);check('restore returns to the original dB',await evaluate("D('volSlider').getAttribute('aria-valuetext')==='-42.5 dB'"));
+      await evaluate("rlCloseVolumePopovers()");
       pausedMusic=true;await poll(file);await ready('S.paused && !D("transportSeek").disabled');
       const drag=async (selector,from,to)=>{
         const rect=await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})()`);

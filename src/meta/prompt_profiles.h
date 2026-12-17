@@ -1228,6 +1228,193 @@ inline ProfileDoc parse_profile_reply(const std::string& text,
 }
 
 // ===========================================================================
+// 4b. 单曲「10 大类」固定分类体系（曲目/人物/时代/风格/体裁/乐器/机构/地域/技法/专辑）
+//     为将来对接外部曲目知识 API 准备：严格限定只输出这 10 类，查不到留空。
+// ===========================================================================
+
+struct TrackTaxonomySlot {
+    const char* key;     // API 规范英文键（固定）
+    const char* label;   // 中文展示键（固定）
+    const char* guide;   // 填写范围说明
+};
+
+inline const std::vector<TrackTaxonomySlot>& track_taxonomy_slots() {
+    static const std::vector<TrackTaxonomySlot> k = {
+        {"track",        "曲目", "曲名（含副题/原文/译名）、作品编号（Op./BWV/K. 等）、调性、原曲及出处或版本说明"},
+        {"person",       "人物", "与本曲直接相关的演唱、作词、作曲、编曲、演奏、指挥、制作人等（标明身份）"},
+        {"era",          "时代", "确定的发行年份/首发日期、录制年代、创作时期或所属展会届次"},
+        {"style",        "风格", "音乐风格与子流派特征（如 J-Pop、Eurobeat、浪漫主义、东方同人电子等）"},
+        {"genre",        "体裁", "音乐体裁或功能形态（如 游戏插入歌、动画片尾曲、交响曲、奏鸣曲、单曲、OST 等）"},
+        {"instrument",   "乐器", "编曲与演奏涉及的主要乐器、人声声部或音源/合成器编制（未确证则留空）"},
+        {"organization", "机构", "唱片厂牌、发行商、出版方、同人社团、乐团、合唱团或录音室等"},
+        {"region",       "地域", "国家、地区、文化或地域音乐归属与语言语境"},
+        {"technique",    "技法", "确定的作曲、编曲、演奏、演唱或录音制作技法（未确证则留空，勿凑数）"},
+        {"album",        "专辑", "所属专辑/原声集名称、发行形态（专辑/EP/单曲等）及目录编号"}
+    };
+    return k;
+}
+
+// 将中英文键名归一化为标准 10 大类下标（0..9），非 10 大类返回 -1。
+inline int track_taxonomy_slot_index(const std::string& rawKey) {
+    const std::string t = pp_trim(rawKey);
+    const std::string low = pp_lower_ascii(t);
+    const auto& slots = track_taxonomy_slots();
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (t == slots[i].label || low == slots[i].key) return (int)i;
+    }
+    return -1;
+}
+
+inline ProfilePrompt build_track_taxonomy_prompt(
+    const std::string& title,
+    const std::string& artist,
+    const std::string& album,
+    const std::string& material,
+    const std::vector<std::pair<std::string, std::string>>& known_tags = {},
+    const std::string& lang = std::string()) {
+    std::string sys;
+    sys += "你是严谨的音乐资料整理员。请结合【已知本地标签】和【联网检索材料】，"
+           "为当前曲目整理结构化信息，并严格归类到以下**仅有的 10 个大类**：\n";
+    const auto& slots = track_taxonomy_slots();
+    for (size_t i = 0; i < slots.size(); ++i) {
+        sys += std::to_string(i + 1) + ". " + slots[i].label + "（" + slots[i].key + "）：" + slots[i].guide + "\n";
+    }
+    sys += "\n【严格输出规则】\n"
+           "1. 只输出严格合法的 JSON 对象（不要 ```json 围栏或解释文字）：\n"
+           "   {\"fields\":{\"曲目\":\"\",\"人物\":\"\",\"时代\":\"\",\"风格\":\"\",\"体裁\":\"\",\"乐器\":\"\",\"机构\":\"\",\"地域\":\"\",\"技法\":\"\",\"专辑\":\"\"},"
+           "\"citations\":[{\"id\":\"M1\",\"title\":\"\",\"url\":\"\"}]}\n"
+           "2. fields 对象内【只允许】使用上述 10 个中文键名（\"曲目\"、\"人物\"、\"时代\"、\"风格\"、\"体裁\"、\"乐器\"、\"机构\"、\"地域\"、\"技法\"、\"专辑\"）；"
+           "严禁新增第 11 个键名，不要输出 sections 分节。\n"
+           "3. 搜索不到或无法确证的类别，值必须留空字符串 \"\"；严禁猜测或编造，严禁写「未知」「暂无」「无」「不详」「资料有限」「待考」。\n"
+           "4. 不允许在 fields 的值中写入 URL，来源 URL 只放在 citations[] 且必须从给定材料原样复制。\n"
+           "5. 若材料中同类曲名对应多张专辑，优先对齐已知专辑名与艺术家，切勿张冠李戴。\n";
+
+    std::string user;
+    user += "曲目：【" + title + "】\n";
+    if (!artist.empty()) user += "艺术家：" + artist + "\n";
+    if (!album.empty())  user += "所属专辑：" + album + "\n";
+    if (!known_tags.empty()) {
+        user += "\n【已知本地标签】：\n";
+        for (const auto& kv : known_tags) {
+            if (!kv.second.empty()) user += "  " + kv.first + ": " + kv.second + "\n";
+        }
+    }
+    if (!material.empty()) {
+        user += "\n【联网检索材料】（编号 [M1] [M2] …）：\n" + material + "\n";
+    } else {
+        user += "\n【联网检索材料】无。请仅根据已知本地标签与高度确证的音乐共识填写上述 10 类；不确定的一律留空 \"\"。\n";
+    }
+    user += "\n请直接输出严格 JSON（仅包含上述 10 个类别）。";
+
+    const std::string L = lang.empty() ? pp_output_lang() : lang;
+    if (!L.empty() && L != "zh" && L.rfind("zh-", 0) != 0) {
+        const std::string dir = pp_language_directive(L);
+        if (!dir.empty()) {
+            sys += "\nIMPORTANT FOR TRACK TAXONOMY: Keep the 10 JSON keys inside \"fields\" EXACTLY as the canonical schema "
+                   "(\"曲目\", \"人物\", \"时代\", \"风格\", \"体裁\", \"乐器\", \"机构\", \"地域\", \"技法\", \"专辑\"), "
+                   "and write all natural-language values in the target language below." + dir;
+            user += pp_user_language_tail(L);
+        }
+    }
+    return ProfilePrompt{sys, user};
+}
+
+namespace pp_detail {
+inline bool is_track_taxonomy_placeholder(const std::string& v) {
+    if (is_placeholder(v)) return true;
+    static const char* kExtra[] = {
+        "资料有限", "未查到", "无相关信息", "无法确认", "无法确定", "留空", "待补充",
+        "Unknown", "unknown", "None", "none", "N/A", "Not available", "空"
+    };
+    for (const char* b : kExtra) if (v == b) return true;
+    return false;
+}
+} // namespace pp_detail
+
+inline ProfileDoc parse_track_taxonomy_reply(const std::string& text,
+                                           const std::vector<std::string>& allowed_urls = {},
+                                           bool enforce_allowed_urls = false) {
+    ProfileDoc doc;
+    const std::string clean = pp_detail::strip_fence(text);
+    const rta::net::Json j = rta::net::json_parse(clean);
+    if (j.type != rta::net::Json::Obj) {
+        doc.error = "模型输出不是合法 JSON 对象";
+        return doc;
+    }
+    if (j.has("error")) {
+        const std::string msg = pp_trim(j["error"].has("message") ? j["error"]["message"].s() : j["error"].s());
+        doc.error = msg.empty() ? "服务端报错" : ("服务端报错: " + msg);
+        return doc;
+    }
+
+    doc.disclaimer = pp_trim(j["disclaimer"].s());
+    if (doc.disclaimer.empty()) doc.disclaimer = "AI 整理，仅供参考";
+
+    const auto& slots = track_taxonomy_slots();
+    std::vector<std::string> bucket(slots.size());
+    auto ingest_obj = [&](const rta::net::Json& obj) {
+        if (obj.type != rta::net::Json::Obj) return;
+        for (const auto& kv : obj.obj) {
+            const int idx = track_taxonomy_slot_index(kv.first);
+            if (idx < 0) continue;   // 严格过滤：绝不收 10 大类以外的键
+            std::string val = pp_trim(pp_detail::json_scalar_to_text(kv.second));
+            if (val.empty()) continue;
+            if (pp_detail::is_track_taxonomy_placeholder(val)) { ++doc.dropped_placeholders; continue; }
+            if (val.size() > 2000) val = val.substr(0, 2000);
+            if (bucket[(size_t)idx].empty()) bucket[(size_t)idx] = std::move(val);
+        }
+    };
+    if (j.has("fields")) ingest_obj(j["fields"]);
+    if (j.has("taxonomy")) ingest_obj(j["taxonomy"]);
+    ingest_obj(j);   // 容错模型直接把 10 个键写在顶层
+
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (!bucket[i].empty()) doc.fields.emplace_back(slots[i].label, bucket[i]);
+    }
+
+    const rta::net::Json& carr = j["citations"];
+    if (carr.type == rta::net::Json::Arr) {
+        for (size_t i = 0; i < carr.arr.size(); ++i) {
+            const rta::net::Json& item = carr.arr[i];
+            if (item.type != rta::net::Json::Obj) continue;
+            ProfileCitation c;
+            c.id = pp_trim(item["id"].s());
+            c.title = pp_trim(item["title"].s());
+            c.url = pp_trim(item["url"].s());
+            c.source = pp_trim(item["source"].s());
+            c.fetched_at = (long long)item["fetched_at"].n();
+            if (c.id.empty()) c.id = "M" + std::to_string(i + 1);
+            if (c.url.empty()) {
+                int midx = 0;
+                if (c.id.size() > 1 && (c.id[0] == 'M' || c.id[0] == 'm')) midx = std::atoi(c.id.c_str() + 1);
+                if (midx >= 1 && (size_t)midx <= allowed_urls.size()) c.url = allowed_urls[(size_t)midx - 1];
+            }
+            if (c.url.empty()) { ++doc.dropped_citations; continue; }
+            if (enforce_allowed_urls) {
+                bool hit = false;
+                for (const auto& u : allowed_urls) {
+                    if (!u.empty() && (u == c.url || u.find(c.url) != std::string::npos ||
+                                       c.url.find(u) != std::string::npos)) {
+                        hit = true; break;
+                    }
+                }
+                if (!hit) { ++doc.dropped_citations; continue; }
+            }
+            doc.citations.push_back(std::move(c));
+        }
+    }
+
+    const bool has_schema_obj = (j.has("fields") && j["fields"].type == rta::net::Json::Obj) ||
+                                (j.has("taxonomy") && j["taxonomy"].type == rta::net::Json::Obj);
+    if (doc.fields.empty() && !has_schema_obj) {
+        doc.error = "模型输出未包含 10 大类曲目字段";
+        return doc;
+    }
+    doc.ok = true;
+    return doc;
+}
+
+// ===========================================================================
 // 5. 名词 → 权威链接（只用确定性匹配，匹配不上就纯文本）
 // ===========================================================================
 

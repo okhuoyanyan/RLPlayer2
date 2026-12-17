@@ -19,6 +19,8 @@ enum class HostAction {
     OpenUrl,
     PickMusicFolder,
     PickConvertFolder,
+    Fullscreen,
+    DesktopLyrics, // arg: "toggle"/"show"/"hide"/"unlock"/"lock"
     Resize        // arg: left/right/top/bottom/topleft/topright/bottomleft/bottomright
 };
 
@@ -61,6 +63,17 @@ inline HostMessage parse_host_message(const std::string& m) {
     if (m == "drag") { r.action = HostAction::Drag; return r; }
     if (m == "pick-music-folder") { r.action = HostAction::PickMusicFolder; return r; }
     if (m == "pick-convert-folder") { r.action = HostAction::PickConvertFolder; return r; }
+    if (m == "fullscreen") { r.action = HostAction::Fullscreen; return r; }
+    if (m == "desktop-lyrics" || m.rfind("desktop-lyrics:", 0) == 0) {
+        r.action = HostAction::DesktopLyrics;
+        r.arg = m == "desktop-lyrics" ? "toggle" : m.substr(15);
+        if (r.arg.empty()) r.arg = "toggle";
+        static const char* const kActions[] = {"toggle", "show", "hide", "lock", "unlock"};
+        bool ok = false;
+        for (const char* a : kActions) { if (r.arg == a) { ok = true; break; } }
+        if (!ok) { r.action = HostAction::None; r.reason = "unknown desktop-lyrics action"; }
+        return r;
+    }
     if (m.rfind("theme:", 0) == 0) {
         r.action = HostAction::Theme;
         r.arg = m.substr(6);

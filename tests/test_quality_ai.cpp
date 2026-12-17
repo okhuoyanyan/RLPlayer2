@@ -897,6 +897,65 @@ int main() {
               "prompt 给出「确定没有也要写」的示例（通贩渠道）");
     }
 
+    printf("\n=== 16. 单曲 10 大类固定分类与 API taxonomy 契约 ===\n");
+    {
+        namespace m = rta::meta;
+        const auto& slots = m::track_taxonomy_slots();
+        check(slots.size() == 10, "16.1 曲目十大类固定数量为 10", std::to_string(slots.size()));
+        const char* expectLabels[10] = {"曲目","人物","时代","风格","体裁","乐器","机构","地域","技法","专辑"};
+        bool orderOk = slots.size() == 10;
+        for (size_t i = 0; i < 10 && i < slots.size(); ++i) {
+            if (std::string(slots[i].label) != expectLabels[i]) orderOk = false;
+        }
+        check(orderOk, "16.2 十大类顺序为 曲目/人物/时代/风格/体裁/乐器/机构/地域/技法/专辑");
+
+        const m::ProfilePrompt tp = m::build_track_taxonomy_prompt("夢笑顔", "茶太", "茶太 Works Best Ⅱ", "[M1] TEAM", {});
+        check(tp.system.find("严禁新增第 11 个键名") != std::string::npos && tp.system.find("必须留空") != std::string::npos,
+              "16.3 单曲提示词严禁第 11 类并允许搜索不到留空");
+
+        static const char* kTrack10 = R"json({
+  "disclaimer": "AI 整理，仅供参考",
+  "fields": {
+    "额外乱加的字段": "不该出现",
+    "专辑": "茶太 Works Best Ⅱ（KDSD-00406）",
+    "曲目": "夢笑顔",
+    "人物": "Tea：茶太（演唱）",
+    "乐器": "未知",
+    "技法": "",
+    "时代": "2010-11-24",
+    "机构": "TEAM Entertainment",
+    "地域": "日本",
+    "体裁": "游戏插入歌"
+  },
+  "citations": [
+    {"id": "M1", "title": "TEAM Entertainment", "url": "http://www.team-e.co.jp/kdsd-00406/#1"},
+    {"id": "M2", "title": "假来源", "url": "https://evil.example/fake"}
+  ]
+})json";
+        m::LinkIndex tidx;
+        tidx.add_seed_table();
+        const m::SummaryResult tr = m::summary_build_track_taxonomy(
+            kTrack10, {"http://www.team-e.co.jp/kdsd-00406/#1"}, tidx);
+        check(tr.ok, "16.4 曲目十大类解析成功", tr.error);
+        bool hasExtra = false;
+        for (const auto& kv : tr.fields) {
+            if (m::track_taxonomy_slot_index(kv.first) < 0) hasExtra = true;
+        }
+        check(!hasExtra && tr.fields.size() == 7,
+              "16.5 越界字段/未知/空串全过滤，严格按 1..10 排序", std::to_string(tr.fields.size()));
+        check(tr.fields.size() == 7 && tr.fields[0].first == "曲目" && tr.fields[6].first == "专辑",
+              "16.6 fields 首项为曲目、末项为专辑");
+        check(tr.taxonomy.size() == 10 && tr.taxonomy[5].first == "instrument" && tr.taxonomy[5].second.empty() &&
+              tr.taxonomy[8].first == "technique" && tr.taxonomy[8].second.empty(),
+              "16.7 API taxonomy 保留全部 10 键且未命中类别为空串");
+        check(tr.citations.size() == 1 && tr.citations[0].url == "http://www.team-e.co.jp/kdsd-00406/#1",
+              "16.8 引用白名单生效，丢弃假 URL");
+
+        m::SummaryResult rt;
+        check(m::summary_from_json(m::summary_to_json(tr), rt) && rt.taxonomy == tr.taxonomy && rt.fields == tr.fields,
+              "16.9 summary_to_json / summary_from_json 十大类往返无损");
+    }
+
     fsx::remove_all(dir, ec);
     printf("\n%s（失败项 %d）\n", fails == 0 ? "全部通过" : "有失败项", fails);
     return fails == 0 ? 0 : 1;
