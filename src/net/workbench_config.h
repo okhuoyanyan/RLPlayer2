@@ -89,7 +89,7 @@ inline std::string mode(const PlayParams& p, const rta::dsp::PeqSettings& peq) {
     if (p.directSdm && !raw_dsd_processing(p, &peq).empty()) return "custom";
     bool trim = false;
     for (double value : p.trim) trim |= value != 0.0;
-    if ((p.rate.empty() || p.rate == "src") && p.filter.empty() && p.filterNx.empty() &&
+    if ((p.rate.empty() || p.rate == "src") && (p.filter.empty() || p.filter == "direct") && p.filterNx.empty() &&
         p.shaper == "none" && p.eqFile.empty() && p.convIr.empty() && !p.loudness &&
         !p.isp && !p.cleanup && !p.crossfeed && p.dacBits==0 && !p.roomCorrAuto && p.rgMode == "off" && !trim && peq.bypass &&
         (p.dsd == 0 || p.directSdm))
@@ -227,7 +227,7 @@ inline bool validate_fields(const Values& patch, std::string& why) {
             if ((key=="dsd"||key=="bits"||key=="dacbits"||key=="channels"||key=="buffer"||key=="taps"||key=="modorder"||key=="ahmbits") && n!=std::floor(n)) {why="参数须为整数："+key;return false;}
             if(key=="dacbits" && n!=0 && n<8){why="DAC 有效位深须为自动 0 或 8～32 bit";return false;}
         }
-        if ((key=="filter"||key=="filterNx"||key=="sdmfilt"||key=="sdmfiltnx") && !value.empty() && value!="auto" && !rta::dsp::find_preset(value)) {why="未找到滤波器："+value;return false;}
+        if ((key=="filter"||key=="filterNx"||key=="sdmfilt"||key=="sdmfiltnx") && !value.empty() && value!="auto" && value!="direct" && !rta::dsp::find_preset(value)) {why="未找到滤波器："+value;return false;}
         if (key=="shaper" && value!="none" && std::string("|auto|none|NS1|NS4|NS5|NS9|LNS15|RPDF|TPDF|Gauss1|shaped|Shaped|").find('|'+value+'|')==std::string::npos) {why="未找到抖动整形器："+value;return false;}
         if (key=="rate" && value!="src" && value!="max" && value!="follow") {
             double n=0;if(!parse_num_strict(value,n)||!rta::audio::audio_finite(n)||n!=std::floor(n)||n<8000||n>49152000){why="输出采样率无效";return false;}

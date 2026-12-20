@@ -2097,7 +2097,7 @@ static bool direct_sdm_eligible(const PlayParams& p, const DsdInfo& info, std::s
     //（native_dsd_precheck + play_one_native_dsd），走不到这里；这里只管 DoP 直通。
     if (p.dsd < 64) { why = "输出不是 DSD：把 SDM 页的比特率选成 DSD64/128/256（DoP）"; return false; }
     const uint32_t base = (info.rate % 48000u == 0) ? 48000u : 44100u;
-    const uint32_t target = rta::dsp::dsd_rate(p.dsd, base);
+    const uint32_t target = (p.sdmFilter == "direct") ? info.rate : rta::dsp::dsd_rate(p.dsd, base);
     const auto proc = raw_dsd_processing(p);
     bool anyProc = !proc.empty();
     if (p.outChannels > 0 && p.outChannels != info.channels) anyProc = true;   // 声道数变化也是处理
@@ -2111,7 +2111,7 @@ static bool raw_dsd_pending(const PlayParams& p) {
     if (p.backend == "upnp" || p.backend == "wasapi-shared") return false;
     if (p.volume != 0.0 || !raw_dsd_processing(p).empty()) return false;
     const auto ext = rta::audio::lowerExt(p.file);
-    return (ext == ".dsf" || ext == ".dff") && (p.dsdNative || (p.directSdm && p.dsd >= 64));
+    return (ext == ".dsf" || ext == ".dff") && (p.dsdNative || ((p.directSdm || p.sdmFilter == "direct") && p.dsd >= 64));
 }
 
 // Lock order for HTTP owners is sessionMx -> mtx. The playback thread only
@@ -2617,7 +2617,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
         std::string dsdRateConvNote;
         std::string convertedModFamily;
         int convertedModOrder = 0;
-        if (p.dsd >= 64) {
+        if (p.dsd >= 64 && p.sdmFilter != "direct") {
             const uint32_t base0 = (src.rate % 48000u == 0) ? 48000u : 44100u;
             const uint32_t want0 = rta::dsp::dsd_rate(p.dsd, base0);
             if (want0 != src.rate) {
@@ -2685,7 +2685,7 @@ static bool play_one_native_dsd(const std::string& file, const PlayParams& p) {
         // "这台设备做不到什么、替代路径是什么"，而不是只丢一句"设置成跟随源"。
         // ⚠️ DSD→DSD 速率转换归 **DSD 调制专线**（AGENTS.md §8.6），这里只负责把限制讲明白。
         std::string rateWhy;
-        if (p.dsd >= 64) {
+        if (p.dsd >= 64 && p.sdmFilter != "direct") {
             const uint32_t base = (srcRate % 48000u == 0) ? 48000u : 44100u;
             const uint32_t want = rta::dsp::dsd_rate(p.dsd, base);
             if (want != srcRate) {
@@ -4056,7 +4056,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
     // 不满足条件时把原因带到信号链里（不能只写 ps.info —— 紧接着 read_any 会覆盖它）
     std::string directNote;
     std::string bitNote;   // HF-01：位深回退说明（进信号链 JSON，PLAY 日志随之带出）
-    if (p.directSdm) {
+    if (p.directSdm || p.sdmFilter == "direct") {
         const std::string ext = lowerExt(file);
         if (ext == ".dsf" || ext == ".dff") {
             try {
@@ -4497,7 +4497,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // 只削峰值、不动动态；安静曲目不衰减。不做这一步，任何接近 0 dBFS 的曲目
         // 只要选了 DSD 输出，播到第一个大动态就会"突然变噪音"。
         double modHeadroomDb = 0.0;
-        if (p.dsd >= 64) {
+        if (p.dsd >= 64 && p.sdmFilter != "direct") {
             double peak = std::max(std::max(srcPeak, ispPeak), 1e-9);
             // 流式文件的峰值只扫了开头 isp_prescan_sec 秒：若后面出现更大的峰值而余量按前面算，
             // 1-bit 调制器会过载锁死（0.70 起环路锁死，见 dsd_integrator/modulator 注释）。
@@ -4775,7 +4775,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // 44.1/48k 用陡一点的，>=88.2k 用短一点的，避免过度处理）
         // DSD 输出时优先用 SDM 页那一组滤波器（与 PCM 独立）；没选就沿用 PCM 的
         std::string fname;
-        if (p.dsd >= 64) {
+        if (p.dsd >= 64 && p.sdmFilter != "direct") {
             fname = (in.rate >= 88200)
                 ? (!p.sdmFilterNx.empty() ? p.sdmFilterNx : (!p.filterNx.empty() ? p.filterNx : p.sdmFilter))
                 : (!p.sdmFilter.empty() ? p.sdmFilter : p.filter);
@@ -4785,6 +4785,7 @@ static bool play_one_impl(const std::string& file, const PlayParams& requested, 
         // ★ 2026-10-31（规格 §7.4 L1）："auto" 由服务端解析成 §7.3 的自动预设。
         //   放在这里而不是前端：DSD 页、Nx 页、CLI 三条路径共用同一份解析，
         //   避免「前端把 auto 解析成 A，后端 CLI 解析成 B」这种分裂。
+        if (fname == "direct") fname.clear();
         if (rta::dsp::is_auto_preset(fname)) fname = rta::dsp::auto_preset_name();
         if (!fname.empty()) {
             const auto* fp = rta::dsp::find_preset(fname, in.rate >= 88200);

@@ -36,7 +36,7 @@ function rlStudioOption(value,label){return '<option value="'+esc(value)+'">'+es
 function rlStudioField(id,label,options,wide,key){return '<label class="digitalField'+(wide?' wide':'')+'"><span>'+esc(t(label))+'</span><select id="'+id+'"'+(key?' data-studio-key="'+key+'"':'')+'>'+options+'</select></label>';}
 // 2026-11-12：DSD 调制模块也把 SDM Oversampling 1x/Nx 放到外面 —— 与 PCM 滤波的 1x/Nx 同构，
 // 不再只藏在「高级」对话框里。留空 = 跟随 PCM 同名滤波。
-function rlStudioSdmFilterOptions(sourceId,label){var src=D(sourceId);return '<option value="">'+esc(t(label))+'</option>'+(src?src.innerHTML:'');}
+function rlStudioSdmFilterOptions(sourceId,label){var src=D(sourceId),extra=sourceId==='sFilt'?'<option value="direct">'+esc(t('原音直通'))+'</option>':'';return '<option value="">'+esc(t(label))+'</option>'+extra+(src?src.innerHTML:'');}
 var RL_STUDIO_ADVANCED={
  pcm:[
   {title:'滤波器覆盖',hint:'仅在需要覆盖所选滤波器默认设计时调整',fields:[
@@ -148,6 +148,20 @@ function rlStudioEdit(e){if(RL_STUDIO.switching)return;var field=e.target,key=fi
  if(field.type==='number'&&(!field.checkValidity()||!Number.isFinite(Number(value)))){rlStudioSay('请输入范围内的有效数值',true);return;}
  if(key==='outputMode'||key==='dsdRate'){var mode=D('rlStudioOutputMode').value;RL_STUDIO.draft.dsd=mode==='pcm'?'0':D('rlStudioDsdRate').value;RL_STUDIO.draft.dsdnative=mode==='native'?'1':'0';}
  else if(key==='backend'){RL_STUDIO.draft.backend=value;RL_STUDIO.draft.device='';rlStudioRefreshRouteDevices(value,'');}
+ else if(key==='filter'&&value==='direct'){
+  RL_STUDIO.draft.filter='direct';RL_STUDIO.draft.filterNx='';RL_STUDIO.draft.rate='src';RL_STUDIO.draft.shaper='none';
+  if(D('rlStudioFilterNx'))D('rlStudioFilterNx').value='';
+  if(D('rlStudioPcmRate'))D('rlStudioPcmRate').value='src';
+  if(D('rlStudioShaper'))D('rlStudioShaper').value='none';
+ }
+ else if(key==='sdmfilt'&&value==='direct'){
+  RL_STUDIO.draft.sdmfilt='direct';RL_STUDIO.draft.sdmfiltnx='';RL_STUDIO.draft.directsdm='1';
+  if(D('rlStudioSdmFilterNx'))D('rlStudioSdmFilterNx').value='';
+ }
+ else if(key==='rate'&&value!=='src'&&D('rlStudioFilter1')&&D('rlStudioFilter1').value==='direct'){
+  RL_STUDIO.draft.rate=value;RL_STUDIO.draft.filter='';
+  D('rlStudioFilter1').value='';
+ }
  else RL_STUDIO.draft[key]=value;
  RL_STUDIO.editVersion++;rlStudioOutputVisibility();if(key.indexOf('cleanup')===0)rlStudioSync();rlStudioSay('正在自动保存…');clearTimeout(RL_STUDIO.timer);RL_STUDIO.timer=setTimeout(function(){rlStudioFlush().catch(function(){});},field.type==='number'||field.type==='text'?450:150);
 }
@@ -348,8 +362,9 @@ function rlStudioSyncOptions(){[['rlStudioFilter1','sFilt',''],['rlStudioFilterN
   // 看起来像没配置。这里补一个 value="" 的「自动（推荐）」，与后端语义一致。
  var html=source.innerHTML;
  if(p[0]==='rlStudioFilter1'&&html.indexOf('value=""')<0)html='<option value="">'+esc(t('自动（推荐）'))+'</option>'+html;
+ if(p[0]==='rlStudioFilter1'&&html.indexOf('value="direct"')<0)html=html.replace('</option>','</option><option value="direct">'+esc(t('原音直通'))+'</option>');
  if(target.rlSource===html)return;var value=target.value;target.innerHTML=html;target.rlSource=html;if(Array.from(target.options).some(function(o){return o.value===value;}))target.value=value;
-});[['rlStudioSdmFilter1','sFilt','跟随 PCM 1x'],['rlStudioSdmFilterNx','sFiltNx','跟随 PCM Nx']].forEach(function(p){var target=D(p[0]),source=D(p[1]);if(!target||!source)return;var html='<option value="">'+esc(t(p[2]))+'</option>'+source.innerHTML;if(target.rlSource===html)return;var value=target.value;target.innerHTML=html;target.rlSource=html;target.value=value;});}
+});[['rlStudioSdmFilter1','sFilt','跟随 PCM 1x'],['rlStudioSdmFilterNx','sFiltNx','跟随 PCM Nx']].forEach(function(p){var target=D(p[0]),source=D(p[1]);if(!target||!source)return;var extra=p[0]==='rlStudioSdmFilter1'?'<option value="direct">'+esc(t('原音直通'))+'</option>':'';var html='<option value="">'+esc(t(p[2]))+'</option>'+extra+source.innerHTML;if(target.rlSource===html)return;var value=target.value;target.innerHTML=html;target.rlSource=html;target.value=value;});}
 function rlStudioSync(){
  var studio=D('rlStudio');if(!studio||rlMode!=='pro')return;rlStudioSyncOptions();var state=rlStudioCurrent(),settings=state&&state.settings,busy=RL_STUDIO.pending||rlConsole.busy||rlCompare.saving,ready=!!(settings&&PLAYBACK_SETTINGS.ready&&rlCompare.activeId);
  var wantBackend=(Object.hasOwn(RL_STUDIO.draft,'backend')?RL_STUDIO.draft.backend:Object.hasOwn(RL_STUDIO.inflight,'backend')?RL_STUDIO.inflight.backend:(settings&&settings.backend))||(typeof ADV!=='undefined'&&ADV.backend)||'wasapi';
@@ -360,7 +375,7 @@ function rlStudioSync(){
  var raw=D('rlStudioRawVolumeNotice');raw.hidden=!(typeof isRawVolumeLocked==='function'&&isRawVolumeLocked());if(!raw.hidden&&typeof rawVolumeMessage==='function')raw.textContent=rawVolumeMessage();rlStudioOutputVisibility();rlStudioPaintCompare();rlStudioQuickEq();if(typeof rlEqSync==='function')rlEqSync(state,busy);if(D('rlStudioAdvancedState'))rlSetText('rlStudioAdvancedState',t(busy?'应用中…':'已自动保存'));if(RL_STUDIO.tab==='ab')rlStudioWave();if(typeof rlRefreshShaperGuidance==='function')rlRefreshShaperGuidance();
 }
 function rlStudioOutputVisibility(){var mode=D('rlStudioOutputMode');if(!mode)return;var pcm=mode.value==='pcm';D('rlStudioDsdRate').closest('label').hidden=pcm;D('rlStudioPcmRate').closest('label').hidden=!pcm;}
-function rlStudioSlotSummary(slot){var s=slot&&slot.settings;if(!s)return t('正在读取…');var level=Number(String(s.dsd||'0').replace(/^(nat|dop)/,''))||0;var route=s.backend?rlStudioBackendLabel(s.backend)+(s.device?' · '+rlStudioRouteName(s.device):''):'';return [route,level?'DSD'+level:s.rate==='src'?t('源采样率'):s.rate==='max'?t('自动采样率'):s.rate+' Hz',s.filter||t('原始滤波')].filter(Boolean).join(' · ');}
+function rlStudioSlotSummary(slot){var s=slot&&slot.settings;if(!s)return t('正在读取…');var level=Number(String(s.dsd||'0').replace(/^(nat|dop)/,''))||0;var route=s.backend?rlStudioBackendLabel(s.backend)+(s.device?' · '+rlStudioRouteName(s.device):''):'';var filtLabel=level?(s.sdmfilt==='direct'?t('原音直通'):(s.sdmfilt||s.filter||t('原始滤波'))):(s.filter==='direct'?t('原音直通'):(s.filter||t('原始滤波')));return [route,level?(s.sdmfilt==='direct'?t('DSD 直通'):'DSD'+level):s.rate==='src'?t('源采样率'):s.rate==='max'?t('自动采样率'):s.rate+' Hz',filtLabel].filter(Boolean).join(' · ');}
 // 2026-11-15（用户报「A–D 四个预设名字还是中文」）：A–D 的名字是**用户数据**
 //   （存在 rlplayer-workbench-profiles.json 里，双击可改名），默认就是 A/B/C/D，
 //   原则上不翻译 —— 跟专辑名、艺人名一样。但旧版本把四组默认名播种成了

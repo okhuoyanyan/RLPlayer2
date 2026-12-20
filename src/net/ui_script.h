@@ -9475,6 +9475,24 @@ function rlFpEnsureStyle() {
 function rlFpPreview(name) {
   var host = D('rlFpDetail');
   if (!host) return;
+  if (name === 'direct') {
+    var isSdm = !!(RL_FP.sel && (RL_FP.sel.id === 'rlStudioSdmFilter1' || RL_FP.sel.id === 'sp_sdmo1'));
+    var cells = isSdm
+      ? [['输出位率', '跟随源 DSD'], ['PCM 转换', '跳过'], ['SDM 重调制', '关闭'], ['直通方式', 'DirectSDM / Native']]
+      : [['输出采样率', '跟随源文件'], ['重采样', '关闭（1:1）'], ['滤波插值', '跳过'], ['抖动 / 整形', '无抖动（仅取整）']];
+    host.innerHTML =
+      '<div class=rlFbDetailHead><h3>' + esc(t('原音直通')) + '</h3><div class=rlFbBadges>' +
+      (isSdm ? '<span>DirectSDM</span><span>Native 1-bit</span><span>' + esc(t('不升频')) + '</span>'
+             : '<span>Bit-Perfect</span><span>' + esc(t('不重采样')) + '</span><span>' + esc(t('无滤波插值')) + '</span>') +
+      '</div></div>' +
+      '<div class=rlFbGrid>' + cells.map(function (c) {
+        return '<div class=rlFbCell><span>' + esc(t(c[0])) + '</span><b>' + esc(t(c[1])) + '</b></div>';
+      }).join('') + '</div>' +
+      '<p class=rlFbNote>' + esc(t(isSdm
+        ? '自动开启 DirectSDM：当输出为 DSD（DoP / Native）、曲目为 DSD 源（.dsf / .dff）且音量为 0 dB、无 EQ/卷积/声道改动时，按源 DSD 位率 1-bit 逐位直通，不再升频重调制；播 PCM 音源时自动退回自动滤波调制。'
+        : '选中后自动将 PCM 采样率设为「源采样率（直通）」、PCM 抖动设为「无抖动（仅取整）」并清空 Nx 覆盖；搭配独占后端、0 dB 音量与关闭 EQ/IR 即可实现端到端逐位直通。')) + '</p>';
+    return;
+  }
   // 空值 = “自动（推荐）”：/api/filter/detail 的 auto 条目会解析到真实预设。
   var key = name || 'auto';
   var it = RL_FB.cache[key];

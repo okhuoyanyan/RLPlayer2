@@ -2,8 +2,8 @@
 import os
 from PIL import Image
 
-src = r"D:\RTA-hqplayer\09-origami-ribbon.png"
-res = r"D:\RTA-hqplayer\res"
+src = r"D:\RLWEB\RL-Icons\RLP\RLP-1024.png"
+res = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "res")
 img = Image.open(src).convert("RGBA")
 print("source:", img.size, img.mode)
 
