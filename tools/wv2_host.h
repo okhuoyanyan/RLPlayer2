@@ -463,7 +463,7 @@ inline RuntimeInfo system_runtime() {
     }
     if (ri.found) return ri;
 
-    const wchar_t* bases[] = {L"ProgramFiles(x86)", L"ProgramW6432", L"ProgramFiles"};
+    const wchar_t* bases[] = {L"ProgramFiles(x86)", L"ProgramW6432", L"ProgramFiles", L"LOCALAPPDATA"};
     Version best;
     for (const wchar_t* b : bases) {
         const std::wstring base = env_var(b);

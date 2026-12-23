@@ -99,6 +99,38 @@ foreach ($name in $files) {
         $subOk = ([double]$sub -le 6.1)
     }
 
+    # Go's runtime does not contain Microsoft's static CRT feature dispatcher.
+    # This policy is restricted to the exact Windows 11 cloud component from
+    # the verified 3.6.24 full package. No other .dll inherits it.
+    if ($Recursive -and $name -eq 'rlcloud.dll' -and
+        (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -eq '4F831995BDE11868C4283258992818F4FEF15D06C02DA0C37EFA20C740106768') {
+        $ErrorActionPreference='Stop'
+        $goInfo = (& go version -m $f | Out-String)
+        $ok = ($LASTEXITCODE -eq 0 -and $goInfo -match 'GOAMD64=v1\b' -and
+            $goInfo -match 'GOOS=windows\b' -and $goInfo -match 'GOARCH=amd64\b' -and
+            $goInfo -match 'buildmode=c-shared\b' -and $goInfo -match 'github.com/OpenListTeam/OpenList/v4/rlcloud\b' -and
+            $hdrExit -eq 0 -and $impExit -eq 0 -and $hdr -match 'IMAGE_FILE_MACHINE_AMD64' -and
+            $dlls -contains 'KERNEL32.dll' -and
+            @($dlls | Where-Object {$_ -notmatch '^(KERNEL32\.dll|api-ms-win-crt-(stdio|runtime|heap|private)-l1-1-0\.dll)$'}).Count -eq 0)
+        & python -B (Join-Path $here 'build_cloudcore.py') --verify-dll $f
+        $ok = $ok -and ($LASTEXITCODE -eq 0)
+        $rows += [pscustomobject]@{File=$name;Result=$(if($ok){'PINNED_GO_WINDOWS11'}else{'FAIL'});Detail="Hash pinned, GOAMD64=v1, API exports and OpenList checked; uses Windows UCRT, no legacy OS claim; imports=$($dlls -join ',')"}
+        continue
+    }
+    # Managed IL is not x86 machine code. Parse the image without executing it.
+    if ($Recursive -and $name -eq 'RLPlayerEQ.exe') {
+        $ErrorActionPreference='Stop'
+        $assembly=[Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($f))
+        $kind=[Reflection.PortableExecutableKinds]0
+        $machine=[Reflection.ImageFileMachine]::I386
+        $assembly.ManifestModule.GetPEKind([ref]$kind,[ref]$machine)
+        $ok = ($hdrExit -eq 0 -and $impExit -eq 0 -and $subOk -and $hdr -match 'IMAGE_FILE_MACHINE_I386' -and
+            $kind -eq [Reflection.PortableExecutableKinds]::ILOnly -and $assembly.GetName().Name -eq 'RLPlayerEQ' -and
+            $assembly.GetName().Version.ToString() -eq [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Dir 'RLPlayer.exe')).FileVersion -and
+            @($dlls).Count -eq 1 -and $dlls -contains 'mscoree.dll' -and $imp -match '_CorExeMain')
+        $rows += [pscustomobject]@{File=$name;Result=$(if($ok){'PASS_MANAGED_IL'}else{'FAIL'});Detail="CLR format=$kind, imports=$($dlls -join ','), version=$($assembly.GetName().Version)"}
+        continue
+    }
     # The opt-in Windows 11 x64 receiver carries an independently hashed
     # CPython runtime. Its bootloader and _internal files do not claim
     # Win7 compatibility; all other application binaries use the normal gate.

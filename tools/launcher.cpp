@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "wv2_host.h"
+#include "wv2_bootstrap.h"
 #include "platform/cloud_official_window.h"
 #include "platform/desktop_lyrics.h"
 #include "platform/host_msg.h"     // 261024-02 #2：postMessage 协议解析 + 外链协议白名单（可单测）
@@ -1286,7 +1287,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static bool open_webview_window(int port) {
+static bool open_webview_window_once(int port) {
     if (g_exiting) return false;
     static const wchar_t* kClass = L"RLPlayerMain";
     // 主题必须在【注册窗口类之前】读出来：类背景刷要直接是主题色（兜底二的最后一层，
@@ -1526,6 +1527,39 @@ static bool open_webview_window(int port) {
     return true;
 }
 
+static bool open_webview_window(int port) {
+    if (open_webview_window_once(port)) return true;
+    if (g_exiting) return false;
+
+    const auto sel = rta::wv2::env_mode();
+    if (sel.mode == L"bundled" || rta::wv2_bootstrap::no_autoinstall_env()) {
+        return false;
+    }
+    const auto bun = rta::wv2::bundled_runtime(exe_dir());
+    if (bun.found && rta::wv2::system_runtime().found) {
+        return false;
+    }
+
+    logf(L"未检测到可用内置 WebView2 运行时，尝试自动从官方通道拉取安装");
+    std::wstring summary;
+    const bool installed = rta::wv2_bootstrap::ensure_runtime(
+        exe_dir(), theme_is_dark(), [](const std::wstring& line) { logf(L"%s", line.c_str()); },
+        &g_exiting, summary);
+    if (g_exiting) return false;
+    if (installed) {
+        logf(L"WebView2 官方拉取安装完成（%s），重试打开内置界面", summary.c_str());
+        if (open_webview_window_once(port)) return true;
+    } else {
+        logf(L"WebView2 自动拉取未完成（%s），退回浏览器模式", summary.c_str());
+        std::wstring tip = L"未检测到微软 WebView2 界面组件，且自动下载未能完成：\n" + summary +
+                           L"\n\n接下来将临时用浏览器为您打开 RLPlayer。\n"
+                           L"如需恢复原生桌面窗口，请访问微软官方链接安装 WebView2 运行时：\n"
+                           L"https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+        MessageBoxW(nullptr, tip.c_str(), kAppName, MB_ICONINFORMATION | MB_OK);
+    }
+    return false;
+}
+
 // 2026-10-24（满幅后的配套）：WebView2 铺满客户区后，鼠标打在边缘命中的是它的子窗口，
 // 子窗口默认把 WM_NCHITTEST 吃掉 → 父窗口拿不到 HTLEFT/HTTOP，窗口就拖不动大小了。
 // 给每个 WebView2 子窗口挂 subclass：接近窗口边框时返回 HTTRANSPARENT，把命中测试交还父窗口；
@@ -1754,12 +1788,17 @@ static bool parse_minimized_arg() {
     return cl.find(L"--minimized") != std::wstring::npos || cl.find(L"--tray") != std::wstring::npos;
 }
 
+#include "launcher_eq_protocol.h"
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
+    int eqStatus = 0;
+    if (rta::eq_protocol::dispatch(eqStatus)) return eqStatus;
     // ★ 必须在任何窗口/WebView2 创建之前：决定进程的 DPI 感知级别。
     // 漏了它，Windows 会把整个窗口按 96 DPI 位图拉伸（界面发糊，见 enable_high_dpi 的注）。
     enable_high_dpi();
     rta::crash::install();    // 崩溃转储（1.0.5）：dump 落 exe 目录 dumps\，filter 先写日志
     logf(L"=== wWinMain 进入 ===");
+    if (eqStatus) logf(L"rlplayer:// 协议注册跳过或失败，Windows 错误码 %d", eqStatus);
     // 调试开关（默认关闭）：必须在建 WebView2 之前设好，见 parse_debug_port_arg 注
     {
         int dbgPort = 0;

@@ -1,4 +1,4 @@
-RLPlayer 3.6.23 corresponding-source snapshot
+RLPlayer 3.6.25 corresponding-source snapshot
 
 This is a snapshot of the actual working source, including uncommitted changes.
 The immutable SHA256 list identifies every delivered file. Existing LICENSE and
@@ -24,6 +24,10 @@ python -m pip install --target .source-audit-deps -r tools/requirements-audit.tx
 $deps = (Resolve-Path -LiteralPath .source-audit-deps).Path
 cmake -G Ninja -S . -B build-source -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe" -DCMAKE_RC_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/llvm-rc.exe" "-DRTA_CERTIFICATE_PYTHON_PATH=$deps"
 cmake --build build-source --parallel 2
+
+The Windows EQ protocol importer requires the .NET SDK and .NET Framework 4.8.
+From the extracted source folder run in PowerShell:
+dotnet msbuild tools\RlpProtocol\Build.proj "-p:OutDir=$PWD\build-source"
 
 GPU kernels and a self-contained distribution additionally require the vendor
 SDKs and external dependencies documented in tools/build_gpu*.ps1,

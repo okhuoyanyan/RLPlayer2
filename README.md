@@ -1,12 +1,12 @@
-# RLPlayer 3.6.23
+# RLPlayer 3.6.25
 
 **免费、开源的 Windows 本地高保真音乐播放器。**
 
 聆听模式把复杂设置收起来，让你专心选音乐；专业模式把输出、升频、滤波、DSD、均衡与实际信号路径放进数字音乐台。支持本地无损/DSD、离线高码率格式转换、OpenList 网盘直连、原生透明桌面歌词、CD、局域网/手机协同与便携投放接收。
 
-[获取 Windows 3.6.23 完整包](https://github.com/okhuoyanyan/RLPlayer2/releases/tag/v3.6.23) · [官方网站](https://rlplayer.rainlain.com/) · [使用说明](https://rlplayer.rainlain.com/manual.html) · [技术细节](https://rlplayer.rainlain.com/features.html) · [实测数据](https://rlplayer.rainlain.com/measurements.html)
+[获取 Windows 3.6.25 完整包](https://github.com/okhuoyanyan/RLPlayer2/releases/tag/v3.6.25) · [官方网站](https://rlplayer.rainlain.com/) · [使用说明](https://rlplayer.rainlain.com/manual.html) · [技术细节](https://rlplayer.rainlain.com/features.html) · [实测数据](https://rlplayer.rainlain.com/measurements.html)
 
-![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6) ![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue) ![Version 3.6.23](https://img.shields.io/badge/version-3.6.23-green)
+![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6) ![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue) ![Version 3.6.25](https://img.shields.io/badge/version-3.6.25-green)
 
 ## 先听音乐，也能掌控每一环
 
@@ -41,7 +41,20 @@
 
 官网展示图片保留既有素材，来源与 SHA256 见 [图片来源清单](docs/images/homepage/provenance.json)。
 
-## 近期主要更新（3.5.x → 3.6.23）
+## 从耳机报告导入 EQ
+
+1. 在 Windows 上完整解压 [RLPlayer 3.6.25](https://github.com/okhuoyanyan/RLPlayer2/releases/tag/v3.6.25)，先启动一次 `RLPlayer.exe`。播放器会为当前用户注册 `rlplayer://` 链接。保留旁边的 `RLPlayerEQ.exe`。
+2. 用浏览器打开 [RLA 1.1.1](https://github.com/okhuoyanyan/RLA/releases/tag/v1.1.1) 或更新版本生成的 HTML 检测报告，滚到最下面，选择一条拟合曲线。浏览器询问时，核对来源后允许打开 RLPlayer。接收方无需安装 RLA。
+3. 在导入窗口核对预设名称和前置增益，选择 16 个 EQ 槽位中的一个。替换已有预设前会再次确认。保存后在播放器的「加载 EQ」里选择该预设即可试听。
+
+导入只写入所选槽位，当前 A–D 配置组保持不变。若网站过滤了自定义链接，请用浏览器打开原始 HTML 文件，或让发送者从 RLA 导出独立的 EQ 导入 EXE。请仅运行来源可信的程序。
+
+如需移除关联，在注册它的播放器目录打开 PowerShell，执行 `.\RLPlayer.exe --unregister-eq-protocol`。移动播放器后，启动新目录中的 `RLPlayer.exe` 可重新注册。
+
+## 近期主要更新（3.5.x → 3.6.25）
+
+- **3.6.25 新增网页 EQ 导入**。报告链接携带预设名和 EQ 参数，先由播放器校验，再由用户选槽确认。写入后读回核对。
+- **3.6.24 新增单独保存 EQ**。第三方工具可以只保存指定槽位，无需切换正在使用的配置组。播放器界面改用系统 WebView2，减少下载体积。
 
 - **3.6.23：数字音乐台界面清理、A–B 多段落书签与滤波器详情面板重排**
   - **专业模式侧栏对齐**：移除专业模式左侧木纹竖条并统一 `.side` 内边距，消除切模式时的按钮横向位移。
@@ -61,30 +74,15 @@
 - **3.6.17：聆听室 DAC 热插拔刷新、数字音乐台重构与四组独立音量**：打开「输出」卡自动强制枚举设备；「输出规格」直出后端/设备，`采样率族策略` 收入三级 `高级` 弹窗；A–D 四组各自记忆音量与简化旋钮；修复拖入队列遮罩卡死问题。
 - **3.6.15–3.6.16 与核心能力**：内置 OpenList 4.2.10 云存储内核（`rlcloud.dll`）、随包便携接收器 `CastReceiver`、GPU 按需探测与 CPU 基频锁频、暂停状态直接拖动进度条以及本地 DSF 的 UPnP 供源兼容修复。
 
-### 验证概况与适用范围
-
-- `3.6.23` 最终修改与重新编译后，通过 21 项 CTest 核心回归测试（覆盖数字音乐台与 A–B 书签 `digital_console335`、播放页双模式与封面 `queue_covers_and_np_modes`、`cover_refresh_ui`、`cover_sources`、宿主消息 `host_msg`、元数据解析/搜刮/AI/歌词与多语言等），并在真实 `rtaweb.exe` + 无头 Edge 下完成实时 DOM 布局/对比度/零溢出核验，以及在仅含 `System32` 的 `PATH` 隔离环境下完成包内运行库与解码器冒烟（同时保留既有的 `audio_convert` / `offline_preset_and_convert` 与更新链路全量测试基线），并经过用户本机实测通过。
-- **版本适用说明**：`3.6.23` 基于经过审计的 `3.5.10` 独立运行时基线增量打包（继承经过校验的 GPU 核、FFmpeg 精简版、Pinned WebView2 Runtime 与 `CastReceiver`，替换当前编译的 `RLPlayer.exe`、`rtaweb.exe`、`rlcloud.dll` 与完整源码快照）；硬件实听、NVIDIA 实卡与特定老旧驱动差异仍受既知边界约束。
-
 ## 下载与升级
 
-系统：**Windows 10 / Windows 11，x64**。GPU 为可选加速；显卡和音频设备仍需各自的厂商驱动。解压后的程序与内置运行时约 1.4 GB，缓存和音乐文件另计。
+适用于 **Windows 10 / 11 x64**。播放器使用系统 WebView2，链接导入助手使用 .NET Framework 4.8。若系统 WebView2 缺失或无法启动，播放器可能联网下载并安装经微软签名校验的运行时。压缩包保留 FFmpeg、GPU 组件、网盘和投放工具。
 
-1. 从 [3.6.23 发布页](https://github.com/okhuoyanyan/RLPlayer2/releases/tag/v3.6.23) 下载 `RLPlayer-3.6.23-win64.zip`（**3.6.17–3.6.22 用户**可直接在程序内「设置 → 关于与更新」通过官方更新服务器一键增量升级）。
-2. 解压到普通、可写目录，例如 `D:\RLPlayer`。
-3. 双击 `RLPlayer.exe`，选择音乐文件夹、网盘来源与输出设备。
-4. 在聆听模式选择听音风格，或进入专业模式使用数字音乐台。
+1. 下载 [RLPlayer-3.6.25-win64.zip](https://github.com/okhuoyanyan/RLPlayer2/releases/download/v3.6.25/RLPlayer-3.6.25-win64.zip)，核对发布页的 `SHA256SUMS.txt`。源码包供开发者使用。
+2. 初次使用请解压到普通、可写的目录。升级时先退出旧版，备份个人配置和曲库资料，再完整解压，保留各子目录。
+3. 启动 `RLPlayer.exe`，选好音乐文件夹和输出设备。网页导入需要先运行新版一次。
 
-> **重要升级提示（更新签名密钥轮换）**：自 **3.6.17** 起，Windows 签名更新密钥轮换为 `rlplayer-win-e0262fa08ad9e8be`。**3.6.16 及更早版本无法直接通过应用内自动更新验证新清单**，请先从发布页或官网手动下载完整包解压覆盖一次（可预先备份个人 `.conf`/`.txt`/`.json` 配置）；**3.6.17 及以上版本可正常通过自有服务器签名增量自动更新至 3.6.23**。
-
-| 文件 | 字节数 | SHA256 |
-|---|---:|---|
-| `RLPlayer-3.6.23-win64.zip` | 528,817,429 | `9ccb33b3f2fbf1d699da6560705472d6eb8110429a77860574bec44440290efe` |
-| `RLPlayer-3.6.23-source.zip` | 32,037,908 | `441591c21259ffcc7bc2093735abafc99ba1ba3f270e0e51c0557771935e96cc1` |
-
-发布页同步提供 `SHA256SUMS.txt`；`RLPlayer-3.6.23-source.zip` 包含 2,016 项源码与清单条目（对应源码快照记录见 [docs/release-3.6.23-source.json](docs/release-3.6.23-source.json)）。
-
-国内访问 GitHub 较慢时，可从 [官网下载页](https://rlplayer.rainlain.com/download.html) 获取下载入口。
+本页提供 GitHub 完整包的手动升级方式。应用内更新和其他下载站点的版本以各自实际显示为准。
 
 ## 已知边界
 
@@ -105,13 +103,14 @@
 
 ## 开发与构建
 
-这是 Windows 主线；macOS 项目独立维护。构建需要 Windows SDK、MSVC 工具链环境、Clang C/C++（`C`/`CXX`）、CMake、Ninja、Python 3.13，以及构建 `rlcloud.dll` 所需的 Go 与 x64 MinGW C 工具链。
+这是 Windows 主线，macOS 项目独立维护。编译网页导入助手还需要 .NET SDK 和 Windows .NET Framework 4.8 程序集。构建需要 Windows SDK、MSVC 工具链环境、Clang C/C++（`C`/`CXX`）、CMake、Ninja、Python 3.13，以及构建 `rlcloud.dll` 所需的 Go 与 x64 MinGW C 工具链。
 
 ```powershell
 python -m pip install --target .source-audit-deps -r tools/requirements-audit.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 $auditDeps = (Resolve-Path -LiteralPath '.source-audit-deps').Path
 python tools/configure_windows.py -B build-source -D CMAKE_BUILD_TYPE=Release -D CMAKE_CXX_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe" -D CMAKE_C_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/clang.exe" -D CMAKE_RC_COMPILER="C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe" -D "RTA_CERTIFICATE_PYTHON_PATH=$auditDeps"
 cmake --build build-source --parallel 4
+dotnet msbuild tools/RlpProtocol/Build.proj "-p:OutDir=$((Resolve-Path -LiteralPath build-source).Path)"
 ```
 
 测试与打包请使用项目内安全入口（避免写入系统根临时目录并遵守无可听音频保护）：[安全门禁脚本](tools/run_safe_ctest.ps1)、[打包脚本](tools/make_dist.ps1)（支持 `-DevelopmentCandidate` 基于已审计基线增量重装）。

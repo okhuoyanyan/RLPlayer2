@@ -280,7 +280,10 @@ inline std::string eqpresets_request(const std::string& body) {
     std::unique_lock<std::mutex> session(g_ps.sessionMx);
     if(!ensure_profiles_locked())return error(500,g_profiles.loadError);
     const auto action=f["action"];
-    if(f.count("slotId")&&f["slotId"]!=std::string(1,char('A'+g_profiles.active)))return error(409,"当前配置组已改变，请刷新后重试");
+    const bool hasApply=f.count("apply")>0;
+    if(action=="save"&&hasApply&&f["apply"]!="0"&&f["apply"]!="1"&&f["apply"]!="false"&&f["apply"]!="true")return error(400,"apply必须为0或1");
+    const bool storeOnly=(action=="save"&&hasApply&&(f["apply"]=="0"||f["apply"]=="false"))||action=="store";
+    if(!storeOnly&&f.count("slotId")&&f["slotId"]!=std::string(1,char('A'+g_profiles.active)))return error(409,"当前配置组已改变，请刷新后重试");
     int id=eq_id(f["id"]);
     if(action=="import"&&f["id"].empty())for(int i=0;i<16;++i)if(!g_profiles.eqs[i].exists){id=i+1;break;}
     if(id<1||id>16)return error(400,"均衡位置必须为1到16；请先选择一个可用位置");
@@ -296,11 +299,11 @@ inline std::string eqpresets_request(const std::string& body) {
         for(auto& p:g_profiles.slots)if(p.eqId==eq.id)p.eqName=eq.name;
         if(!persist_profiles_locked())return error(500,"均衡改名保存失败");
         return eqpresets_json_locked();
-    }else if(action=="save"||action=="import"||action=="load"){
+    }else if(action=="save"||action=="store"||action=="import"||action=="load"){
         auto peq=g_peq->settings();
         if(action=="load"){
             if(!eq.exists)return error(400,"这个均衡位置尚未保存");peq=eq.peq;
-        }else if(action=="save"){
+        }else if(action=="save"||action=="store"){
             if(f.count("peq")&&!parse_peq(f["peq"],peq,why))return error(400,why);
             if(!valid_name(f["name"]))return error(400,"请填写均衡方案名称");
             eq.name=f["name"];eq.source="custom";eq.productId.clear();eq.presetId.clear();eq.link.clear();
@@ -323,11 +326,15 @@ inline std::string eqpresets_request(const std::string& body) {
         }
         peq.presetName=eq.name;
         if(!parse_peq(peq_json(peq),peq,why)){g_profiles=previous;return error(400,why);}
-        const auto snap=snapshot_locked();Values patch={{"expected_file",snap.file},{"expected_revision",snap.revision},{"peq",peq_json(peq)},{"eq",""}};
-        const auto result=apply(form(patch),true,false);
-        if(!result_ok(result)){g_profiles=previous;return result;}
-        applied=true;
-        eq.exists=true;eq.peq=peq;active.peq=peq;active.eqId=eq.id;active.eqName=eq.name;active.settings=profile_values(snapshot_locked().params);active.migrated=true;
+        if(storeOnly){
+            eq.exists=true;eq.peq=peq;
+        }else{
+            const auto snap=snapshot_locked();Values patch={{"expected_file",snap.file},{"expected_revision",snap.revision},{"peq",peq_json(peq)},{"eq",""}};
+            const auto result=apply(form(patch),true,false);
+            if(!result_ok(result)){g_profiles=previous;return result;}
+            applied=true;
+            eq.exists=true;eq.peq=peq;active.peq=peq;active.eqId=eq.id;active.eqName=eq.name;active.settings=profile_values(snapshot_locked().params);active.migrated=true;
+        }
     }else return error(400,"未知均衡操作");
     if(!persist_profiles_locked()){g_profiles=previous;const bool restored=!applied||restore_audio_locked(beforeAudio,beforePeq);return error(500,restored?"均衡方案保存失败，已保留原配置":"均衡方案保存失败，播放配置回滚也失败，请停止后重新选择");}
     return eqpresets_json_locked();

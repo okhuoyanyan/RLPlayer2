@@ -19,9 +19,9 @@
   ],
   "files": [
     {
-      "bytes": 119000,
+      "bytes": 125391,
       "path": "CMakeLists.txt",
-      "sha256": "1ebfffc831b21153753080d17db5a7f61f699c04536d6c6a58c839f1b5c220b5"
+      "sha256": "39c6bea5b294441d6261d920e2a017bb1af2d8ee63e4ba7accf2261ce50fa9bd"
     },
     {
       "bytes": 35191,
@@ -34,19 +34,19 @@
       "sha256": "2c93e7a509ff3bd209d69751412fa468e8f5506e0191abe765310714dffd1f91"
     },
     {
-      "bytes": 12255,
+      "bytes": 13528,
       "path": "README.md",
-      "sha256": "d7f806ae8b63ee5e7b7fcef28947369a04e54296f904417fc7ca4306c25301ba"
+      "sha256": "f5cf979dbcaa2ad51fca44b4413d698676ba977f3f821b153ef7105266cd0ae0"
     },
     {
-      "bytes": 11038,
+      "bytes": 16120,
       "path": "README.txt",
-      "sha256": "8ac835038c1018a8fed7d2da472939c50f3ae851362894f902799e22d3f5e80e"
+      "sha256": "4a6fa115e3f8c1bf92ec34482a730d794adda2743e615567a0bd194d842556fe"
     },
     {
-      "bytes": 2370,
+      "bytes": 2576,
       "path": "SOURCE_ARCHIVE_README.txt",
-      "sha256": "985a2d8624f33c281de9b22d6c8504e21712cea99be48fc1f3f56fecb2227a04"
+      "sha256": "5f5b8ad85384dead6b56ac878d7b40464cfb32234460b2d718a3224f341a7b7b"
     },
     {
       "bytes": 8108,
@@ -5114,64 +5114,64 @@
       "sha256": "8fb1773c5de4cab6c4c3a883396778c867ffdf1a31ba97631788e8f6313cb8cd"
     },
     {
-      "bytes": 1434311,
+      "bytes": 1137576,
       "path": "res/official-icon-source.png",
-      "sha256": "19181cbcd1bcbb9ead1070141b52af9891359eef40e94bf876564f000c73f388"
+      "sha256": "d500ca4a39ae95bf6b7dccf813d8de1d81fd7be654fd3141a0e873ea9141e272"
     },
     {
-      "bytes": 54304,
+      "bytes": 82785,
       "path": "res/rlplayer-256.png",
-      "sha256": "f7e9ac71cb5f7d77aa386bd042ce94fdc85528aeadda722f6ed7b7e0e4832724"
+      "sha256": "e9fbd84782f82d8341b740b3c37b73608b3427d9fc5b1cabab4a798a2f747efd"
     },
     {
-      "bytes": 5478,
+      "bytes": 7769,
       "path": "res/rlplayer-64.png",
-      "sha256": "ae5473473cadffaa09f0756a7f043faaa5dd8b0835847d7e9010f4d1b8befb78"
+      "sha256": "5c4d1bfbba09a62fb00fc17920b400a80229738d375e9e4fee925c66e5d6f9d2"
     },
     {
-      "bytes": 91262,
+      "bytes": 131372,
       "path": "res/rlplayer-final.ico",
-      "sha256": "7041a116128a4635e4a72e784183cf077cc9cf77f7d7d41641330ddb24481379"
+      "sha256": "401c7fad2a7e037d74982e6f75a78e90a26cf99e9e7561755b54ed09a70beec0"
     },
     {
-      "bytes": 347612,
+      "bytes": 1137576,
       "path": "res/rlplayer-icon-final-1024.png",
-      "sha256": "27db8d5c2440aa683ec6f9a00d4730590fa496888d1b53d3599e356abc80c54c"
+      "sha256": "d500ca4a39ae95bf6b7dccf813d8de1d81fd7be654fd3141a0e873ea9141e272"
     },
     {
-      "bytes": 18588,
+      "bytes": 24597,
       "path": "res/rlplayer-icon-final-128.png",
-      "sha256": "ef6a9c9db701e1734e01aa19f7dd7be4318572462c41a01fe32e4e6c051e0966"
+      "sha256": "4b073e504fd099adece3fce90a352d52a86a25cae160b9e6e7692b55873c8dc9"
     },
     {
-      "bytes": 894,
+      "bytes": 804,
       "path": "res/rlplayer-icon-final-16.png",
-      "sha256": "59d2978762d6317645ada5b4b0d2b13b9c13c193054e0e43302047001e248a4c"
+      "sha256": "ad4c797f89767f535139356a8cbeea021877b26cebca6ed2f181565cd884f232"
     },
     {
-      "bytes": 57224,
+      "bytes": 82785,
       "path": "res/rlplayer-icon-final-256.png",
-      "sha256": "e8c7c522ef87be22e819517b2801519bb1ec2c2fcccf22b796df7ca5b3b43895"
+      "sha256": "e9fbd84782f82d8341b740b3c37b73608b3427d9fc5b1cabab4a798a2f747efd"
     },
     {
-      "bytes": 2485,
+      "bytes": 2428,
       "path": "res/rlplayer-icon-final-32.png",
-      "sha256": "61f0fbea81d23878a515958bd2ed042cb74e0bd2190c3b613ee64e9be8547d07"
+      "sha256": "62119ff42eec00d932a636099d86b85dbfdc06e4ef2abf27c00f339669d54393"
     },
     {
-      "bytes": 4705,
+      "bytes": 4808,
       "path": "res/rlplayer-icon-final-48.png",
-      "sha256": "baf4b6cd965c58cd8ba64c2173f3fe1ad613ea7e68334cdc9e2fa91e7954fa80"
+      "sha256": "508d53366295b46099ce7ea535a5feb2d8af4c1cabe3d1cd9e74aa450e352957"
     },
     {
-      "bytes": 7264,
+      "bytes": 7769,
       "path": "res/rlplayer-icon-final-64.png",
-      "sha256": "ac1f9041a064b14cb1e2fab243f72832457f25cfa223a929fac55e9599521fb9"
+      "sha256": "5c4d1bfbba09a62fb00fc17920b400a80229738d375e9e4fee925c66e5d6f9d2"
     },
     {
-      "bytes": 89268,
+      "bytes": 131372,
       "path": "res/rlplayer.ico",
-      "sha256": "cd82695c3f2d1bc920d382113e735f4ca2b38d29052c4e5ff20a7901a2a2da12"
+      "sha256": "401c7fad2a7e037d74982e6f75a78e90a26cf99e9e7561755b54ed09a70beec0"
     },
     {
       "bytes": 875,
@@ -5182,6 +5182,11 @@
       "bytes": 1232,
       "path": "res/rlplayer.rc.in",
       "sha256": "ca3525a1d53cb1e016f32d3b1f52d568a444818516120ef21e0f434b265bc8cb"
+    },
+    {
+      "bytes": 3211,
+      "path": "res/rlplayer.svg",
+      "sha256": "1d81b96d3e1398c3fbc17178239943fc46572962f4bb328dd8a8708304f27112"
     },
     {
       "bytes": 41341,
@@ -5794,9 +5799,9 @@
       "sha256": "a24cb17ffdda58a5cf12498d21d873b21d4e6086c8e441c9ce2320130bf232fb"
     },
     {
-      "bytes": 21620,
+      "bytes": 30600,
       "path": "src/net/app_icon.h",
-      "sha256": "5f45140662781f5e5f18e7c3f99d9bc80459832ee3affcc1a703f7795836b593"
+      "sha256": "f8d2b660ebeec2029d69f2da573801160c0a49eb987480fcf26359c449607986"
     },
     {
       "bytes": 80136,
@@ -5994,9 +5999,9 @@
       "sha256": "144722e7169932d1558e13e72e4831c5a487bbe19f51f2ce6e1723cb3f519e5e"
     },
     {
-      "bytes": 203973,
+      "bytes": 211116,
       "path": "src/net/ui_page.h",
-      "sha256": "94a2ef2aa9bbfaee345f5730e8f82ab1c19d7b5d922fd3b8324b288c0b14bddc"
+      "sha256": "ec654f31d0101ccafc538f76235ae76aee654e8c228b30c39d5f602e02318920"
     },
     {
       "bytes": 9791,
@@ -6004,14 +6009,14 @@
       "sha256": "b39a91a6f9d06e735be72a28fa61b221ff39bfd2eba9118fc29c41c6004942b6"
     },
     {
-      "bytes": 989764,
+      "bytes": 991388,
       "path": "src/net/ui_script.h",
-      "sha256": "76dd56bca7cf66c0263e3288440187156a50cd414d94ca2e8760746def8c218c"
+      "sha256": "757e490accef70b5bb7450d1c1b7728a28800db39c123b138da29a1961d323f7"
     },
     {
-      "bytes": 88593,
+      "bytes": 89899,
       "path": "src/net/ui_studio.h",
-      "sha256": "7c05dc3f02faf91d86f6b1c315d87f4a9fe029435128f5dbec57bfe8b6920d23"
+      "sha256": "69f9cc513ccc5b7b0aab1b3a175f57a3735d798f7200440327def3cb110a8975"
     },
     {
       "bytes": 18822,
@@ -6069,14 +6074,14 @@
       "sha256": "f3f11a4e83f3867c9f84676c13beeb70e9456c9c5f8a540a65fc30550f08f75f"
     },
     {
-      "bytes": 31215,
+      "bytes": 31260,
       "path": "src/net/workbench_config.h",
-      "sha256": "c1926db3bee637d2baa5862b0fa823fdbdad87c81d7829d608cdbbf93a7f9a32"
+      "sha256": "2cf456e0d5c847ba86410e86a4d2e5ac91b46217d32727c08ae8f829195d4a61"
     },
     {
-      "bytes": 22967,
+      "bytes": 23429,
       "path": "src/net/workbench_profiles.h",
-      "sha256": "918a6ffc6554efe1768600237bfc361f17251a9f6737dc6f33e39fde0f407f10"
+      "sha256": "f3346de35212cb0f940c26146889a07d5b72059ab61eff5401ec09f2acbbfdfa"
     },
     {
       "bytes": 9648,
@@ -6319,9 +6324,9 @@
       "sha256": "37d4571887d8b4d6658c396a5788b54e6d5d5ac16b3f2d7f1493c1437be0eb02"
     },
     {
-      "bytes": 48155,
+      "bytes": 48452,
       "path": "src/version.h",
-      "sha256": "c89e99ea2eba2faca39bc006820775b8dde67c7c47796d014802e05cc4794c98"
+      "sha256": "7b93b1c57c2a431fdbc788df0dad9be3e309919fb1302ae75cca1e2b6e5b28a7"
     },
     {
       "bytes": 2132,
@@ -8054,6 +8059,11 @@
       "sha256": "9c6711f70cea801cc00a1b55a0d3b8f46340d02b4d6753b8a361a40da2a183a1"
     },
     {
+      "bytes": 6205,
+      "path": "tests/test_wv2_bootstrap.cpp",
+      "sha256": "addb529242c976053200b3fd09ae09c39ce2d07379de3e7cf59b90e6d001af2a"
+    },
+    {
       "bytes": 9644,
       "path": "tests/test_wv2_version.cpp",
       "sha256": "9450bcf6cafda0553df45e886765cc95d9e34ae691ccf05f70c762b7901757e0"
@@ -8784,6 +8794,41 @@
       "sha256": "d845cd7ee4d00f6277a65f695a6a459415e67017779f80d863d5866abcad9ad9"
     },
     {
+      "bytes": 1620,
+      "path": "tools/RlpProtocol/Build.proj",
+      "sha256": "55864907dffaa221e8dc463f8d5b55afa3401784b1ec9b4cff7c90826ad82c86"
+    },
+    {
+      "bytes": 16785,
+      "path": "tools/RlpProtocol/ImportForm.cs",
+      "sha256": "7c2b6da4809fd165790caf3526f0efd432cf3bea4d46432dc0e0705e4dc42b7c"
+    },
+    {
+      "bytes": 15186,
+      "path": "tools/RlpProtocol/LocalRlp.cs",
+      "sha256": "0872c76a8fb7b8df35a4dd02036b3986ef665f5b5d909fe6847fc9bdf7b05fb7"
+    },
+    {
+      "bytes": 3502,
+      "path": "tools/RlpProtocol/PresetResource.cs",
+      "sha256": "6de0b1e872a1f4a2d5897eb0269671001dc0087712c361b0bd520aa40c4320c1"
+    },
+    {
+      "bytes": 1657,
+      "path": "tools/RlpProtocol/Program.cs",
+      "sha256": "02563e55710495c51dc60a6217b851016979ec705c4c29d9016ae54b8231d611"
+    },
+    {
+      "bytes": 5538,
+      "path": "tools/RlpProtocol/RlpLinkCodec.cs",
+      "sha256": "861d176065a0a48287b8ab56b8725f138cf749d8d65f606719164d6cae56e4ed"
+    },
+    {
+      "bytes": 1076,
+      "path": "tools/RlpProtocol/app.manifest",
+      "sha256": "daa377e99275d65ce78aa650db777a80daada95b94b7daeb4bbc2302dd2fff4b"
+    },
+    {
       "bytes": 996,
       "path": "tools/aidecode.cpp",
       "sha256": "33a5cacdd6414f6606dc76a902489f3b104a1ae6e0940b720b2741159dce99f9"
@@ -8919,9 +8964,9 @@
       "sha256": "5358ddc65204da115db7336d61bdc87241363570960ed4fbc03fc603ab1b978c"
     },
     {
-      "bytes": 9496,
+      "bytes": 12103,
       "path": "tools/check_compat.ps1",
-      "sha256": "8a8651df6f1d5a3e7d0e7b2c47041f31d0ebdb1ed8a646cbeaae39f4fa9fa56c"
+      "sha256": "cbd9830a4350273b8fc93b3f6862893bf8d01b6fad3cfaabcee6dbdbb0eaf20b"
     },
     {
       "bytes": 14817,
@@ -9234,9 +9279,14 @@
       "sha256": "e2a4fc2075675ab8cedbfa8de49d6cfda5888ad3ed780a9759874cb1fbdc0b2e"
     },
     {
-      "bytes": 109994,
+      "bytes": 111872,
       "path": "tools/launcher.cpp",
-      "sha256": "75cf8ee222bc8732ec5bbcb8dcdaa1b37db5c0ec429e4d1e869ca748f4165daa"
+      "sha256": "91c441f761ea128b32d38b0575ff0eee796abfb0e87993cf38128d75f587643f"
+    },
+    {
+      "bytes": 7885,
+      "path": "tools/launcher_eq_protocol.h",
+      "sha256": "a6ec03240a1cd376434a2d5911cb3bc74e410515679ce84a57a8e85ff9e5a848"
     },
     {
       "bytes": 2880,
@@ -9254,9 +9304,9 @@
       "sha256": "7c53d3b28a58efb572af9a2cb813b75a28e26e5fd2263477148babbe2fc3e00f"
     },
     {
-      "bytes": 35200,
+      "bytes": 36569,
       "path": "tools/make_dist.ps1",
-      "sha256": "1f098b57d7510c632cf84760868814549d59f42fa6af998a87b5249ef178e6c1"
+      "sha256": "b41d6c3f2e0f6e19c1042cfce52b537e126580e692760b82076b301d52926574"
     },
     {
       "bytes": 9402,
@@ -9269,9 +9319,9 @@
       "sha256": "f7376cdd2c174cd76257b77139e266c31107cfee4183bde00d78387e955240df"
     },
     {
-      "bytes": 1039,
+      "bytes": 1094,
       "path": "tools/make_icon.py",
-      "sha256": "2d87f11e81f4e1a3a657def4cfd255f16822b9d7045ec8d270345c60a3051572"
+      "sha256": "f0f73f9e7fb30d4fe665a9c437f8f8b9a69d59276ff18ffad21ae37c60e5930e"
     },
     {
       "bytes": 2554,
@@ -9279,9 +9329,9 @@
       "sha256": "dd3daef665360455938bbd2aacf5327628234ba5e4b51c5630f5a0dc6a6e6964"
     },
     {
-      "bytes": 20905,
+      "bytes": 21421,
       "path": "tools/make_source_archive.py",
-      "sha256": "0fc92ccfbc2332915651902cc910884b90b8836da5e830fd872d5c5f539d8bd6"
+      "sha256": "f656ecc3e42b8394183abab7e3dd11199f4d6921659d06224d8333397d310ebb"
     },
     {
       "bytes": 396,
@@ -9347,6 +9397,11 @@
       "bytes": 3800,
       "path": "tools/package_cast_receiver.py",
       "sha256": "2091ec6820814395a530724d2fa616e7e09615e90e9b0aee4570d849746dd333"
+    },
+    {
+      "bytes": 6307,
+      "path": "tools/package_eq_upgrade.py",
+      "sha256": "187c2ddc806642d160018994e577f321e900f04aa4dc5073abddf7c2f9e199cf"
     },
     {
       "bytes": 6406,
@@ -9769,9 +9824,9 @@
       "sha256": "2a3cf7a24fa6937a51ec54e8df9dc7700b0a73572a8e4ab0b82c67482e5bf7b2"
     },
     {
-      "bytes": 1262829,
+      "bytes": 1263079,
       "path": "tools/rtaweb.cpp",
-      "sha256": "ac2de5e6276ea59f1e6a4410484920c71c4d95cc88cf38b309bd548ef978120b"
+      "sha256": "1324bc7166aa03dd2a67d39f62263db23d6091b6414ccb5c01dc7d2b5718bbf5"
     },
     {
       "bytes": 11291,
@@ -10064,9 +10119,14 @@
       "sha256": "350353bd655a4a5cc0e22d58de35319c69162d1f7930e5ff299aa04570c5f4df"
     },
     {
-      "bytes": 39041,
+      "bytes": 31657,
+      "path": "tools/wv2_bootstrap.h",
+      "sha256": "1bc06ba5cc7032f69a929bc3055312afc35164a1e94ef35cf6cdc7128144c1e0"
+    },
+    {
+      "bytes": 39058,
       "path": "tools/wv2_host.h",
-      "sha256": "03b6e20dac9fce959b621836f85132a5c989e66a55d805195487ffaf7fcc1ce1"
+      "sha256": "c64501f3f853398c750239a14e6bc38e817b94b825426603449ff92b69cabf2f"
     },
     {
       "bytes": 3471,
@@ -10090,7 +10150,7 @@
     }
   ],
   "format": "rlplayer-source-v1",
-  "payload_file_count": 2014,
+  "payload_file_count": 2026,
   "private_key_guard": "Actual PEM private-key blocks reject the archive; quoted detection patterns are legal",
   "reviewed_mock_credentials": [
     {
@@ -10102,7 +10162,7 @@
       "sha256": "f2ede4328a46bf52821f7ad503462c19948d320fbdd287bb1ae7a4eb03a92c5a"
     }
   ],
-  "source_bytes": 31117586,
-  "source_file_count": 2013,
-  "version": "3.6.23"
+  "source_bytes": 31895756,
+  "source_file_count": 2025,
+  "version": "3.6.25"
 }

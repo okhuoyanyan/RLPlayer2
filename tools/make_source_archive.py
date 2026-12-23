@@ -106,6 +106,8 @@ def excluded_reason(rel: str) -> str | None:
     p = Path(rel)
     parts = tuple(x.lower() for x in p.parts)
     name = parts[-1]
+    if rel == 'res/rlplayer.svg':
+        return None
     if rel == 'cloudcore/public/dist/README.md':
         return None  # upstream go:embed all:dist requires this source asset
     if name == '.env' or name.startswith('.env.') or name in SECRET_BASENAMES or \
@@ -139,6 +141,11 @@ def excluded_reason(rel: str) -> str | None:
         if name in {'copying', 'copying.xiph', 'license', 'cmakelists.txt'}:
             return None
         return None if p.suffix.lower() in {'.c', '.h'} else 'unreviewed-vendor-resource'
+    if rel.startswith('tools/RlpProtocol/'):
+        if any(part in {'bin', 'obj', '.vs'} for part in parts[:-1]):
+            return 'protocol-build-output'
+        if p.suffix.lower() in {'.cs', '.proj', '.csproj'}:
+            return None
     if rel in ROOT_FILES or rel in TEST_FIXTURE_FILES:
         return None
     return None if p.suffix.lower() in CODE_EXTENSIONS else 'non-source/media/binary-file'
@@ -247,6 +254,10 @@ python -m pip install --target .source-audit-deps -r tools/requirements-audit.tx
 $deps = (Resolve-Path -LiteralPath .source-audit-deps).Path
 cmake -G Ninja -S . -B build-source -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/clang++.exe" -DCMAKE_RC_COMPILER="C:/Program Files/AMD/ROCm/7.2/bin/llvm-rc.exe" "-DRTA_CERTIFICATE_PYTHON_PATH=$deps"
 cmake --build build-source --parallel 2
+
+The Windows EQ protocol importer requires the .NET SDK and .NET Framework 4.8.
+From the extracted source folder run in PowerShell:
+dotnet msbuild tools\\RlpProtocol\\Build.proj "-p:OutDir=$PWD\\build-source"
 
 GPU kernels and a self-contained distribution additionally require the vendor
 SDKs and external dependencies documented in tools/build_gpu*.ps1,

@@ -41,8 +41,16 @@ param(
     [string]$OpenListResourceDir = "",
     [switch]$DevelopmentCandidate,
     [switch]$ValidateCandidateInputs,
-    [string]$CandidateBuildReceipt = ""
+    [string]$CandidateBuildReceipt = "",
+    [switch]$FromVerified3624,
+    [switch]$BundleWebView2
 )
+
+if ($FromVerified3624) {
+    if ($PSBoundParameters.Count -ne 1) { throw 'Verified upgrade builds take only -FromVerified3624' }
+    & python -B -X utf8 (Join-Path $PSScriptRoot 'package_eq_upgrade.py')
+    exit $LASTEXITCODE
+}
 
 . (Join-Path $PSScriptRoot 'powershell_module_scope.ps1')
 $releaseModuleState=Enter-HostPowerShellModules
@@ -233,44 +241,48 @@ Copy-Item $fpPath (Join-Path $out 'ffprobe.exe') -Force
 $ffmpegSources=Copy-RequiredFfmpegRedistribution -SourceRoot $root -LiteDir $liteDir -OutputDirectory (Join-Path $out 'third-party\ffmpeg')
 $ffmpegSources|ConvertTo-Json|Out-File -LiteralPath (Join-Path $B 'dist-ffmpeg-redistribution.json') -Encoding utf8
 
-# The fallback runtime is pinned to the preceding reviewed release, including
-# each file's SHA256. Host Evergreen updates must not force a full app download.
-$wvOut = Join-Path $out 'WebView2Runtime'
-& python (Join-Path $here 'pinned_webview_runtime.py') --pin (Join-Path $root 'data\webview2-runtime-pin.json') --source-root $root --output $wvOut --report (Join-Path $B 'dist-webview-runtime-pin.json')
-if($LASTEXITCODE -ne 0){Fail 'Pinned WebView2 runtime content verification failed'}
+if ($BundleWebView2) {
+    # The fallback runtime is pinned to the preceding reviewed release, including
+    # each file's SHA256. Host Evergreen updates must not force a full app download.
+    $wvOut = Join-Path $out 'WebView2Runtime'
+    & python (Join-Path $here 'pinned_webview_runtime.py') --pin (Join-Path $root 'data\webview2-runtime-pin.json') --source-root $root --output $wvOut --report (Join-Path $B 'dist-webview-runtime-pin.json')
+    if($LASTEXITCODE -ne 0){Fail 'Pinned WebView2 runtime content verification failed'}
 
-# P2（2026-10-23）裁剪 WebView2 Locales 语言包：
-# 原始运行时内置 168 个 .pak 语言包，总计 ~128.9 MB（未压缩），占包内死重显著。
-# 为什么只留这两个：
-#   1. en-US.pak: Chromium 底层强制的根语言与终极回退（缺少可能引发 Chromium 资源定位异常）。
-#   2. zh-CN.pak: 中文简体界面语言包。
-# 其余 166 个语言包缺失只影响 WebView2 自身右键/菜单的本地化显示，绝不影响我们自己的 HTML/JS/CSS 播放器界面。
-# 裁剪后保留 Locales 目录和目录下的非 pak 文件（如有）。
-$localesDir = Join-Path $wvOut 'Locales'
-if (-not (Test-Path $localesDir)) { Fail "WebView2 Locales directory not found: $localesDir" }
+    # P2（2026-10-23）裁剪 WebView2 Locales 语言包：
+    # 原始运行时内置 168 个 .pak 语言包，总计 ~128.9 MB（未压缩），占包内死重显著。
+    # 为什么只留这两个：
+    #   1. en-US.pak: Chromium 底层强制的根语言与终极回退（缺少可能引发 Chromium 资源定位异常）。
+    #   2. zh-CN.pak: 中文简体界面语言包。
+    # 其余 166 个语言包缺失只影响 WebView2 自身右键/菜单的本地化显示，绝不影响我们自己的 HTML/JS/CSS 播放器界面。
+    # 裁剪后保留 Locales 目录和目录下的非 pak 文件（如有）。
+    $localesDir = Join-Path $wvOut 'Locales'
+    if (-not (Test-Path $localesDir)) { Fail "WebView2 Locales directory not found: $localesDir" }
 
-$prePaks = @(Get-ChildItem -LiteralPath $localesDir -Filter '*.pak')
-$prePakCount = $prePaks.Count
-$prePakBytes = ($prePaks | Measure-Object -Property Length -Sum).Sum
-Write-Host ("WebView2 Locales 裁剪前: {0} 个 .pak, {1} 字节 ({2} MB)" -f $prePakCount, $prePakBytes, [math]::Round($prePakBytes / 1MB, 2))
+    $prePaks = @(Get-ChildItem -LiteralPath $localesDir -Filter '*.pak')
+    $prePakCount = $prePaks.Count
+    $prePakBytes = ($prePaks | Measure-Object -Property Length -Sum).Sum
+    Write-Host ("WebView2 Locales 裁剪前: {0} 个 .pak, {1} 字节 ({2} MB)" -f $prePakCount, $prePakBytes, [math]::Round($prePakBytes / 1MB, 2))
 
-# 删除除 en-US.pak 和 zh-CN.pak 之外的所有 *.pak
-$toDelete = $prePaks | Where-Object { $_.Name -ne 'en-US.pak' -and $_.Name -ne 'zh-CN.pak' }
-foreach ($p in $toDelete) {
-    Remove-Item -LiteralPath $p.FullName -Force
+    # 删除除 en-US.pak 和 zh-CN.pak 之外的所有 *.pak
+    $toDelete = $prePaks | Where-Object { $_.Name -ne 'en-US.pak' -and $_.Name -ne 'zh-CN.pak' }
+    foreach ($p in $toDelete) {
+        Remove-Item -LiteralPath $p.FullName -Force
+    }
+
+    $postPaks = @(Get-ChildItem -LiteralPath $localesDir -Filter '*.pak')
+    $postPakCount = $postPaks.Count
+    $postPakBytes = ($postPaks | Measure-Object -Property Length -Sum).Sum
+    Write-Host ("WebView2 Locales 裁剪后: {0} 个 .pak, {1} 字节 ({2} MB)（节省 {3} MB）" -f $postPakCount, $postPakBytes, [math]::Round($postPakBytes / 1MB, 2), [math]::Round(($prePakBytes - $postPakBytes) / 1MB, 2))
+
+    # 出包守卫：en-US.pak 必须存在，且 .pak 数量必须恰为 2
+    $enPak = Join-Path $localesDir 'en-US.pak'
+    $zhPak = Join-Path $localesDir 'zh-CN.pak'
+    if (-not (Test-Path -LiteralPath $enPak)) { Fail "Locales 守卫失败: en-US.pak 必须存在" }
+    if (-not (Test-Path -LiteralPath $zhPak)) { Fail "Locales 守卫失败: zh-CN.pak 必须存在" }
+    if ($postPakCount -ne 2) { Fail "Locales 守卫失败: .pak 数量必须恰为 2，当前为 $postPakCount" }
+} else {
+    Write-Host 'WebView2Runtime: 默认按需从官方通道拉取（Evergreen 模式，未内置到包内；传 -BundleWebView2 可内置固定版）'
 }
-
-$postPaks = @(Get-ChildItem -LiteralPath $localesDir -Filter '*.pak')
-$postPakCount = $postPaks.Count
-$postPakBytes = ($postPaks | Measure-Object -Property Length -Sum).Sum
-Write-Host ("WebView2 Locales 裁剪后: {0} 个 .pak, {1} 字节 ({2} MB)（节省 {3} MB）" -f $postPakCount, $postPakBytes, [math]::Round($postPakBytes / 1MB, 2), [math]::Round(($prePakBytes - $postPakBytes) / 1MB, 2))
-
-# 出包守卫：en-US.pak 必须存在，且 .pak 数量必须恰为 2
-$enPak = Join-Path $localesDir 'en-US.pak'
-$zhPak = Join-Path $localesDir 'zh-CN.pak'
-if (-not (Test-Path -LiteralPath $enPak)) { Fail "Locales 守卫失败: en-US.pak 必须存在" }
-if (-not (Test-Path -LiteralPath $zhPak)) { Fail "Locales 守卫失败: zh-CN.pak 必须存在" }
-if ($postPakCount -ne 2) { Fail "Locales 守卫失败: .pak 数量必须恰为 2，当前为 $postPakCount" }
 
 # 诊断与性能工具（1.3.0 PR #1 新增）
 $probeExe = Join-Path $B 'wasapi_ex_probe.exe'
@@ -351,6 +363,7 @@ $rcloneNotices=Join-Path $out 'third-party\rclone'
 New-Item -ItemType Directory -Path $rcloneNotices -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'cloudcore\RCLONE-LICENSE.txt') -Destination (Join-Path $rcloneNotices 'COPYING')
 $sourceOut=Join-Path $out 'source'
+Get-ChildItem -LiteralPath $sourceOut -Filter 'RLPlayer-*-source*' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $sourceOut|Out-Null
 & python -B (Join-Path $here 'package_openlist.py') --resources $OpenListResourceDir --package $out
 if($LASTEXITCODE -ne 0){Fail 'Required OpenList executable or corresponding source failed verification'}

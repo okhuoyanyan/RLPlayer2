@@ -1,0 +1,22 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <Fx>$(SystemRoot)\Microsoft.NET\Framework\v4.0.30319</Fx>
+    <OutDir Condition="'$(OutDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\protocol</OutDir>
+    <Header>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\src\version.h'))</Header>
+    <PlayerVersion>$([System.Text.RegularExpressions.Regex]::Match('$(Header)', '(?m)^#define RLPLAYER_VERSION &quot;(\d+\.\d+\.\d+)&quot;').Groups[1].Value)</PlayerVersion>
+  </PropertyGroup>
+  <UsingTask TaskName="Csc" AssemblyFile="$(MSBuildToolsPath)\Roslyn\Microsoft.Build.Tasks.CodeAnalysis.dll" />
+  <ItemGroup>
+    <Files Include="*.cs" />
+    <Refs Include="$(Fx)\mscorlib.dll;$(Fx)\System.dll;$(Fx)\System.Core.dll;$(Fx)\System.Windows.Forms.dll;$(Fx)\System.Drawing.dll;$(Fx)\System.Runtime.Serialization.dll;$(Fx)\System.Net.Http.dll;$(Fx)\System.Xml.dll" />
+  </ItemGroup>
+  <Target Name="Build">
+    <Error Condition="'$(PlayerVersion)' == ''" Text="Cannot read src/version.h" />
+    <MakeDir Directories="$(OutDir)" />
+    <WriteLinesToFile File="$(OutDir)\EqVersion.g.cs" Lines="[assembly: System.Reflection.AssemblyVersion(&quot;$(PlayerVersion).0&quot;)]" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <Csc Sources="@(Files);$(OutDir)\EqVersion.g.cs" References="@(Refs)"
+         NoConfig="true" NoStandardLib="true" CodePage="65001" LangVersion="7.3" Optimize="true"
+         Deterministic="true" Platform="anycpu" TargetType="winexe" OutputAssembly="$(OutDir)\RLPlayerEQ.exe"
+         Win32Icon="..\..\res\rlplayer.ico" Win32Manifest="app.manifest" />
+  </Target>
+</Project>
