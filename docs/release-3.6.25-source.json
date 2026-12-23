@@ -1,0 +1,24 @@
+{
+  "version": "3.6.25",
+  "sourceCommit": "350dd5b02a84bd766e9ccbf1fb39eed8420bb357",
+  "frozenSourceFiles": 2025,
+  "archiveEntries": 2028,
+  "sourceArchive": {
+    "bytes": 32821515,
+    "sha256": "3406f87ed455b033c104975d3beb014274f553c78c22070019182f369849db72",
+    "file": "RLPlayer-3.6.25-source.zip"
+  },
+  "acceptedPackage": {
+    "bytes": 153302217,
+    "sha256": "1a19c7ca2dab3f6282f9a7cefc17165fd784ce970c736385ac36336fd59d27e1",
+    "file": "RLPlayer-3.6.25-win64.zip"
+  },
+  "sourcePolicy": "The snapshot commit matches every file in the corresponding-source ZIP. The follow-up documentation commit adds release hashes, this receipt and the EQ import screenshot. It preserves all prior homepage images and receipts.",
+  "readmeOverride": {
+    "path": "README.md",
+    "frozenSHA256": "f5cf979dbcaa2ad51fca44b4413d698676ba977f3f821b153ef7105266cd0ae0",
+    "publishedSHA256": "91304ed77866042f4e389cbf1ded7f3e729ce07608ef7f9ce1ee1ba92d565fa8"
+  },
+  "homepage": "https://rlplayer.rainlain.com/",
+  "sourceArchiveSHA256": "3406f87ed455b033c104975d3beb014274f553c78c22070019182f369849db72"
+}

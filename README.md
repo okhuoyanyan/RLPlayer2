@@ -47,6 +47,8 @@
 2. 用浏览器打开 [RLA 1.1.1](https://github.com/okhuoyanyan/RLA/releases/tag/v1.1.1) 或更新版本生成的 HTML 检测报告，滚到最下面，选择一条拟合曲线。浏览器询问时，核对来源后允许打开 RLPlayer。接收方无需安装 RLA。
 3. 在导入窗口核对预设名称和前置增益，选择 16 个 EQ 槽位中的一个。替换已有预设前会再次确认。保存后在播放器的「加载 EQ」里选择该预设即可试听。
 
+<img src="docs/images/eq-import-3.6.25.png" width="688" alt="从报告选择 Harman In-Ear 2019，导入窗口选中空闲的 16 号槽位" />
+
 导入只写入所选槽位，当前 A–D 配置组保持不变。若网站过滤了自定义链接，请用浏览器打开原始 HTML 文件，或让发送者从 RLA 导出独立的 EQ 导入 EXE。请仅运行来源可信的程序。
 
 如需移除关联，在注册它的播放器目录打开 PowerShell，执行 `.\RLPlayer.exe --unregister-eq-protocol`。移动播放器后，启动新目录中的 `RLPlayer.exe` 可重新注册。
@@ -83,6 +85,20 @@
 3. 启动 `RLPlayer.exe`，选好音乐文件夹和输出设备。网页导入需要先运行新版一次。
 
 本页提供 GitHub 完整包的手动升级方式。应用内更新和其他下载站点的版本以各自实际显示为准。
+
+### 文件校验
+
+| 文件 | 字节数 | SHA256 |
+| --- | ---: | --- |
+| [RLPlayer-3.6.25-win64.zip](https://github.com/okhuoyanyan/RLPlayer2/releases/download/v3.6.25/RLPlayer-3.6.25-win64.zip) | 153,302,217 | `1a19c7ca2dab3f6282f9a7cefc17165fd784ce970c736385ac36336fd59d27e1` |
+| [RLPlayer-3.6.25-source.zip](https://github.com/okhuoyanyan/RLPlayer2/releases/download/v3.6.25/RLPlayer-3.6.25-source.zip) | 32,821,515 | `3406f87ed455b033c104975d3beb014274f553c78c22070019182f369849db72` |
+
+[下载校验文件](https://github.com/okhuoyanyan/RLPlayer2/releases/download/v3.6.25/SHA256SUMS.txt) · [源码与成品对应记录](docs/release-3.6.25-source.json)
+
+### 验证范围
+
+- 音量、参数均衡、预设与工作台配置四项隔离测试通过。用 RLA 报告中的三条链接分别写入空位，重启后核对全部 EQ 参数、其他槽位和 A–D 组。
+- 成品包已完成 GPU 卷积、FLAC 和 DSF 解码检查。此次验证未覆盖全部自动测试或所有显卡和音频设备。
 
 ## 已知边界
 
